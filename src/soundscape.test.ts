@@ -413,4 +413,117 @@ describe("procedural weather soundscape profile", () => {
     expect(dawn.dawnChorus).toBe(true);
     expect(day.dawnChorus).toBe(false);
   });
+
+  test("lazily requests rain_light, rain_heavy, and rain_window samples by exposure and hot-swaps cleanly", async () => {
+    const requested: string[] = [];
+    const makeParam = (initial = 0) => ({
+      value: initial,
+      setTargetAtTime(target: number) {
+        this.value = target;
+      },
+      setValueAtTime(target: number) {
+        this.value = target;
+      },
+      linearRampToValueAtTime(target: number) {
+        this.value = target;
+      },
+      exponentialRampToValueAtTime(target: number) {
+        this.value = target;
+      },
+      cancelScheduledValues() {},
+    });
+    const makeNode = () => ({
+      gain: makeParam(0),
+      frequency: makeParam(1000),
+      Q: makeParam(0.7),
+      pan: makeParam(0),
+      type: "lowpass",
+      threshold: makeParam(-16),
+      knee: makeParam(10),
+      ratio: makeParam(4),
+      attack: makeParam(0.004),
+      release: makeParam(0.3),
+      playbackRate: makeParam(1),
+      detune: makeParam(0),
+      buffer: null as unknown,
+      loop: false,
+      loopStart: 0,
+      loopEnd: 0,
+      connect() {},
+      disconnect() {},
+      start() {},
+      stop() {},
+    });
+    class FakeAudioContext {
+      sampleRate = 48000;
+      currentTime = 0;
+      state = "running";
+      destination = makeNode();
+      createGain() { return makeNode(); }
+      createBiquadFilter() { return makeNode(); }
+      createDynamicsCompressor() { return makeNode(); }
+      createStereoPanner() { return makeNode(); }
+      createConvolver() { return makeNode(); }
+      createOscillator() { return makeNode(); }
+      createBufferSource() { return makeNode(); }
+      createBuffer(channels: number, length: number, sampleRate: number) {
+        const data = Array.from({ length: channels }, () => new Float32Array(length));
+        return {
+          duration: length / sampleRate,
+          length,
+          numberOfChannels: channels,
+          sampleRate,
+          getChannelData: (ch: number) => data[ch]!,
+        };
+      }
+      async decodeAudioData() {
+        return this.createBuffer(2, 48000 * 18, 48000);
+      }
+      async resume() {}
+      async suspend() {}
+      async close() {}
+    }
+
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = {
+      AudioContext: FakeAudioContext,
+      setInterval: () => 1,
+      clearInterval: () => {},
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+    };
+    try {
+      const { WeatherSoundscape } = await import("./soundscape");
+      const engine = new WeatherSoundscape({
+        requestSample: (key) => requested.push(key),
+      });
+      const prefs = { ...DEFAULT_PREFS, soundEnabled: true, soundVolume: 0.7 };
+      const base = makeDefaultWeatherState(0);
+
+      // Outdoor rain requests light + heavy beds, not window rain yet.
+      engine.sync({ ...base, condition: "rain", intensity: 0.6, exposure: "outdoor" }, prefs, true);
+      expect(requested).toContain("rain_light");
+      expect(requested).toContain("rain_heavy");
+      expect(requested).not.toContain("rain_window");
+
+      // Indoor rain additionally requests the dedicated rain_window sample.
+      engine.sync({ ...base, condition: "rain", intensity: 0.6, exposure: "indoor" }, prefs, true);
+      expect(requested).toContain("rain_window");
+
+      // Delivering samples triggers decode + hot-swap without errors.
+      const dummyB64 = Buffer.from([0x49, 0x44, 0x33, 0x04]).toString("base64");
+      engine.provideSample("rain_light", dummyB64);
+      engine.provideSample("rain_heavy", dummyB64);
+      engine.provideSample("rain_window", dummyB64);
+      await new Promise((r) => setTimeout(r, 10));
+
+      // Re-syncing across intensities and exposures with samples ready succeeds cleanly.
+      engine.sync({ ...base, condition: "storm", intensity: 1.0, exposure: "outdoor" }, prefs, true);
+      engine.sync({ ...base, condition: "rain", intensity: 0.5, exposure: "sheltered" }, prefs, true);
+      engine.sync({ ...base, condition: "rain", intensity: 0.8, exposure: "indoor" }, prefs, true);
+      engine.destroy();
+    } finally {
+      (globalThis as { window?: unknown }).window = prevWindow;
+    }
+  });
 });

@@ -1563,7 +1563,10 @@ var AUDIO_SAMPLE_PATHS = {
   brook: "audio/brook.mp3",
   hearth: "audio/hearth.mp3",
   gulls: "audio/gulls.mp3",
-  foghorn: "audio/foghorn.mp3"
+  foghorn: "audio/foghorn.mp3",
+  rain_light: "audio/rain_light.mp3",
+  rain_heavy: "audio/rain_heavy.mp3",
+  rain_window: "audio/rain_window.mp3"
 };
 async function loadAudioSampleBase64(key) {
   const storagePath = AUDIO_SAMPLE_PATHS[key];

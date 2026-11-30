@@ -609,11 +609,34 @@ test("migrate_chat_tags moves inline tags into per-message metadata and strips X
 
 test("load_audio_sample lazily reads seeded audio binaries and returns null when missing", async () => {
   binaryStorage.set("audio/coastal_surf.mp3", new Uint8Array([0x49, 0x44, 0x33, 0x04]));
+  binaryStorage.set("audio/rain_light.mp3", new Uint8Array([0x49, 0x44, 0x33, 0x05]));
+  binaryStorage.set("audio/rain_heavy.mp3", new Uint8Array([0x49, 0x44, 0x33, 0x06]));
+  binaryStorage.set("audio/rain_window.mp3", new Uint8Array([0x49, 0x44, 0x33, 0x07]));
+
   await send({ type: "load_audio_sample", key: "coastal_surf" });
   expect(sent).toContainEqual({
     type: "audio_sample",
     key: "coastal_surf",
     base64: Buffer.from([0x49, 0x44, 0x33, 0x04]).toString("base64"),
+  });
+
+  await send({ type: "load_audio_sample", key: "rain_light" });
+  await send({ type: "load_audio_sample", key: "rain_heavy" });
+  await send({ type: "load_audio_sample", key: "rain_window" });
+  expect(sent).toContainEqual({
+    type: "audio_sample",
+    key: "rain_light",
+    base64: Buffer.from([0x49, 0x44, 0x33, 0x05]).toString("base64"),
+  });
+  expect(sent).toContainEqual({
+    type: "audio_sample",
+    key: "rain_heavy",
+    base64: Buffer.from([0x49, 0x44, 0x33, 0x06]).toString("base64"),
+  });
+  expect(sent).toContainEqual({
+    type: "audio_sample",
+    key: "rain_window",
+    base64: Buffer.from([0x49, 0x44, 0x33, 0x07]).toString("base64"),
   });
 
   await send({ type: "load_audio_sample", key: "brook" });

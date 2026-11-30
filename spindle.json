@@ -14,7 +14,10 @@
     { "from": "assets/audio/brook.mp3", "to": "audio/brook.mp3", "overwrite": true },
     { "from": "assets/audio/hearth.mp3", "to": "audio/hearth.mp3", "overwrite": true },
     { "from": "assets/audio/gulls.mp3", "to": "audio/gulls.mp3", "overwrite": true },
-    { "from": "assets/audio/foghorn.mp3", "to": "audio/foghorn.mp3", "overwrite": true }
+    { "from": "assets/audio/foghorn.mp3", "to": "audio/foghorn.mp3", "overwrite": true },
+    { "from": "assets/audio/rain_light.mp3", "to": "audio/rain_light.mp3", "overwrite": true },
+    { "from": "assets/audio/rain_heavy.mp3", "to": "audio/rain_heavy.mp3", "overwrite": true },
+    { "from": "assets/audio/rain_window.mp3", "to": "audio/rain_window.mp3", "overwrite": true }
   ],
   "minimum_lumiverse_version": "1.0.6"
 }

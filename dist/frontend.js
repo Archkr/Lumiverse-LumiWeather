@@ -6154,7 +6154,60 @@ class WeatherSoundscape {
       case "foghorn":
         g.foghornGain.gain.setTargetAtTime(profile.foghornGain * 0.85, now, 0.45);
         break;
+      case "rain_light":
+      case "rain_heavy":
+        this.applyRainMix(g, profile, now, 0.45);
+        swap("rainWash", profile.rainWashGain > 0.0005);
+        if (g.branches.rainPatter.active) {
+          this.stopBranchNow(g.branches.rainPatter);
+        }
+        break;
+      case "rain_window": {
+        this.applyRainMix(g, profile, now, 0.45);
+        const wantWindow = profile.exposure === "indoor" && profile.rainWashGain > 0.0005 || profile.exposure === "sheltered" && profile.shelteredRoofGain > 0.0005;
+        swap("rainWindow", wantWindow);
+        if (wantWindow && g.branches.shelteredRoof.active) {
+          this.stopBranchNow(g.branches.shelteredRoof);
+        }
+        if (profile.exposure === "indoor" && g.branches.rainPatter.active) {
+          this.stopBranchNow(g.branches.rainPatter);
+        }
+        break;
+      }
     }
+  }
+  applyRainMix(g, profile, now, timeConstant) {
+    const indoor = profile.exposure === "indoor";
+    const sheltered = profile.exposure === "sheltered";
+    const hasRainLight = this.sampleBuffers.has("rain_light");
+    const hasRainHeavy = this.sampleBuffers.has("rain_heavy");
+    const hasOutdoorSample = hasRainLight || hasRainHeavy;
+    const hasWindowSample = this.sampleBuffers.has("rain_window");
+    let lightMix = 0;
+    let heavyMix = 0;
+    if (hasRainLight && hasRainHeavy) {
+      const d = clamp(profile.rainDensity, 0, 1);
+      lightMix = Math.cos(d * Math.PI * 0.5);
+      heavyMix = Math.sin(d * Math.PI * 0.5);
+    } else if (hasRainLight) {
+      lightMix = 1;
+    } else if (hasRainHeavy) {
+      heavyMix = 1;
+    }
+    g.rainSampleLightGain.gain.setTargetAtTime(lightMix, now, timeConstant);
+    g.rainSampleHeavyGain.gain.setTargetAtTime(heavyMix, now, timeConstant);
+    const rainWashScale = indoor && hasWindowSample ? 0.35 : hasOutdoorSample ? 1.15 : 1;
+    g.rainGain.gain.setTargetAtTime(profile.rainWashGain * rainWashScale, now, timeConstant);
+    const rainWindowTarget = hasWindowSample && indoor && profile.rainWashGain > 0.0005 ? profile.rainWashGain * 1.35 : hasWindowSample && sheltered && profile.shelteredRoofGain > 0.0005 ? profile.shelteredRoofGain * 0.58 : 0;
+    g.rainWindowGain.gain.setTargetAtTime(rainWindowTarget, now, timeConstant);
+    const useProceduralPatter = !hasOutdoorSample && !(indoor && hasWindowSample);
+    const useProceduralShelter = !hasWindowSample;
+    g.patterGain.gain.setTargetAtTime(useProceduralPatter ? profile.rainPatterGain * 0.72 : 0, now, timeConstant);
+    g.patterLightGain.gain.setTargetAtTime(1 - profile.rainDensity * 0.55, now, timeConstant);
+    g.patterDenseGain.gain.setTargetAtTime(profile.rainDensity, now, timeConstant);
+    g.shelteredRoofGain.gain.setTargetAtTime(useProceduralShelter ? profile.shelteredRoofGain * 0.52 : 0, now, timeConstant);
+    g.dropsGain.gain.setTargetAtTime(!indoor && !hasOutdoorSample ? profile.rainPatterGain * 0.45 : 0, now, timeConstant);
+    g.glassDropsGain.gain.setTargetAtTime(indoor && !hasWindowSample ? profile.rainPatterGain * 1.15 : 0, now, timeConstant);
   }
   sync(state, prefs, visible) {
     const profile = resolveSoundscapeProfile(state, prefs, visible);
@@ -6185,13 +6238,17 @@ class WeatherSoundscape {
       g.occlusion.frequency.setTargetAtTime(profile.lowpassHz, now, 0.45);
       g.wetOcclusion.frequency.setTargetAtTime(profile.lowpassHz, now, 0.45);
       g.reverbReturn.gain.setTargetAtTime(profile.reverbWet, now, layer);
-      g.rainGain.gain.setTargetAtTime(profile.rainWashGain, now, layer);
-      g.patterGain.gain.setTargetAtTime(profile.rainPatterGain * 0.72, now, layer);
-      g.patterLightGain.gain.setTargetAtTime(1 - profile.rainDensity * 0.55, now, layer);
-      g.patterDenseGain.gain.setTargetAtTime(profile.rainDensity, now, layer);
-      g.shelteredRoofGain.gain.setTargetAtTime(profile.shelteredRoofGain * 0.52, now, layer);
-      g.dropsGain.gain.setTargetAtTime(indoor ? 0 : profile.rainPatterGain * 0.45, now, layer);
-      g.glassDropsGain.gain.setTargetAtTime(indoor ? profile.rainPatterGain * 1.15 : 0, now, layer);
+      const hasRainOutdoorSample = this.sampleBuffers.has("rain_light") || this.sampleBuffers.has("rain_heavy");
+      const hasRainWindowSample = this.sampleBuffers.has("rain_window");
+      const rainActive = profile.rainWashGain > 0.0005 || profile.rainPatterGain > 0.0005;
+      if (rainActive) {
+        this.ensureSampleRequested("rain_light");
+        this.ensureSampleRequested("rain_heavy");
+      }
+      if ((indoor || profile.exposure === "sheltered") && (rainActive || profile.shelteredRoofGain > 0.0005)) {
+        this.ensureSampleRequested("rain_window");
+      }
+      this.applyRainMix(g, profile, now, layer);
       g.windGain.gain.setTargetAtTime(profile.windGain, now, layer);
       g.whistleGain.gain.setTargetAtTime(profile.windWhistleGain * 3, now, layer);
       g.gritGain.gain.setTargetAtTime(profile.sandGritGain, now, layer);
@@ -6240,10 +6297,12 @@ class WeatherSoundscape {
       g.owlGain.gain.setTargetAtTime(profile.owlGain * 0.75, now, 1.2);
       g.frogGain.gain.setTargetAtTime(profile.frogGain * 0.65, now, 1.2);
       g.caveGain.gain.setTargetAtTime(profile.caveDripGain, now, layer);
+      const wantRainWindow = hasRainWindowSample && (indoor && profile.rainWashGain > 0.0005 || profile.exposure === "sheltered" && profile.shelteredRoofGain > 0.0005);
       this.syncReverbActive(g, profile.reverbWet > 0.001, profile.reverbKind);
       this.syncBranchActive(g, "rainWash", profile.rainWashGain > 0.0005);
-      this.syncBranchActive(g, "rainPatter", profile.rainPatterGain > 0.0005);
-      this.syncBranchActive(g, "shelteredRoof", profile.shelteredRoofGain > 0.0005);
+      this.syncBranchActive(g, "rainPatter", profile.rainPatterGain > 0.0005 && !hasRainOutdoorSample && !(indoor && hasRainWindowSample));
+      this.syncBranchActive(g, "rainWindow", wantRainWindow);
+      this.syncBranchActive(g, "shelteredRoof", profile.shelteredRoofGain > 0.0005 && !hasRainWindowSample);
       this.syncBranchActive(g, "wind", profile.windGain > 0.0005);
       this.syncBranchActive(g, "whistle", profile.windWhistleGain > 0.0005);
       this.syncBranchActive(g, "grit", profile.sandGritGain > 0.0005);
@@ -6372,7 +6431,12 @@ class WeatherSoundscape {
         this.runInterval("gust", now, horizon, (t) => this.scheduleGust(t, p));
       }
       if (p.rainWashGain > 0) {
+        const hasRainSample = this.sampleBuffers.has("rain_light") || this.sampleBuffers.has("rain_heavy");
         this.runInterval("rainSwell", now, horizon, (t) => {
+          if (hasRainSample) {
+            g.rainSwell.gain.setTargetAtTime(rand(0.86, 1.1), t, rand(1.6, 3.4));
+            return rand(2.5, 6);
+          }
           g.rainSwell.gain.setTargetAtTime(rand(0.76, 1.15), t, rand(0.8, 2.2));
           g.rainWashFilter.frequency.setTargetAtTime(rand(1100, 1700), t, rand(1.5, 3));
           g.patterFilter.frequency.setTargetAtTime(rand(1500, 2600), t, rand(1.2, 2.8));
@@ -6445,13 +6509,16 @@ class WeatherSoundscape {
       }
       if (p.dropletRate > 0 && p.rainPatterGain > 0) {
         const indoor = p.exposure === "indoor";
-        const plinkChance = p.exposure === "sheltered" ? 0.08 : 0.015;
-        this.runPoisson("drops", p.dropletRate, now, horizon, (t) => {
-          if (indoor)
-            this.spawnDrop(t, "glass", g.glassDropsGain);
-          else
-            this.spawnDrop(t, Math.random() < plinkChance ? "plink" : "tick", g.dropsGain);
-        });
+        const useSampledRain = indoor ? this.sampleBuffers.has("rain_window") : this.sampleBuffers.has("rain_light") || this.sampleBuffers.has("rain_heavy");
+        if (!useSampledRain) {
+          const plinkChance = p.exposure === "sheltered" ? 0.08 : 0.015;
+          this.runPoisson("drops", p.dropletRate, now, horizon, (t) => {
+            if (indoor)
+              this.spawnDrop(t, "glass", g.glassDropsGain);
+            else
+              this.spawnDrop(t, Math.random() < plinkChance ? "plink" : "tick", g.dropsGain);
+          });
+        }
       }
       if (p.sleetGain > 0) {
         this.runPoisson("sleet", 2.2 + p.sleetGain * 10, now, horizon, (t) => this.spawnSleet(t));
@@ -7303,11 +7370,21 @@ class WeatherSoundscape {
       branch.sources.push(source);
     };
     switch (key) {
-      case "rainWash":
-        startLoop(g.pink, 1, g.rainWashFilter);
-        startLoop(g.brown, 1.05, g.rainLowFilter);
-        startLoop(g.pink, 0.93, g.rainHighFilter);
+      case "rainWash": {
+        const rainLightSample = this.sampleBuffers.get("rain_light");
+        const rainHeavySample = this.sampleBuffers.get("rain_heavy");
+        if (rainLightSample || rainHeavySample) {
+          if (rainLightSample)
+            startSampleLoop(rainLightSample, g.rainSampleLightGain);
+          if (rainHeavySample)
+            startSampleLoop(rainHeavySample, g.rainSampleHeavyGain);
+        } else {
+          startLoop(g.pink, 1, g.rainWashFilter);
+          startLoop(g.brown, 1.05, g.rainLowFilter);
+          startLoop(g.pink, 0.93, g.rainHighFilter);
+        }
         break;
+      }
       case "rainPatter":
         if (!g.rainLight)
           g.rainLight = createRainTextureBuffer(audio, 6.7, 260);
@@ -7316,6 +7393,13 @@ class WeatherSoundscape {
         startLoop(g.rainLight, 1, g.patterLightGain);
         startLoop(g.rainDense, 1, g.patterDenseGain);
         break;
+      case "rainWindow": {
+        const rainWindowSample = this.sampleBuffers.get("rain_window");
+        if (rainWindowSample) {
+          startSampleLoop(rainWindowSample, g.rainWindowFilter);
+        }
+        break;
+      }
       case "shelteredRoof":
         startLoop(g.brown, 0.92, g.shelteredRoofBodyFilter);
         startLoop(g.pink, 1.04, g.shelteredRoofRunoffFilter);
@@ -7456,13 +7540,20 @@ class WeatherSoundscape {
       nearBus.connect(reverbSend);
       const rainGain = gainNode(0);
       const rainSwell = gainNode(1);
+      const rainSampleLightGain = gainNode(1);
+      const rainSampleHeavyGain = gainNode(0);
       const rainWashFilter = filterNode("bandpass", 1350, 0.55);
       const rainLowFilter = filterNode("lowpass", 520);
       const rainHighFilter = filterNode("highpass", 4800);
+      chain(rainSampleLightGain, rainSwell);
+      chain(rainSampleHeavyGain, rainSwell);
       chain(rainWashFilter, rainSwell);
       chain(rainLowFilter, gainNode(0.55), rainSwell);
       chain(rainHighFilter, gainNode(0.22), rainSwell);
       chain(rainSwell, rainGain, bus);
+      const rainWindowGain = gainNode(0);
+      const rainWindowFilter = filterNode("lowpass", 6500, 0.65);
+      chain(rainWindowFilter, rainWindowGain, nearBus);
       const patterGain = gainNode(0);
       const patterLightGain = gainNode(1);
       const patterDenseGain = gainNode(0);
@@ -7601,9 +7692,13 @@ class WeatherSoundscape {
         thunderPool: {},
         rainGain,
         rainSwell,
+        rainSampleLightGain,
+        rainSampleHeavyGain,
         rainWashFilter,
         rainLowFilter,
         rainHighFilter,
+        rainWindowGain,
+        rainWindowFilter,
         patterGain,
         patterLightGain,
         patterDenseGain,
@@ -7670,6 +7765,7 @@ class WeatherSoundscape {
         branches: {
           rainWash: emptyBranch(),
           rainPatter: emptyBranch(),
+          rainWindow: emptyBranch(),
           shelteredRoof: emptyBranch(),
           wind: emptyBranch(),
           whistle: emptyBranch(),

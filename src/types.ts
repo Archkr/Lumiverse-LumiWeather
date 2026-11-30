@@ -103,7 +103,10 @@ export type SoundscapeSampleKey =
   | "brook"
   | "hearth"
   | "gulls"
-  | "foghorn";
+  | "foghorn"
+  | "rain_light"
+  | "rain_heavy"
+  | "rain_window";
 
 export type SoundscapeBiomeOverride = "auto" | "none" | "coastal" | "forest" | "water";
 export type SoundscapeHearthMode = "auto" | "on" | "off";
