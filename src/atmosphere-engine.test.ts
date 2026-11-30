@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import {
+  bakeParticleAtlasPixels,
+  generateSeamlessNoisePixels,
+  NOISE_TEX_SIZE,
+  SPRITE_ATLAS_SIZE,
+} from "./atmosphere-atlases";
+import {
+  advanceFrameDeadline,
   bakeCloudAtlasPixels,
   hasAtmosphereLayerContent,
   parseCssColorToRgba,
@@ -10,8 +17,14 @@ import {
 import {
   ATMOSPHERE_FRAGMENT_SHADER,
   CLOUD_FRAGMENT_SHADER,
+  CLOUD_VERTEX_SHADER,
+  GPU_RAIN_VERTEX_SHADER,
+  GPU_SNOW_VERTEX_SHADER,
+  GPU_STAR_VERTEX_SHADER,
   PARTICLE_FRAGMENT_SHADER,
   PARTICLE_KIND,
+  SPRITE_CELL,
+  SPRITE_FRAGMENT_SHADER,
 } from "./atmosphere-shaders";
 import { DEFAULT_PREFS, makeDefaultWeatherState } from "./shared";
 import { resolveSceneTokens } from "./scene-tokens";
@@ -156,12 +169,28 @@ describe("resolveAtmosphereUniformTarget", () => {
     expect(undergroundUniforms.rainOpacity).toBe(0);
   });
 
-  test("exposes complete WebGL shader sources and all 17 GPU gradient particle kinds", () => {
+  test("exposes complete WebGL shader sources, noise-LUT FBM, baked sprite shader, and all 17 particle kinds", () => {
     expect(Object.keys(PARTICLE_KIND).length).toBe(17);
+    expect(Object.keys(SPRITE_CELL).length).toBe(16);
     expect(ATMOSPHERE_FRAGMENT_SHADER).toContain("fbm4");
+    expect(ATMOSPHERE_FRAGMENT_SHADER).toContain("uniform sampler2D u_noiseTex;");
+    expect(ATMOSPHERE_FRAGMENT_SHADER).toContain("sampleNoise2");
+    expect(CLOUD_VERTEX_SHADER).toContain("u_cloudWindAccum");
     expect(CLOUD_FRAGMENT_SHADER).toContain("u_rimLight");
     expect(CLOUD_FRAGMENT_SHADER).toContain("u_underGlow");
-    expect(PARTICLE_FRAGMENT_SHADER).toContain("kind == 16");
+    expect(GPU_STAR_VERTEX_SHADER).toContain("a_starAnim");
+    expect(GPU_RAIN_VERTEX_SHADER).toContain("u_rainFallAccum");
+    expect(GPU_SNOW_VERTEX_SHADER).toContain("u_snowWindAccum");
+    // Baked sprite fragment shader performs a single texture fetch with zero kind branches
+    const spriteFetches = SPRITE_FRAGMENT_SHADER.match(/texture2D\s*\(\s*u_spriteAtlas/g) ?? [];
+    expect(spriteFetches.length).toBe(1);
+    expect(SPRITE_FRAGMENT_SHADER).not.toContain("v_kind");
+    // Dynamic SDF fragment shader only retains the 4 morphing shapes (moon, ripple, splash, wind gust)
+    expect(PARTICLE_FRAGMENT_SHADER).toContain("kind == 1");
+    expect(PARTICLE_FRAGMENT_SHADER).toContain("kind == 3");
+    expect(PARTICLE_FRAGMENT_SHADER).toContain("kind == 4");
+    expect(PARTICLE_FRAGMENT_SHADER).toContain("kind == 5");
+    expect(PARTICLE_FRAGMENT_SHADER).not.toContain("kind == 16");
   });
 
   test("resolves rain tilt angle from wind text when windDirection is none and from cardinal direction when set", () => {
@@ -212,6 +241,7 @@ describe("resolveAtmosphereUniformTarget", () => {
     for (const shader of [
       ATMOSPHERE_FRAGMENT_SHADER,
       CLOUD_FRAGMENT_SHADER,
+      SPRITE_FRAGMENT_SHADER,
       PARTICLE_FRAGMENT_SHADER,
     ]) {
       expect(shader).toContain("#ifdef GL_FRAGMENT_PRECISION_HIGH");
@@ -223,7 +253,7 @@ describe("resolveAtmosphereUniformTarget", () => {
     expect(ATMOSPHERE_FRAGMENT_SHADER).toContain("beamTargetAngle");
   });
 
-  test("paces frame rate by scene motion and throttles unfocused windows", () => {
+  test("runs all focused scenes at 60 FPS and throttles unfocused windows to low power", () => {
     const clearNight = {
       ...makeDefaultWeatherState(),
       condition: "clear" as const,
@@ -242,7 +272,7 @@ describe("resolveAtmosphereUniformTarget", () => {
         lightningActive: false,
         transitioning: false,
       }),
-    ).toBe(15);
+    ).toBe(60);
     expect(
       resolveAtmosphereTargetFps(clearBack, clearNight, {
         windowFocused: false,
@@ -250,6 +280,13 @@ describe("resolveAtmosphereUniformTarget", () => {
         transitioning: false,
       }),
     ).toBe(4);
+    expect(
+      resolveAtmosphereTargetFps(clearBack, clearNight, {
+        windowFocused: false,
+        lightningActive: false,
+        transitioning: true,
+      }),
+    ).toBe(15);
 
     const storm = {
       ...makeDefaultWeatherState(),
@@ -269,7 +306,7 @@ describe("resolveAtmosphereUniformTarget", () => {
         lightningActive: false,
         transitioning: false,
       }),
-    ).toBe(30);
+    ).toBe(60);
     expect(
       resolveAtmosphereTargetFps(stormBack, storm, {
         windowFocused: true,
@@ -294,7 +331,7 @@ describe("resolveAtmosphereUniformTarget", () => {
         lightningActive: false,
         transitioning: false,
       }),
-    ).toBe(30);
+    ).toBe(60);
     expect(
       resolveAtmosphereTargetFps(auroraBack, aurora, {
         windowFocused: false,
@@ -330,6 +367,50 @@ describe("resolveAtmosphereUniformTarget", () => {
         transitioning: false,
       }),
     ).toBe(4);
+  });
+
+  test("phase-aligned deadline pacer sustains ~60 FPS on 60Hz, 120Hz, and 144Hz displays", () => {
+    for (const displayHz of [60, 120, 144]) {
+      const vsyncMs = 1000 / displayHz;
+      let deadline = 0;
+      let rendered = 0;
+      for (let tick = 0; tick < displayHz; tick += 1) {
+        const res = advanceFrameDeadline(tick * vsyncMs, deadline, 60, false);
+        deadline = res.nextDeadlineMs;
+        if (res.due) rendered += 1;
+      }
+      expect(rendered).toBeGreaterThanOrEqual(59);
+      expect(rendered).toBeLessThanOrEqual(61);
+    }
+  });
+
+  test("generates seamless RGBA noise LUT and pre-baked 16-cell particle sprite atlas", () => {
+    const noise = generateSeamlessNoisePixels(NOISE_TEX_SIZE);
+    expect(noise.length).toBe(NOISE_TEX_SIZE * NOISE_TEX_SIZE * 4);
+    expect(noise[3]).toBe(255);
+    // R and G channels are independent noise fields
+    let diffCount = 0;
+    for (let i = 0; i < 400; i += 4) {
+      if (noise[i] !== noise[i + 1]) diffCount += 1;
+    }
+    expect(diffCount).toBeGreaterThan(80);
+
+    const atlas = bakeParticleAtlasPixels(SPRITE_ATLAS_SIZE);
+    expect(atlas.length).toBe(SPRITE_ATLAS_SIZE * SPRITE_ATLAS_SIZE * 4);
+    // Transparent border padding stays neutral (G = 128, A = 0) so mipmaps never bleed dark halos
+    expect(atlas[1]).toBe(128);
+    expect(atlas[3]).toBe(0);
+
+    // Every one of the 16 baked sprite cells contains non-transparent interior pixels
+    const cellSize = SPRITE_ATLAS_SIZE / 4;
+    for (let cell = 0; cell < 16; cell += 1) {
+      const col = cell % 4;
+      const row = Math.floor(cell / 4);
+      const cx = col * cellSize + Math.floor(cellSize / 2);
+      const cy = row * cellSize + Math.floor(cellSize / 2);
+      const centerIdx = (cy * SPRITE_ATLAS_SIZE + cx) * 4;
+      expect(atlas[centerIdx + 3]).toBeGreaterThan(20);
+    }
   });
 
   test("detects empty front layers on clear nights so idle canvases stop animating", () => {

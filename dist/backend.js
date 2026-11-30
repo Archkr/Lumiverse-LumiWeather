@@ -1526,7 +1526,7 @@ function buildTagDedupeKey(attrs) {
 }
 
 // src/version.ts
-var EXTENSION_VERSION = "1.7.0";
+var EXTENSION_VERSION = "1.7.1";
 var LUMI_STATE_CAPABILITIES = [
   "scene_location",
   "calendar_time",

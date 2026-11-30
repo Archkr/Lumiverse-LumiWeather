@@ -5,6 +5,16 @@
  * allowing seamless blending of translucent pigments (clouds, fog, petals, rain body)
  * and luminous additive/screen glows (sunbeams, aurora, stars, embers, fireflies,
  * lightning plasma) inside a single GPU pipeline without blend-state thrashing.
+ *
+ * Performance architecture:
+ * - Volumetric fog/sandstorm & aurora sample a 256x256 seamless tileable RGBA noise
+ *   texture via hardware bilinear filtering instead of 44 procedural hash21 calls/pixel.
+ * - Static particle shapes (13 of 17 kinds including static corner frost) are pre-baked
+ *   once into a 512x512 RGBA sprite atlas and drawn with a single-tap branch-free shader.
+ * - Clouds, stars, raindrops, and snowflakes run instanced with GPU vertex-shader motion
+ *   so per-frame JS work and vertex buffer uploads drop near zero at 60 FPS.
+ * - Only 4 genuinely morphing SDF shapes (moon, ripples, splashes, wind gusts) use the
+ *   compact 4-branch dynamic particle shader.
  */
 
 export const PARTICLE_KIND = {
@@ -27,6 +37,28 @@ export const PARTICLE_KIND = {
   FROST_CORNER: 16,
 } as const;
 
+/**
+ * Cell indices inside the 4x4 (512x512, 128px per cell) pre-baked particle sprite atlas.
+ */
+export const SPRITE_CELL = {
+  STAR_PLAIN: 0,
+  STAR_SPIKE: 1,
+  RAIN: 2,
+  SNOW_BOKEH: 3,
+  SNOW_CRYSTAL: 4,
+  MOTE: 5,
+  BLOSSOM: 6,
+  EMBER: 7,
+  FIREFLY: 8,
+  ASH: 9,
+  SAND_STREAK: 10,
+  WINDOW_DROP: 11,
+  LIGHTNING: 12,
+  FROST_CORNER_A: 13,
+  FROST_CORNER_B: 14,
+  WINDOW_TRAIL: 15,
+} as const;
+
 export const ATMOSPHERE_VERTEX_SHADER = `
   attribute vec2 a_pos;
   varying vec2 v_uv;
@@ -46,6 +78,7 @@ export const ATMOSPHERE_FRAGMENT_SHADER = `
   #endif
   varying vec2 v_uv;
 
+  uniform sampler2D u_noiseTex;
   uniform vec2 u_resolution;
   uniform float u_time;
 
@@ -75,33 +108,24 @@ export const ATMOSPHERE_FRAGMENT_SHADER = `
   uniform float u_lightningX;
   uniform float u_backdropDarken;
 
-  float hash21(vec2 p) {
-    p = fract(p * vec2(127.1, 311.7));
-    p += dot(p, p + 45.32);
-    return fract(p.x * p.y);
-  }
-
   float sq(float x) {
     return x * x;
   }
 
-  // Quintic-interpolated gradient-like value noise (zero Mach-band grid lines)
-  float smoothNoise(vec2 p) {
+  // Hardware-interpolated smooth value noise via 256x256 seamless RGBA noise LUT:
+  // 1 texture fetch evaluates both independent R & G channels with C1-smooth derivatives.
+  vec2 sampleNoise2(vec2 p) {
     vec2 i = floor(p);
     vec2 f = fract(p);
-    vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-    float a = hash21(i);
-    float b = hash21(i + vec2(1.0, 0.0));
-    float c = hash21(i + vec2(0.0, 1.0));
-    float d = hash21(i + vec2(1.0, 1.0));
-    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return texture2D(u_noiseTex, (i + u + 0.5) / 256.0).rg;
   }
 
-  float fbm2(vec2 p) {
+  vec2 fbm2Vec(vec2 p) {
     mat2 m = mat2(0.87274, -0.48818, 0.48818, 0.87274);
-    float v = 0.52 * smoothNoise(p);
+    vec2 v = 0.52 * sampleNoise2(p);
     p = m * p * 2.03 + vec2(13.7, 7.9);
-    v += 0.26 * smoothNoise(p);
+    v += 0.26 * sampleNoise2(p);
     return v;
   }
 
@@ -110,7 +134,7 @@ export const ATMOSPHERE_FRAGMENT_SHADER = `
     float amp = 0.52;
     mat2 m = mat2(0.87274, -0.48818, 0.48818, 0.87274);
     for (int i = 0; i < 3; i++) {
-      v += amp * smoothNoise(p);
+      v += amp * sampleNoise2(p).x;
       p = m * p * 2.03 + vec2(13.7, 7.9);
       amp *= 0.5;
     }
@@ -122,7 +146,7 @@ export const ATMOSPHERE_FRAGMENT_SHADER = `
     float amp = 0.52;
     mat2 m = mat2(0.87274, -0.48818, 0.48818, 0.87274);
     for (int i = 0; i < 4; i++) {
-      v += amp * smoothNoise(p);
+      v += amp * sampleNoise2(p).y;
       p = m * p * 2.03 + vec2(13.7, 7.9);
       amp *= 0.5;
     }
@@ -143,8 +167,6 @@ export const ATMOSPHERE_FRAGMENT_SHADER = `
     float outA = 0.0;
 
     // 0. Adaptive dark ambient lighting grade for opaque backgrounds (night, storm, rain, dusk, cavern)
-    // Darkens bright daylight wallpapers cleanly toward deep atmospheric shadow instead of milky haze,
-    // and momentarily lifts during lightning flashes so strikes illuminate the scene.
     if (u_backdropDarken > 0.003) {
       float flashLift = 1.0 - clamp(u_lightningFlash * 0.58, 0.0, 0.62);
       float edgeDepth = smoothstep(0.15, 0.95, length((uv - vec2(0.5, 0.52)) * vec2(1.15, 1.0)));
@@ -166,12 +188,11 @@ export const ATMOSPHERE_FRAGMENT_SHADER = `
         float t = smoothstep(0.46, 1.0, gy);
         skyCol = mix(u_bgMid.rgb, u_bgEnd.rgb, t);
       }
-      // Subtle zenith richness + horizon atmospheric scatter
       skyCol *= 1.04;
       composePremul(outRgb, outA, skyCol, clamp(u_skyOpacity, 0.0, 0.95), 0.0);
     }
 
-    // 2. Ambient moonlight atmospheric sky scatter (night upper-right & lower-left bounce)
+    // 2. Ambient moonlight atmospheric sky scatter
     if (u_moonlightOpacity > 0.004) {
       vec2 m1 = vec2((uv.x - u_moonPos.x) * aspect, uv.y - u_moonPos.y);
       vec2 m2 = vec2((uv.x - 0.14) * aspect, uv.y - 0.76);
@@ -196,13 +217,11 @@ export const ATMOSPHERE_FRAGMENT_SHADER = `
         float localY = (uv.y - (0.08 + cf * 0.09) - sway) / 0.42;
         if (localY > -0.25 && localY < 1.15) {
           float curtainEnv = smoothstep(-0.2, 0.22, localY) * smoothstep(1.15, 0.35, localY);
-          // Fine vertical magnetic field striations
           float rayCoord = xCentered * (8.5 + cf * 3.5) + sway * 3.2;
-          float rays = smoothNoise(vec2(rayCoord, uv.y * 1.4 - u_time * 0.18));
-          float fineRays = smoothNoise(vec2(rayCoord * 2.4 + 7.3, uv.y * 2.2 - u_time * 0.26));
+          float rays = sampleNoise2(vec2(rayCoord, uv.y * 1.4 - u_time * 0.18)).x;
+          float fineRays = sampleNoise2(vec2(rayCoord * 2.4 + 7.3, uv.y * 2.2 - u_time * 0.26)).y;
           float intensity = smoothstep(0.24, 0.88, rays * 0.68 + fineRays * 0.42) * curtainEnv * yFade;
 
-          // Rich multi-stop emission gradient: rose fringe -> emerald core -> cyan -> deep violet
           vec3 emerald = vec3(0.18, 0.98, 0.66);
           vec3 cyan = vec3(0.18, 0.88, 0.96);
           vec3 violet = vec3(0.62, 0.34, 0.98);
@@ -245,7 +264,6 @@ export const ATMOSPHERE_FRAGMENT_SHADER = `
       float dist = length(rel);
       float angle = atan(rel.x, max(0.02, rel.y));
 
-      // Fan envelope centered along diagonal sunbeam corridor
       float beamTargetAngle = mix(0.28, 0.52, clamp((aspect - 0.45) / 0.65, 0.0, 1.0));
       float corridor = exp(-sq((angle - beamTargetAngle) * 1.65));
       float shaft1 = sin(angle * 16.0 - u_time * 0.14) * 0.5 + 0.5;
@@ -268,24 +286,21 @@ export const ATMOSPHERE_FRAGMENT_SHADER = `
     }
 
     // 7. Volumetric domain-warped fog, rolling valley mist & haboob sandstorm
-    // Skip expensive multi-octave FBM in clear skies where ambient mist is trace (< 4.5%)
+    // Skip multi-octave FBM in clear skies where ambient mist is trace (< 4.5%)
     float fogStrength = max(u_fogOpacity, u_mistOpacity * 0.78);
     if (fogStrength > 0.045) {
       vec2 p = vec2((uv.x - 0.5) * aspect, uv.y - 0.5);
       float speed = (0.036 + u_isSandstorm * 0.085) * u_windX;
       vec2 flow = vec2(speed * u_time, -0.012 * u_time);
 
-      vec2 q = vec2(
-        fbm2(p * 1.65 - flow * 0.8),
-        fbm2(p * 1.65 + vec2(5.2, 1.3) - flow * 0.6)
-      );
+      // 9 hardware-filtered texture lookups replace 44 procedural hash21 calls
+      vec2 q = fbm2Vec(p * 1.65 - flow * 0.72);
       float farBank = fbm3(p * 1.35 + q * 0.85 - flow * 0.55);
       float nearBank = fbm4(p * 2.65 + q * 1.25 - flow * 1.15);
 
       float fFar = smoothstep(0.30, 0.82, farBank);
       float fNear = smoothstep(0.36, 0.84, nearBank);
 
-      // Ground-hugging mist plumes bias toward bottom, fog & sandstorm span taller
       float verticalProfile = mix(
         smoothstep(0.18, 0.98, uv.y),
         smoothstep(-0.05, 0.88, uv.y),
@@ -334,19 +349,25 @@ export const ATMOSPHERE_FRAGMENT_SHADER = `
       composePremul(outRgb, outA, boltSkyTint, flashAmt, 0.78);
     }
 
-    float dither = (hash21(gl_FragCoord.xy) - 0.5) / 255.0;
+    float dither = (texture2D(u_noiseTex, gl_FragCoord.xy / 256.0).b - 0.5) / 255.0;
     outRgb = max(vec3(0.0), outRgb + dither * clamp(outA, 0.0, 1.0));
     gl_FragColor = vec4(outRgb, clamp(outA, 0.0, 0.97));
   }
 `;
 
+/**
+ * Fullscreen or top-band FBO blit shader (`u_ySpan` = 1.0 for atmosphere, ~0.68 for clouds).
+ */
 export const BLIT_VERTEX_SHADER = `
   attribute vec2 a_pos;
   varying vec2 v_texCoord;
+  uniform float u_ySpan;
 
   void main() {
     v_texCoord = a_pos * 0.5 + 0.5;
-    gl_Position = vec4(a_pos, 0.0, 1.0);
+    // Map a_pos.y from [-1..1] into [1.0 - 2.0 * u_ySpan .. 1.0] (top band of viewport)
+    float clipY = mix(1.0 - 2.0 * u_ySpan, 1.0, a_pos.y * 0.5 + 0.5);
+    gl_Position = vec4(a_pos.x, clipY, 0.0, 1.0);
   }
 `;
 
@@ -361,18 +382,25 @@ export const BLIT_FRAGMENT_SHADER = `
 `;
 
 /**
- * Cloud Sprite Atlas Shader:
- * Renders the 6 hand-painted LumiWeather cumulus/stratus cloud textures (`cloud_1..cloud_6`)
- * with 4-stop vertical palette gradients, top-billow contour rim lighting, sunset/sunrise
- * horizon under-lighting, clean feathered edges, soft drop-shadows, and radial subsurface
- * lightning illumination.
+ * Instanced GPU-Animated Cloud Sprite Atlas Shader:
+ * Evaluates cloud drift, sinusoidal bobbing, gentle billowing swell, and viewport scaling
+ * directly in the vertex shader from a static instance buffer uploaded once per resize.
  */
 export const CLOUD_VERTEX_SHADER = `
-  attribute vec2 a_pos;
-  attribute vec2 a_atlasUv;
-  attribute vec2 a_localUv;
-  attribute float a_alpha;
-  attribute float a_depth;
+  attribute vec2 a_quad;        // [0..1, 0..1] unit quad corner
+  attribute vec4 a_cloudGeom;   // x: baseX, y: baseY, z: widthPx, w: aspect
+  attribute vec4 a_cloudMotion; // x: depth, y: speedFactor, z: bobAmp, w: bobPhase
+  attribute vec4 a_cloudUv;     // x: u0, y: v0, z: u1, w: v1
+  attribute float a_cloudOp;    // per-cloud opacityScale
+
+  uniform vec2 u_clientSize;
+  uniform float u_time;
+  uniform float u_cloudWindAccum;
+  uniform float u_cloudSizeScale;
+  uniform float u_cloudMaxW;
+  uniform float u_cloudMaxH;
+  uniform float u_cloudBaseAlpha;
+  uniform float u_ySpan;
 
   varying vec2 v_atlasUv;
   varying vec2 v_localUv;
@@ -381,13 +409,64 @@ export const CLOUD_VERTEX_SHADER = `
   varying float v_depth;
 
   void main() {
-    v_atlasUv = a_atlasUv;
-    v_localUv = a_localUv;
-    v_screenUv = a_pos;
-    v_alpha = a_alpha;
-    v_depth = a_depth;
-    vec2 clip = vec2(a_pos.x * 2.0 - 1.0, 1.0 - a_pos.y * 2.0);
-    gl_Position = vec4(clip, 0.0, 1.0);
+    float baseX = a_cloudGeom.x;
+    float baseY = a_cloudGeom.y;
+    float widthPx = a_cloudGeom.z;
+    float aspect = a_cloudGeom.w;
+
+    float depth = a_cloudMotion.x;
+    float speedFactor = a_cloudMotion.y;
+    float bobAmp = a_cloudMotion.z;
+    float bobPhase = a_cloudMotion.w;
+
+    float cloudAlpha = clamp(u_cloudBaseAlpha * a_cloudOp, 0.0, 0.92);
+    if (cloudAlpha <= 0.004) {
+      gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
+      v_atlasUv = vec2(0.0);
+      v_localUv = vec2(0.0);
+      v_screenUv = vec2(0.0);
+      v_alpha = 0.0;
+      v_depth = depth;
+      return;
+    }
+
+    float safeW = max(1.0, u_clientSize.x);
+    float safeH = max(1.0, u_clientSize.y);
+
+    float driftedX = mod(baseX + u_cloudWindAccum * speedFactor + 0.4, 1.68) - 0.4;
+    float wNorm = clamp((widthPx * u_cloudSizeScale) / safeW, 0.22, u_cloudMaxW);
+    float hNorm = (wNorm * safeW * aspect) / safeH;
+    if (hNorm > u_cloudMaxH) {
+      hNorm = u_cloudMaxH;
+      wNorm = (hNorm * safeH) / max(1.0, safeW * aspect);
+    }
+
+    float bobY = sin(u_time * 0.28 + bobPhase) * bobAmp;
+    float swell = 1.0 + sin(u_time * 0.22 + bobPhase * 0.7) * 0.025;
+
+    float halfW = wNorm * 0.5 * swell;
+    float halfH = hNorm * 0.5 * swell;
+    float cx = driftedX + wNorm * 0.35;
+    float cy = baseY + hNorm * 0.42 + bobY;
+
+    vec2 screenPos = vec2(
+      mix(cx - halfW, cx + halfW, a_quad.x),
+      mix(cy - halfH, cy + halfH, a_quad.y)
+    );
+
+    v_atlasUv = vec2(
+      mix(a_cloudUv.x, a_cloudUv.z, a_quad.x),
+      mix(a_cloudUv.y, a_cloudUv.w, a_quad.y)
+    );
+    v_localUv = a_quad;
+    v_screenUv = screenPos;
+    v_alpha = cloudAlpha;
+    v_depth = depth;
+
+    // Map y in [0..u_ySpan] onto [-1..1] clip space of the cloud FBO (or full canvas when u_ySpan = 1.0)
+    float clipX = screenPos.x * 2.0 - 1.0;
+    float clipY = 1.0 - (screenPos.y / max(0.01, u_ySpan)) * 2.0;
+    gl_Position = vec4(clipX, clipY, 0.0, 1.0);
   }
 `;
 
@@ -430,14 +509,11 @@ export const CLOUD_FRAGMENT_SHADER = `
       discard;
     }
 
-    // Top-facing billow crown rim & horizon-facing underside rim
     float topRim = clamp(diffUp * 2.35, 0.0, 1.0) * smoothstep(0.72, 0.12, v_localUv.y);
     float bottomRim = baked.b * smoothstep(0.35, 0.92, v_localUv.y);
     float puffRelief = 0.55 + baked.r * 0.53;
     float interiorMask = smoothstep(0.32, 0.88, softAlpha);
 
-    // 4-stop vertical cloud body gradient:
-    // 0.0 (crown) -> upper billow -> heart -> shadowed anvil base
     vec3 crownCol = mix(u_cloudCore.rgb, u_cloudEdge.rgb, 0.72);
     vec3 midCol = u_cloudCore.rgb;
     vec3 baseCol = mix(u_cloudCore.rgb * 0.72, u_shadowTint.rgb, 0.52);
@@ -447,19 +523,11 @@ export const CLOUD_FRAGMENT_SHADER = `
       ? mix(crownCol, midCol, smoothstep(0.08, 0.54, vy))
       : mix(midCol, baseCol, smoothstep(0.54, 0.96, vy));
 
-    // Blend painted 3D billow volume
     bodyCol *= mix(1.0, puffRelief, u_detailStrength);
-
-    // Apply solar / lunar silver-lining crown rim light
     bodyCol = mix(bodyCol, u_rimLight.rgb, topRim * 0.62);
-
-    // Apply dawn/dusk warm horizon bounce on lower cloud rims
     bodyCol = mix(bodyCol, u_underGlow.rgb, bottomRim * u_underGlowStrength);
-
-    // Depth atmospheric aerial perspective (far clouds blend gently into upper sky)
     bodyCol = mix(u_shadowTint.rgb * 1.12, bodyCol, 0.68 + 0.32 * v_depth);
 
-    // Subsurface thunderhead lightning scatter: glows brightest along cloud rims & fissures
     if (u_lightningFlash > 0.008) {
       float distToBolt = length(vec2((v_screenUv.x - u_lightningX) * u_aspect, (v_screenUv.y - 0.18) * 1.15));
       float scatterField = exp(-distToBolt * 2.85) * u_lightningFlash;
@@ -467,7 +535,6 @@ export const CLOUD_FRAGMENT_SHADER = `
       bodyCol += vec3(0.78, 0.89, 1.0) * scatterField * silverLining * 1.15;
     }
 
-    // Optional front-layer center readability attenuation (replaces expensive CSS mask-image)
     float maskScale = 1.0;
     if (u_frontMask > 0.5) {
       float centerDist = length((v_screenUv - 0.5) * vec2(2.0, 2.0));
@@ -484,16 +551,340 @@ export const CLOUD_FRAGMENT_SHADER = `
 `;
 
 /**
- * Unified Batched Gradient Particle, Ribbon, Celestial & Surface Uber-Shader:
- * Evaluates crisp, anti-aliased SDF geometries and rich multi-stop gradients per pixel.
+ * Shared single-tap branch-free fragment shader for ALL 16 pre-baked particle sprites.
+ * Replaces 13 heavy transcendental SDF branches with 1 hardware texture fetch and
+ * minimal register pressure for maximum GPU wave occupancy at 60 FPS.
+ */
+export const SPRITE_FRAGMENT_SHADER = `
+  #ifdef GL_FRAGMENT_PRECISION_HIGH
+    precision highp float;
+  #else
+    precision mediump float;
+  #endif
+
+  varying vec2 v_atlasUv;
+  varying vec2 v_screenUv;
+  varying vec4 v_colorA;
+  varying vec4 v_colorB;
+  varying float v_extraRimAlpha;
+  varying float v_minCenter;
+
+  uniform sampler2D u_spriteAtlas;
+  uniform float u_frontMask;
+  uniform float u_bgContrast;
+
+  void main() {
+    vec4 s = texture2D(u_spriteAtlas, v_atlasUv);
+    float spec = clamp((s.g - 0.5) * 2.0, 0.0, 1.0);
+    float dark = clamp((0.5 - s.g) * 2.0, 0.0, 1.0);
+
+    float baseA = s.a;
+    float addRimA = dark * v_extraRimAlpha;
+    float shapeA = baseA + addRimA;
+    if (shapeA < 0.003) {
+      discard;
+    }
+
+    vec3 col = mix(v_colorB.rgb, v_colorA.rgb, s.r);
+    if (dark > 0.001) {
+      float rimMix = v_extraRimAlpha > 0.001
+        ? clamp(addRimA / max(0.0001, shapeA), 0.0, 1.0)
+        : dark * 0.65;
+      col = mix(col, vec3(0.09, 0.16, 0.28), rimMix);
+    }
+    col = mix(col, vec3(1.0), spec);
+
+    float alpha = clamp(shapeA * v_colorA.a, 0.0, 1.0);
+    if (u_frontMask > 0.5) {
+      float centerDist = length((v_screenUv - 0.5) * vec2(2.0, 2.0));
+      alpha *= mix(v_minCenter, 1.0, smoothstep(0.0, 0.80, centerDist));
+    }
+
+    float glowMix = s.b * (baseA / max(0.0001, shapeA));
+    float effectiveGlow = clamp(glowMix * (1.0 - u_bgContrast * 0.52), 0.0, 0.84);
+    float blockA = alpha * (1.0 - effectiveGlow);
+    gl_FragColor = vec4(col * alpha, blockA);
+  }
+`;
+
+/**
+ * Helper GLSL snippet embedded in instanced sprite vertex shaders to map a 4x4 atlas
+ * cell index (with 8px transparent padding on each side of a 128px cell) into UV space.
+ */
+const ATLAS_CELL_UV_GLSL = `
+  vec2 computeSpriteAtlasUv(float cellIdx, vec2 localUv, vec2 flipMask) {
+    float c = floor(cellIdx + 0.5);
+    float col = mod(c, 4.0);
+    float row = floor(c * 0.25);
+    vec2 uv = mix(localUv, 1.0 - localUv, flipMask);
+    float u0 = (col * 128.0 + 8.0) / 512.0;
+    float v0 = (row * 128.0 + 8.0) / 512.0;
+    float span = 112.0 / 512.0;
+    return vec2(u0 + uv.x * span, v0 + uv.y * span);
+  }
+`;
+
+/**
+ * GPU-Animated Instanced Starfield Vertex Shader (0 per-frame CPU updates or uploads).
+ */
+export const GPU_STAR_VERTEX_SHADER = `
+  attribute vec2 a_quad;
+  attribute vec4 a_starPos;    // x, y, sizePx, opacity
+  attribute vec4 a_starAnim;   // twinkleFreq, phase, cellIdx (0 or 1), unused
+  attribute vec4 a_starCore;   // r, g, b, 1
+  attribute vec4 a_starHalo;   // r, g, b, 1
+
+  uniform vec2 u_clientSize;
+  uniform float u_time;
+  uniform float u_starOpacity;
+  uniform float u_sizeScale;
+
+  varying vec2 v_atlasUv;
+  varying vec2 v_screenUv;
+  varying vec4 v_colorA;
+  varying vec4 v_colorB;
+  varying float v_extraRimAlpha;
+  varying float v_minCenter;
+
+  ${ATLAS_CELL_UV_GLSL}
+
+  void main() {
+    float twinkle = 0.58 + 0.42 * sin(u_time * a_starAnim.x + a_starAnim.y);
+    float alpha = clamp(u_starOpacity * a_starPos.w * twinkle, 0.0, 0.98);
+    if (alpha < 0.01) {
+      gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
+      v_atlasUv = vec2(0.0);
+      v_screenUv = vec2(0.0);
+      v_colorA = vec4(0.0);
+      v_colorB = vec4(0.0);
+      v_extraRimAlpha = 0.0;
+      v_minCenter = 0.30;
+      return;
+    }
+
+    float rPx = a_starPos.z * u_sizeScale;
+    vec2 local = a_quad * 2.0 - 1.0;
+    vec2 screenPos = a_starPos.xy + local * vec2(rPx / max(1.0, u_clientSize.x), rPx / max(1.0, u_clientSize.y));
+
+    v_atlasUv = computeSpriteAtlasUv(a_starAnim.z, a_quad, vec2(0.0));
+    v_screenUv = screenPos;
+    v_colorA = vec4(a_starCore.rgb, alpha);
+    v_colorB = vec4(a_starHalo.rgb, alpha);
+    v_extraRimAlpha = 0.0;
+    v_minCenter = 0.30;
+
+    gl_Position = vec4(screenPos.x * 2.0 - 1.0, 1.0 - screenPos.y * 2.0, 0.0, 1.0);
+  }
+`;
+
+/**
+ * GPU-Animated Instanced Raindrop Vertex Shader (0 per-frame CPU updates or uploads).
+ */
+export const GPU_RAIN_VERTEX_SHADER = `
+  attribute vec2 a_quad;
+  attribute vec4 a_rainSeed;  // seedX, seedY, lengthPx, widthPx
+  attribute vec3 a_rainMeta;  // speed, depth, threshold
+
+  uniform vec2 u_clientSize;
+  uniform float u_rainFallAccum;
+  uniform float u_rainDriftAccum;
+  uniform float u_visibleDensity;
+  uniform float u_rainOpacity;
+  uniform float u_sizeScale;
+  uniform float u_verticalSpanScale;
+  uniform vec2 u_angleCosSin; // cos(quadAngle), sin(quadAngle)
+  uniform vec3 u_colorA;
+  uniform vec3 u_colorB;
+  uniform float u_rainRimAlpha;
+
+  varying vec2 v_atlasUv;
+  varying vec2 v_screenUv;
+  varying vec4 v_colorA;
+  varying vec4 v_colorB;
+  varying float v_extraRimAlpha;
+  varying float v_minCenter;
+
+  ${ATLAS_CELL_UV_GLSL}
+
+  void main() {
+    float densityScale = clamp((u_visibleDensity - a_rainMeta.z) / 0.09, 0.0, 1.0);
+    if (densityScale <= 0.01) {
+      gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
+      v_atlasUv = vec2(0.0);
+      v_screenUv = vec2(0.0);
+      v_colorA = vec4(0.0);
+      v_colorB = vec4(0.0);
+      v_extraRimAlpha = 0.0;
+      v_minCenter = 0.30;
+      return;
+    }
+
+    float speed = a_rainMeta.x;
+    float depth = a_rainMeta.y;
+
+    float rawY = a_rainSeed.y + u_rainFallAccum * speed;
+    float wrapCount = floor((rawY + 0.09) / 1.18);
+    float y = rawY - wrapCount * 1.18;
+    float x = mod(a_rainSeed.x + u_rainDriftAccum * speed + wrapCount * 0.373 + 0.12, 1.24) - 0.12;
+
+    float halfW = a_rainSeed.w * 0.5 * u_sizeScale;
+    float halfH = a_rainSeed.z * 0.5 * u_sizeScale * u_verticalSpanScale;
+    vec2 local = a_quad * 2.0 - 1.0;
+
+    float invW = 1.0 / max(1.0, u_clientSize.x);
+    float invH = 1.0 / max(1.0, u_clientSize.y);
+    float cosA = u_angleCosSin.x;
+    float sinA = u_angleCosSin.y;
+
+    vec2 offset = vec2(
+      (local.x * cosA * halfW - local.y * sinA * halfH) * invW,
+      (local.x * sinA * halfW + local.y * cosA * halfH) * invH
+    );
+    vec2 screenPos = vec2(x, y) + offset;
+
+    float alpha = clamp(u_rainOpacity * densityScale * (0.38 + depth * 0.58), 0.02, 0.95);
+
+    v_atlasUv = computeSpriteAtlasUv(2.0, a_quad, vec2(0.0));
+    v_screenUv = screenPos;
+    v_colorA = vec4(u_colorA, alpha);
+    v_colorB = vec4(u_colorB, alpha);
+    v_extraRimAlpha = u_rainRimAlpha;
+    v_minCenter = 0.30;
+
+    gl_Position = vec4(screenPos.x * 2.0 - 1.0, 1.0 - screenPos.y * 2.0, 0.0, 1.0);
+  }
+`;
+
+/**
+ * GPU-Animated Instanced Snowflake Vertex Shader (0 per-frame CPU updates or uploads).
+ */
+export const GPU_SNOW_VERTEX_SHADER = `
+  attribute vec2 a_quad;
+  attribute vec4 a_snowSeed;   // seedX, seedY, sizePx, speedY
+  attribute vec4 a_snowSway;   // swayAmp, swayFreq, phase, crystalParam
+  attribute float a_snowOp;    // opacity
+
+  uniform vec2 u_clientSize;
+  uniform float u_time;
+  uniform float u_snowWindAccum;
+  uniform float u_snowOpacity;
+  uniform float u_sizeScale;
+  uniform vec3 u_colorA;
+  uniform vec3 u_colorB;
+
+  varying vec2 v_atlasUv;
+  varying vec2 v_screenUv;
+  varying vec4 v_colorA;
+  varying vec4 v_colorB;
+  varying float v_extraRimAlpha;
+  varying float v_minCenter;
+
+  ${ATLAS_CELL_UV_GLSL}
+
+  void main() {
+    float rawY = a_snowSeed.y + u_time * a_snowSeed.w;
+    float wrapCount = floor((rawY + 0.05) / 1.10);
+    float y = rawY - wrapCount * 1.10;
+    float swayOffset = -cos(u_time * a_snowSway.y + a_snowSway.z) * (a_snowSway.x / max(0.2, a_snowSway.y));
+    float x = mod(a_snowSeed.x + u_snowWindAccum + wrapCount * 0.618034 + swayOffset + 0.05, 1.10) - 0.05;
+
+    float shimmer = 0.76 + 0.24 * sin(u_time * 2.3 + a_snowSway.z);
+    float alpha = clamp(u_snowOpacity * a_snowOp * shimmer, 0.02, 0.95);
+    float rPx = a_snowSeed.z * u_sizeScale;
+
+    float isCrystal = step(0.55, a_snowSway.w);
+    float angle = isCrystal * (a_snowSway.w * 6.2831853 + u_time * 0.45);
+    float cosA = cos(angle);
+    float sinA = sin(angle);
+
+    vec2 local = a_quad * 2.0 - 1.0;
+    float invW = 1.0 / max(1.0, u_clientSize.x);
+    float invH = 1.0 / max(1.0, u_clientSize.y);
+    vec2 offset = vec2(
+      (local.x * cosA - local.y * sinA) * rPx * invW,
+      (local.x * sinA + local.y * cosA) * rPx * invH
+    );
+    vec2 screenPos = vec2(x, y) + offset;
+
+    float cellIdx = mix(3.0, 4.0, isCrystal);
+    v_atlasUv = computeSpriteAtlasUv(cellIdx, a_quad, vec2(0.0));
+    v_screenUv = screenPos;
+    v_colorA = vec4(u_colorA, alpha);
+    v_colorB = vec4(u_colorB, alpha);
+    v_extraRimAlpha = 0.0;
+    v_minCenter = 0.30;
+
+    gl_Position = vec4(screenPos.x * 2.0 - 1.0, 1.0 - screenPos.y * 2.0, 0.0, 1.0);
+  }
+`;
+
+/**
+ * Compact Instanced Sprite Vertex Shader for lightweight streamed pools
+ * (motes, blossoms, embers, fireflies, ashfall, sand streaks, frost corners,
+ * indoor window droplets + trails, and lightning segments).
+ * Uses 14 floats per instance (6x smaller than 6-vertex CPU quad expansion).
+ */
+export const INSTANCED_SPRITE_VERTEX_SHADER = `
+  attribute vec2 a_quad;
+  attribute vec4 a_instPosSize;  // cxNorm, cyNorm, halfWidthPx, halfHeightPx
+  attribute vec4 a_instMeta;     // angleRad, cellIdx, flags (bit0:flipX, bit1:flipY, bit2:windowMinCenter), extraRimAlpha
+  attribute vec4 a_instColorA;   // r, g, b, alpha
+  attribute vec4 a_instColorB;   // r, g, b, unused
+
+  uniform vec2 u_clientSize;
+
+  varying vec2 v_atlasUv;
+  varying vec2 v_screenUv;
+  varying vec4 v_colorA;
+  varying vec4 v_colorB;
+  varying float v_extraRimAlpha;
+  varying float v_minCenter;
+
+  ${ATLAS_CELL_UV_GLSL}
+
+  void main() {
+    vec2 local = a_quad * 2.0 - 1.0;
+    float cosA = cos(a_instMeta.x);
+    float sinA = sin(a_instMeta.x);
+    float hw = a_instPosSize.z;
+    float hh = a_instPosSize.w;
+    float invW = 1.0 / max(1.0, u_clientSize.x);
+    float invH = 1.0 / max(1.0, u_clientSize.y);
+
+    vec2 offset = vec2(
+      (local.x * cosA * hw - local.y * sinA * hh) * invW,
+      (local.x * sinA * hw + local.y * cosA * hh) * invH
+    );
+    vec2 screenPos = a_instPosSize.xy + offset;
+
+    float flags = floor(a_instMeta.z + 0.5);
+    float flipX = mod(flags, 2.0);
+    float flipY = mod(floor(flags * 0.5), 2.0);
+    float isWindow = mod(floor(flags * 0.25), 2.0);
+
+    v_atlasUv = computeSpriteAtlasUv(a_instMeta.y, a_quad, vec2(flipX, flipY));
+    v_screenUv = screenPos;
+    v_colorA = a_instColorA;
+    v_colorB = a_instColorB;
+    v_extraRimAlpha = a_instMeta.w;
+    v_minCenter = mix(0.30, 0.52, isWindow);
+
+    gl_Position = vec4(screenPos.x * 2.0 - 1.0, 1.0 - screenPos.y * 2.0, 0.0, 1.0);
+  }
+`;
+
+/**
+ * Compact Instanced Vertex Shader for the 4 dynamically-morphing SDF particle kinds
+ * (MOON phase disc, expanding RIPPLE, leaping SPLASH crown, undulating WIND_GUST).
  */
 export const PARTICLE_VERTEX_SHADER = `
-  attribute vec2 a_pos;
-  attribute vec2 a_uv;
-  attribute float a_kind;
-  attribute float a_param;
-  attribute vec4 a_colorA;
-  attribute vec4 a_colorB;
+  attribute vec2 a_quad;
+  attribute vec4 a_instPosSize;  // cxNorm, cyNorm, halfWidthPx, halfHeightPx
+  attribute vec4 a_instMeta;     // angleRad, kind, param, unused
+  attribute vec4 a_instColorA;   // r, g, b, alpha
+  attribute vec4 a_instColorB;   // r, g, b, alpha
+
+  uniform vec2 u_clientSize;
 
   varying vec2 v_uv;
   varying vec2 v_screenUv;
@@ -503,17 +894,38 @@ export const PARTICLE_VERTEX_SHADER = `
   varying vec4 v_colorB;
 
   void main() {
-    v_uv = a_uv;
-    v_screenUv = a_pos;
-    v_kind = a_kind;
-    v_param = a_param;
-    v_colorA = a_colorA;
-    v_colorB = a_colorB;
-    vec2 clip = vec2(a_pos.x * 2.0 - 1.0, 1.0 - a_pos.y * 2.0);
-    gl_Position = vec4(clip, 0.0, 1.0);
+    vec2 local = a_quad * 2.0 - 1.0;
+    float cosA = cos(a_instMeta.x);
+    float sinA = sin(a_instMeta.x);
+    float hw = a_instPosSize.z;
+    float hh = a_instPosSize.w;
+    float invW = 1.0 / max(1.0, u_clientSize.x);
+    float invH = 1.0 / max(1.0, u_clientSize.y);
+
+    vec2 offset = vec2(
+      (local.x * cosA * hw - local.y * sinA * hh) * invW,
+      (local.x * sinA * hw + local.y * cosA * hh) * invH
+    );
+    vec2 screenPos = a_instPosSize.xy + offset;
+
+    v_uv = a_quad;
+    v_screenUv = screenPos;
+    v_kind = a_instMeta.y;
+    v_param = a_instMeta.z;
+    v_colorA = a_instColorA;
+    v_colorB = a_instColorB;
+
+    gl_Position = vec4(screenPos.x * 2.0 - 1.0, 1.0 - screenPos.y * 2.0, 0.0, 1.0);
   }
 `;
 
+/**
+ * Lean 4-branch SDF Fragment Shader for genuinely dynamic animated shapes:
+ * - kind 1: MOON (3D spherical phase-lit lunar disc with maria & corona)
+ * - kind 3: RIPPLE (expanding perspective elliptical dual-ring water gradient)
+ * - kind 4: SPLASH (parabolic crown arc + 3 leaping specular droplets)
+ * - kind 5: WIND_GUST (undulating sinusoidal wind-stream ribbon)
+ */
 export const PARTICLE_FRAGMENT_SHADER = `
   #ifdef GL_FRAGMENT_PRECISION_HIGH
     precision highp float;
@@ -529,7 +941,6 @@ export const PARTICLE_FRAGMENT_SHADER = `
   varying vec4 v_colorB;
 
   uniform float u_frontMask;
-  uniform float u_time;
   uniform float u_bgContrast;
 
   float hash21(vec2 p) {
@@ -554,34 +965,17 @@ export const PARTICLE_FRAGMENT_SHADER = `
   }
 
   void main() {
-    vec2 p = v_uv * 2.0 - 1.0; // (-1..1, -1..1)
-    float r = length(p);
+    vec2 p = v_uv * 2.0 - 1.0;
     int kind = int(v_kind + 0.5);
-
-    // Early-discard corners outside the unit circle for circular/radial SDF kinds
-    // (skips ~21.5% of fragments on stars, moon, ripples, snow, motes, fireflies, droplets, frost).
-    if (
-      r >= 1.0 &&
-      (kind == 0 || kind == 1 || kind == 3 || kind == 6 || kind == 7 || kind == 10 || kind == 11 || kind == 13 || kind == 16)
-    ) {
-      discard;
-    }
 
     vec3 col = vec3(0.0);
     float alpha = 0.0;
-    float glowMix = 0.0; // 0 = normal translucent pigment, >0 = luminous additive/screen glow
+    float glowMix = 0.0;
 
-    if (kind == 0) {
-      // STAR: Pinpoint incandescent core + chromatic airy halo + 4-point diffraction cross
-      float core = exp(-r * r * 28.0);
-      float halo = exp(-r * 3.8) * 0.52;
-      float spikes = (exp(-abs(p.x) * 18.0) * exp(-abs(p.y) * 3.2) + exp(-abs(p.y) * 18.0) * exp(-abs(p.x) * 3.2)) * v_param;
-      float intensity = clamp(core + halo + spikes * 0.65, 0.0, 1.0) * smoothstep(1.0, 0.78, r);
-      col = mix(v_colorB.rgb, v_colorA.rgb, clamp(core * 1.35 + spikes * 0.5, 0.0, 1.0));
-      alpha = intensity * v_colorA.a;
-      glowMix = 0.72;
-    } else if (kind == 1) {
+    if (kind == 1) {
       // MOON: Multi-stop atmospheric corona + crisp 3D spherical phase-lit lunar disc with maria
+      float r = length(p);
+      if (r >= 1.0) discard;
       float discR = 0.30;
       float corona = (exp(-r * 3.6) * 0.52 + exp(-r * 7.5) * 0.35) * smoothstep(1.0, 0.25, r);
       vec3 coronaCol = v_colorB.rgb;
@@ -596,7 +990,6 @@ export const PARTICLE_FRAGMENT_SHADER = `
         float ndotl = dot(vec3(np.x, -np.y, z), lightDir);
         float lit = smoothstep(-0.07, 0.14, ndotl);
 
-        // Subtle procedural lunar maria (Mare Imbrium / Serenitatis / Tranquillitatis impression)
         float maria1 = noise2(np * 2.4 + vec2(1.7, 3.1));
         float maria2 = noise2(np * 5.2 - vec2(0.8, 2.4));
         float surfaceAlbedo = 0.84 + 0.16 * smoothstep(0.32, 0.74, maria1 * 0.68 + maria2 * 0.32);
@@ -615,39 +1008,14 @@ export const PARTICLE_FRAGMENT_SHADER = `
         alpha = coronaA;
         glowMix = 0.72;
       }
-    } else if (kind == 2) {
-      // RAIN: 5-stop longitudinal gradient streak + cylindrical glow + bulbous specular droplet head
-      // v_uv.y: 0.0 = upper tail, 1.0 = falling head
-      float t = v_uv.y;
-      float headBulge = 1.0 + 0.42 * exp(-sq((t - 0.94) * 14.0));
-      float xDist = abs(p.x) / headBulge;
-
-      float bodyProfile = smoothstep(0.54, 0.08, xDist);
-      float outerGlow = exp(-xDist * xDist * 3.4) * 0.34 * smoothstep(0.0, 0.35, t);
-      // Over high-opacity bright backgrounds, frame each raindrop with a subtle cool-slate
-      // refraction edge so silver streaks stay crisp instead of disappearing into foliage/sky.
-      float contrastRim = smoothstep(0.96, 0.44, xDist) * (1.0 - bodyProfile) * u_bgContrast * 0.42;
-
-      // 5-stop longitudinal gradient
-      float longAlpha = smoothstep(0.0, 0.16, t) * pow(max(0.0001, t), 0.85) * smoothstep(1.0, 0.955, t);
-      float headSpec = smoothstep(0.76, 0.96, t);
-
-      vec3 streakCol = mix(v_colorA.rgb, v_colorB.rgb, smoothstep(0.22, 0.82, t));
-      streakCol = mix(streakCol, vec3(1.0), headSpec * 0.88);
-      vec3 rimCol = vec3(0.11, 0.19, 0.30);
-      float brightWeight = bodyProfile + outerGlow;
-      float totalWeight = brightWeight + contrastRim;
-
-      col = totalWeight > 0.0001 ? mix(rimCol, streakCol, clamp(brightWeight / totalWeight, 0.0, 1.0)) : streakCol;
-      alpha = totalWeight * longAlpha * v_colorA.a;
-      glowMix = (0.28 + headSpec * 0.35) * clamp(brightWeight / max(0.0001, totalWeight), 0.0, 1.0);
     } else if (kind == 3) {
       // RIPPLE: Expanding perspective elliptical dual-ring water gradient + soft glow
+      float r = length(p);
+      if (r >= 1.0) discard;
       float ringR = 0.42 + v_param * 0.46;
       float ring1 = exp(-sq((r - ringR) * 11.5));
       float ring2 = exp(-sq((r - ringR * 0.64) * 13.0)) * 0.42;
       float glow = exp(-sq((r - ringR) * 4.5)) * 0.26;
-      // Specular grazing highlight stronger at front/back of ellipse
       float specArc = 0.72 + 0.28 * abs(p.y / max(0.05, r));
       col = mix(v_colorA.rgb, v_colorB.rgb, clamp(ring1 + specArc * 0.3, 0.0, 1.0));
       alpha = clamp((ring1 + ring2 + glow) * smoothstep(1.0, 0.84, r), 0.0, 1.0) * v_colorA.a;
@@ -655,12 +1023,10 @@ export const PARTICLE_FRAGMENT_SHADER = `
     } else if (kind == 4) {
       // SPLASH: Parabolic water crown rim + 3 leaping specular micro-droplets
       float lift = sin(clamp(v_param / 0.65, 0.0, 1.0) * 3.14159);
-      // Lower crown arc
       vec2 arcP = vec2(p.x * 1.15, (p.y - 0.42) * 2.2);
       float arcR = length(arcP);
       float crownArc = exp(-sq((arcR - (0.45 + v_param * 0.35)) * 8.5)) * smoothstep(0.45, 0.05, p.y);
 
-      // 3 micro-droplets leaping upward
       float spread = 0.25 + v_param * 0.48;
       vec2 dLeft = p - vec2(-spread, 0.35 - lift * 0.78);
       vec2 dMid = p - vec2(0.0, 0.22 - lift * 1.05);
@@ -683,157 +1049,6 @@ export const PARTICLE_FRAGMENT_SHADER = `
       col = mix(v_colorB.rgb, v_colorA.rgb, ribbonCore);
       alpha = (ribbonCore * 0.75 + ribbonMist) * horizMask * v_colorA.a;
       glowMix = 0.35;
-    } else if (kind == 6) {
-      // SNOW: Soft radial bokeh for distant flakes, 6-fold crystalline dendrite star for near flakes
-      if (v_param < 0.55) {
-        float core = exp(-r * r * 6.5);
-        float halo = exp(-r * 2.6) * 0.55 * smoothstep(1.0, 0.72, r);
-        col = mix(v_colorB.rgb, v_colorA.rgb, core);
-        alpha = clamp(core + halo, 0.0, 1.0) * v_colorA.a;
-        glowMix = 0.32;
-      } else {
-        float rot = v_param * 6.28318 + u_time * 0.45;
-        float ang = (r > 0.001 ? atan(p.y, p.x) : 0.0) + rot;
-        float rays6 = pow(max(0.0001, abs(cos(ang * 3.0))), 6.0);
-        float sideBranches = pow(max(0.0001, abs(cos(ang * 3.0 + sin(r * 11.0) * 0.38))), 10.0) * smoothstep(0.18, 0.65, r);
-        float crystal = (rays6 * 0.85 + sideBranches * 0.55) * smoothstep(0.92, 0.12, r) + exp(-r * r * 14.0);
-        float frostHalo = exp(-r * 2.8) * 0.44 * smoothstep(1.0, 0.75, r);
-        col = mix(v_colorB.rgb, v_colorA.rgb, clamp(crystal, 0.0, 1.0));
-        alpha = clamp(crystal * 0.85 + frostHalo, 0.0, 1.0) * v_colorA.a;
-        glowMix = 0.36;
-      }
-    } else if (kind == 7) {
-      // MOTE: Sunlit golden lens-bokeh orb / bioluminescent cavern spore
-      float core = exp(-r * r * 12.0);
-      float bokehRing = exp(-sq((r - 0.52) * 5.5)) * 0.28;
-      float aura = exp(-r * 2.5) * 0.52 * smoothstep(1.0, 0.75, r);
-      col = mix(v_colorB.rgb, v_colorA.rgb, clamp(core + bokehRing * 0.5, 0.0, 1.0));
-      alpha = clamp(core + bokehRing + aura, 0.0, 1.0) * v_colorA.a;
-      glowMix = 0.65;
-    } else if (kind == 8) {
-      // BLOSSOM: Heart-notched sakura petal SDF with 3-stop rose->blush->ivory gradient + soft glow
-      vec2 sp = vec2(p.x * 1.22, -p.y * 1.08);
-      // Tapered base at bottom (sp.y < 0), wider upper lobes with signature V-notch at top (sp.y > 0)
-      float widthProfile = 0.68 * (0.55 + 0.45 * smoothstep(-0.85, 0.35, sp.y));
-      float notch = smoothstep(0.28, 0.88, sp.y) * exp(-abs(sp.x) * 6.5) * 0.34;
-      vec2 q = vec2(sp.x / max(0.18, widthProfile), (sp.y + notch) * 1.12);
-      float dPetal = length(q);
-
-      float petalMask = smoothstep(0.86, 0.70, dPetal);
-      float softHalo = exp(-dPetal * 2.6) * 0.24 * smoothstep(1.15, 0.75, dPetal);
-
-      // Botanical gradient: deep sakura rose base -> cherry blush mid -> ivory-pink notched tip
-      float gradT = clamp((sp.y + 0.75) / 1.5, 0.0, 1.0);
-      vec3 baseRose = v_colorB.rgb;
-      vec3 tipIvory = vec3(1.0, 0.95, 0.97);
-      vec3 petalCol = gradT < 0.55
-        ? mix(baseRose, v_colorA.rgb, gradT / 0.55)
-        : mix(v_colorA.rgb, tipIvory, (gradT - 0.55) / 0.45);
-
-      // Subtle central vein shading
-      petalCol = mix(petalCol, baseRose, exp(-abs(sp.x) * 14.0) * (1.0 - gradT) * 0.25);
-      col = petalCol;
-      alpha = clamp(petalMask + softHalo, 0.0, 1.0) * v_colorA.a;
-      glowMix = 0.18;
-    } else if (kind == 9) {
-      // EMBER: Velocity-aligned blackbody spark (incandescent white-gold core -> tangerine -> crimson tail)
-      // v_uv.y: 0.0 = trailing crimson wake, 1.0 = leading hot spark head
-      vec2 ep = vec2(p.x * 2.1, (v_uv.y - 0.68) * 2.2);
-      float dCore = length(ep);
-      float hotCore = exp(-dCore * dCore * 14.0);
-      float wake = exp(-p.x * p.x * 7.5) * smoothstep(0.0, 0.72, v_uv.y) * smoothstep(0.98, 0.35, v_uv.y) * 0.72;
-      float heatAura = exp(-r * 2.7) * 0.48 * smoothstep(1.0, 0.72, r);
-
-      vec3 whiteHot = vec3(1.0, 0.97, 0.86);
-      vec3 tangerine = v_colorA.rgb;
-      vec3 crimson = v_colorB.rgb;
-
-      col = mix(crimson, tangerine, clamp(wake + hotCore * 0.6, 0.0, 1.0));
-      col = mix(col, whiteHot, clamp(hotCore * 1.2, 0.0, 1.0));
-      alpha = clamp(hotCore + wake * 0.65 + heatAura, 0.0, 1.0) * v_colorA.a;
-      glowMix = 0.78;
-    } else if (kind == 10) {
-      // FIREFLY: Dual-exponential bioluminescent lantern (lemon-ivory core + chartreuse-emerald aura)
-      float core = exp(-r * r * 20.0);
-      float innerGlow = exp(-r * 4.4) * 0.68;
-      float outerAura = exp(-r * 2.1) * 0.38 * smoothstep(1.0, 0.72, r);
-
-      col = mix(v_colorB.rgb, v_colorA.rgb, clamp(core + innerGlow * 0.45, 0.0, 1.0));
-      col = mix(col, vec3(0.99, 1.0, 0.86), clamp(core * 1.15, 0.0, 1.0));
-      alpha = clamp(core + innerGlow + outerAura, 0.0, 1.0) * v_colorA.a;
-      glowMix = 0.80;
-    } else if (kind == 11) {
-      // ASHFALL: Organic multi-lobed volcanic flake with charcoal-to-silver-warm rim gradient
-      float ang = (r > 0.001 ? atan(p.y, p.x) : 0.0) + v_param;
-      float lobeR = r * (1.0 + 0.20 * sin(ang * 3.0) + 0.12 * cos(ang * 5.0 + 1.3));
-      float flake = smoothstep(0.76, 0.52, lobeR);
-      float diagGrad = clamp((p.x * 0.6 + p.y * 0.8) * 0.5 + 0.5, 0.0, 1.0);
-      col = mix(v_colorB.rgb, v_colorA.rgb, diagGrad);
-      alpha = flake * v_colorA.a;
-      glowMix = 0.06;
-    } else if (kind == 12) {
-      // SAND STREAK: Fast windborne Gaussian desert-ochre dust veil
-      float lat = exp(-p.y * p.y * 6.5);
-      float lon = smoothstep(0.0, 0.28, v_uv.x) * smoothstep(1.0, 0.68, v_uv.x);
-      col = mix(v_colorB.rgb, v_colorA.rgb, v_uv.x * 0.65 + lat * 0.35);
-      alpha = lat * lon * v_colorA.a;
-      glowMix = 0.12;
-    } else if (kind == 13) {
-      // WINDOW DROPLET: 3D pseudo-refractive water bead (dark meniscus + sky caustic crescent + white specular)
-      // Slightly teardrop-weighted toward bottom (p.y > 0)
-      vec2 dp = vec2(p.x * (1.12 - p.y * 0.18), p.y * 0.94);
-      float dr = length(dp);
-      float beadMask = smoothstep(0.86, 0.70, dr);
-      if (beadMask > 0.004) {
-        float nz = sqrt(max(0.0, 1.0 - min(1.0, dot(dp / 0.82, dp / 0.82))));
-        // Meniscus rim darkening around perimeter
-        float rimShadow = smoothstep(0.32, 0.82, dr) * smoothstep(0.2, -0.6, dp.y + dp.x * 0.5);
-        // Bright lower-right sky caustic concentration
-        float caustic = smoothstep(-0.1, 0.68, dp.y * 0.78 + dp.x * 0.45) * smoothstep(0.84, 0.32, dr);
-        // Crisp upper-left window specular reflection dot
-        vec2 specPos = dp - vec2(-0.26, -0.30);
-        float specDot = exp(-dot(specPos, specPos) * 34.0);
-
-        vec3 darkRim = vec3(0.08, 0.15, 0.26);
-        vec3 causticCol = v_colorA.rgb;
-        col = mix(v_colorB.rgb, darkRim, rimShadow * 0.65);
-        col = mix(col, causticCol, caustic * 0.85);
-        col = mix(col, vec3(1.0), specDot * 0.96);
-
-        float bodyAlpha = (0.28 + rimShadow * 0.38 + caustic * 0.52 + specDot * 0.92 + (1.0 - nz) * 0.18);
-        alpha = beadMask * clamp(bodyAlpha, 0.0, 1.0) * v_colorA.a;
-        glowMix = specDot * 0.45 + caustic * 0.22;
-      }
-    } else if (kind == 14) {
-      // WINDOW TRAIL: Tapered sinuous wet rivulet wake behind sliding droplet
-      float pinch = 0.45 + 0.55 * pow(max(0.0001, v_uv.y), 1.4) * (0.78 + 0.22 * sin(v_uv.y * 18.0 + v_param));
-      float xProfile = smoothstep(pinch, pinch * 0.15, abs(p.x));
-      float specCenter = exp(-sq(p.x / max(0.15, pinch)) * 6.0) * 0.55;
-      float vertFade = smoothstep(0.0, 0.35, v_uv.y) * smoothstep(1.0, 0.90, v_uv.y) * pow(max(0.0001, v_uv.y), 0.85);
-      col = mix(v_colorB.rgb, vec3(0.96, 0.99, 1.0), specCenter);
-      alpha = xProfile * vertFade * v_colorA.a;
-      glowMix = 0.25;
-    } else if (kind == 15) {
-      // LIGHTNING: 3-zone plasma channel segment (razor white core + cyan sheath + wide lavender-blue bloom)
-      float xAbs = abs(p.x);
-      // Taper softly at segment endpoints so joints overlap without hard box corners
-      float endCap = smoothstep(0.0, 0.06, v_uv.y) * smoothstep(1.0, 0.94, v_uv.y);
-      float plasmaCore = exp(-xAbs * xAbs * 52.0);
-      float electricSheath = exp(-xAbs * xAbs * 8.5) * 0.72;
-      float outerBloom = exp(-xAbs * 2.6) * 0.38 * smoothstep(1.0, 0.78, xAbs);
-
-      col = mix(v_colorB.rgb, v_colorA.rgb, clamp(electricSheath + plasmaCore, 0.0, 1.0));
-      col = mix(col, vec3(1.0), clamp(plasmaCore * 1.25, 0.0, 1.0));
-      alpha = clamp(plasmaCore + electricSheath + outerBloom, 0.0, 1.0) * endCap * v_colorA.a;
-      glowMix = 0.82;
-    } else if (kind == 16) {
-      // FROST CORNER: Feathered crystalline ice-fern vignette glow
-      float fern = noise2(p * 6.5 + vec2(v_param, 2.3)) * 0.58 + noise2(p * 14.0 - vec2(1.4, v_param)) * 0.42;
-      float radial = exp(-r * 2.15) * smoothstep(1.0, 0.42, r);
-      float frostMask = radial * (0.58 + 0.62 * smoothstep(0.28, 0.82, fern));
-      col = mix(v_colorB.rgb, v_colorA.rgb, fern);
-      alpha = clamp(frostMask, 0.0, 1.0) * v_colorA.a;
-      glowMix = 0.48;
     }
 
     if (alpha < 0.003) {
@@ -842,9 +1057,7 @@ export const PARTICLE_FRAGMENT_SHADER = `
 
     if (u_frontMask > 0.5) {
       float centerDist = length((v_screenUv - 0.5) * vec2(2.0, 2.0));
-      // Windowpane droplets stay slightly more visible across the glass while still protecting center text
-      float minCenter = (kind == 13 || kind == 14) ? 0.52 : 0.30;
-      alpha *= mix(minCenter, 1.0, smoothstep(0.0, 0.80, centerDist));
+      alpha *= mix(0.30, 1.0, smoothstep(0.0, 0.80, centerDist));
     }
 
     alpha = clamp(alpha, 0.0, 1.0);
