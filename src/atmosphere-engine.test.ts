@@ -23,6 +23,7 @@ import {
   GPU_STAR_VERTEX_SHADER,
   PARTICLE_FRAGMENT_SHADER,
   PARTICLE_KIND,
+  RAIN_FRAGMENT_SHADER,
   SPRITE_CELL,
   SPRITE_FRAGMENT_SHADER,
 } from "./atmosphere-shaders";
@@ -180,16 +181,19 @@ describe("resolveAtmosphereUniformTarget", () => {
     expect(CLOUD_FRAGMENT_SHADER).toContain("u_underGlow");
     expect(GPU_STAR_VERTEX_SHADER).toContain("a_starAnim");
     expect(GPU_RAIN_VERTEX_SHADER).toContain("u_rainFallAccum");
+    expect(RAIN_FRAGMENT_SHADER).toContain("headBulge");
+    expect(RAIN_FRAGMENT_SHADER).toContain("u_bgContrast");
     expect(GPU_SNOW_VERTEX_SHADER).toContain("u_snowWindAccum");
     // Baked sprite fragment shader performs a single texture fetch with zero kind branches
     const spriteFetches = SPRITE_FRAGMENT_SHADER.match(/texture2D\s*\(\s*u_spriteAtlas/g) ?? [];
     expect(spriteFetches.length).toBe(1);
     expect(SPRITE_FRAGMENT_SHADER).not.toContain("v_kind");
-    // Dynamic SDF fragment shader only retains the 4 morphing shapes (moon, ripple, splash, wind gust)
+    // Dynamic SDF fragment shader only retains the 4 morphing shapes (moon, ripple, splash, progressive wind gust)
     expect(PARTICLE_FRAGMENT_SHADER).toContain("kind == 1");
     expect(PARTICLE_FRAGMENT_SHADER).toContain("kind == 3");
     expect(PARTICLE_FRAGMENT_SHADER).toContain("kind == 4");
     expect(PARTICLE_FRAGMENT_SHADER).toContain("kind == 5");
+    expect(PARTICLE_FRAGMENT_SHADER).toContain("spanMask");
     expect(PARTICLE_FRAGMENT_SHADER).not.toContain("kind == 16");
   });
 
@@ -241,6 +245,7 @@ describe("resolveAtmosphereUniformTarget", () => {
     for (const shader of [
       ATMOSPHERE_FRAGMENT_SHADER,
       CLOUD_FRAGMENT_SHADER,
+      RAIN_FRAGMENT_SHADER,
       SPRITE_FRAGMENT_SHADER,
       PARTICLE_FRAGMENT_SHADER,
     ]) {

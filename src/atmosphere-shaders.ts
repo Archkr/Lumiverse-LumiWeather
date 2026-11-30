@@ -609,7 +609,8 @@ export const SPRITE_FRAGMENT_SHADER = `
 
 /**
  * Helper GLSL snippet embedded in instanced sprite vertex shaders to map a 4x4 atlas
- * cell index (with 8px transparent padding on each side of a 128px cell) into UV space.
+ * cell index (with 4px transparent padding on each side of a 64px cell in a 256x256 atlas)
+ * into UV space.
  */
 const ATLAS_CELL_UV_GLSL = `
   vec2 computeSpriteAtlasUv(float cellIdx, vec2 localUv, vec2 flipMask) {
@@ -617,9 +618,9 @@ const ATLAS_CELL_UV_GLSL = `
     float col = mod(c, 4.0);
     float row = floor(c * 0.25);
     vec2 uv = mix(localUv, 1.0 - localUv, flipMask);
-    float u0 = (col * 128.0 + 8.0) / 512.0;
-    float v0 = (row * 128.0 + 8.0) / 512.0;
-    float span = 112.0 / 512.0;
+    float u0 = (col * 64.0 + 4.0) / 256.0;
+    float v0 = (row * 64.0 + 4.0) / 256.0;
+    float span = 56.0 / 256.0;
     return vec2(u0 + uv.x * span, v0 + uv.y * span);
   }
 `;
@@ -679,6 +680,8 @@ export const GPU_STAR_VERTEX_SHADER = `
 
 /**
  * GPU-Animated Instanced Raindrop Vertex Shader (0 per-frame CPU updates or uploads).
+ * Pairs with dedicated branch-free `RAIN_FRAGMENT_SHADER` so ultra-thin 2-4px streaks
+ * render with exact subpixel crispness and zero mipmap dilution.
  */
 export const GPU_RAIN_VERTEX_SHADER = `
   attribute vec2 a_quad;
@@ -695,27 +698,20 @@ export const GPU_RAIN_VERTEX_SHADER = `
   uniform vec2 u_angleCosSin; // cos(quadAngle), sin(quadAngle)
   uniform vec3 u_colorA;
   uniform vec3 u_colorB;
-  uniform float u_rainRimAlpha;
 
-  varying vec2 v_atlasUv;
+  varying vec2 v_uv;
   varying vec2 v_screenUv;
   varying vec4 v_colorA;
   varying vec4 v_colorB;
-  varying float v_extraRimAlpha;
-  varying float v_minCenter;
-
-  ${ATLAS_CELL_UV_GLSL}
 
   void main() {
     float densityScale = clamp((u_visibleDensity - a_rainMeta.z) / 0.09, 0.0, 1.0);
     if (densityScale <= 0.01) {
       gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
-      v_atlasUv = vec2(0.0);
+      v_uv = vec2(0.0);
       v_screenUv = vec2(0.0);
       v_colorA = vec4(0.0);
       v_colorB = vec4(0.0);
-      v_extraRimAlpha = 0.0;
-      v_minCenter = 0.30;
       return;
     }
 
@@ -744,14 +740,77 @@ export const GPU_RAIN_VERTEX_SHADER = `
 
     float alpha = clamp(u_rainOpacity * densityScale * (0.38 + depth * 0.58), 0.02, 0.95);
 
-    v_atlasUv = computeSpriteAtlasUv(2.0, a_quad, vec2(0.0));
+    v_uv = a_quad;
     v_screenUv = screenPos;
     v_colorA = vec4(u_colorA, alpha);
     v_colorB = vec4(u_colorB, alpha);
-    v_extraRimAlpha = u_rainRimAlpha;
-    v_minCenter = 0.30;
 
     gl_Position = vec4(screenPos.x * 2.0 - 1.0, 1.0 - screenPos.y * 2.0, 0.0, 1.0);
+  }
+`;
+
+/**
+ * Dedicated branch-free analytical raindrop fragment shader: renders crisp 5-stop
+ * longitudinal silver streaks, bulbous specular heads, and adaptive contrast rims
+ * with zero texture-mipmap blurring on narrow 2-4px quads.
+ */
+export const RAIN_FRAGMENT_SHADER = `
+  #ifdef GL_FRAGMENT_PRECISION_HIGH
+    precision highp float;
+  #else
+    precision mediump float;
+  #endif
+
+  varying vec2 v_uv;
+  varying vec2 v_screenUv;
+  varying vec4 v_colorA;
+  varying vec4 v_colorB;
+
+  uniform float u_frontMask;
+  uniform float u_bgContrast;
+
+  float sq(float x) {
+    return x * x;
+  }
+
+  void main() {
+    float px = v_uv.x * 2.0 - 1.0;
+    float t = v_uv.y;
+    float headBulge = 1.0 + 0.42 * exp(-sq((t - 0.94) * 14.0));
+    float xDist = abs(px) / headBulge;
+
+    float bodyProfile = smoothstep(0.54, 0.08, xDist);
+    float outerGlow = exp(-xDist * xDist * 3.4) * 0.34 * smoothstep(0.0, 0.35, t);
+    float contrastRim = smoothstep(0.96, 0.44, xDist) * (1.0 - bodyProfile) * u_bgContrast * 0.42;
+
+    float longAlpha = smoothstep(0.0, 0.16, t) * pow(max(0.0001, t), 0.85) * smoothstep(1.0, 0.955, t);
+    float headSpec = smoothstep(0.76, 0.96, t);
+
+    vec3 streakCol = mix(v_colorA.rgb, v_colorB.rgb, smoothstep(0.22, 0.82, t));
+    streakCol = mix(streakCol, vec3(1.0), headSpec * 0.88);
+    vec3 rimCol = vec3(0.11, 0.19, 0.30);
+
+    float brightWeight = bodyProfile + outerGlow;
+    float totalWeight = brightWeight + contrastRim;
+    float alpha = totalWeight * longAlpha * v_colorA.a;
+    if (alpha < 0.003) {
+      discard;
+    }
+
+    vec3 col = totalWeight > 0.0001
+      ? mix(rimCol, streakCol, clamp(brightWeight / totalWeight, 0.0, 1.0))
+      : streakCol;
+
+    if (u_frontMask > 0.5) {
+      float centerDist = length((v_screenUv - 0.5) * vec2(2.0, 2.0));
+      alpha *= mix(0.30, 1.0, smoothstep(0.0, 0.80, centerDist));
+    }
+
+    alpha = clamp(alpha, 0.0, 1.0);
+    float glowMix = (0.28 + headSpec * 0.35) * clamp(brightWeight / max(0.0001, totalWeight), 0.0, 1.0);
+    float effectiveGlow = clamp(glowMix * (1.0 - u_bgContrast * 0.52), 0.0, 0.84);
+    float blockA = alpha * (1.0 - effectiveGlow);
+    gl_FragColor = vec4(col * alpha, blockA);
   }
 `;
 
@@ -1040,15 +1099,31 @@ export const PARTICLE_FRAGMENT_SHADER = `
       alpha = total * v_colorA.a;
       glowMix = 0.42;
     } else if (kind == 5) {
-      // WIND GUST: Undulating sinusoidal wind-stream ribbon with 4-stop horizontal fade gradient
-      float wave = sin(v_uv.x * 6.28318 + v_param) * 0.32 + sin(v_uv.x * 12.566 - v_param * 0.7) * 0.10;
-      float distY = abs(p.y - wave);
-      float ribbonCore = exp(-distY * distY * 22.0);
-      float ribbonMist = exp(-distY * distY * 4.5) * 0.35;
-      float horizMask = smoothstep(0.0, 0.32, v_uv.x) * smoothstep(1.0, 0.66, v_uv.x);
-      col = mix(v_colorB.rgb, v_colorA.rgb, ribbonCore);
-      alpha = (ribbonCore * 0.75 + ribbonMist) * horizMask * v_colorA.a;
-      glowMix = 0.35;
+      // WIND GUST: Delicate progressive air-current filament that traces itself across an arc and dissolves
+      // v_param sign encodes wind travel direction (+1 left->right, -1 right->left); magnitude is progress [0..1]
+      float dir = v_param >= 0.0 ? 1.0 : -1.0;
+      float prog = clamp(abs(v_param), 0.0, 1.0);
+      float xAlong = dir > 0.0 ? v_uv.x : (1.0 - v_uv.x);
+
+      // Leading tip draws ahead while trailing tail catches up and dissolves
+      float head = smoothstep(0.0, 0.66, prog);
+      float tail = smoothstep(0.24, 1.0, prog);
+      float spanMask = smoothstep(tail - 0.16, tail + 0.08, xAlong)
+                     * smoothstep(head + 0.05, head - 0.16, xAlong);
+
+      // Gentle sweeping breeze arch with subtle organic lift (not a repeating sine sticker)
+      float arc = sin(xAlong * 3.14159) * 0.30 + sin(xAlong * 5.4 - prog * 1.6) * 0.06;
+      float distY = abs(p.y - arc);
+
+      // Razor-fine filament that tapers to zero at both tip and tail
+      float taper = smoothstep(0.0, 0.22, xAlong) * smoothstep(1.0, 0.78, xAlong);
+      float filament = exp(-distY * distY * mix(64.0, 34.0, taper));
+      float wisp = exp(-distY * distY * 10.0) * 0.20;
+
+      float env = sin(prog * 3.14159);
+      col = mix(v_colorB.rgb, v_colorA.rgb, filament);
+      alpha = (filament * 0.72 + wisp) * spanMask * taper * env * v_colorA.a;
+      glowMix = 0.26;
     }
 
     if (alpha < 0.003) {

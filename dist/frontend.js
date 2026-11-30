@@ -588,9 +588,9 @@ var ATLAS_CELL_UV_GLSL = `
     float col = mod(c, 4.0);
     float row = floor(c * 0.25);
     vec2 uv = mix(localUv, 1.0 - localUv, flipMask);
-    float u0 = (col * 128.0 + 8.0) / 512.0;
-    float v0 = (row * 128.0 + 8.0) / 512.0;
-    float span = 112.0 / 512.0;
+    float u0 = (col * 64.0 + 4.0) / 256.0;
+    float v0 = (row * 64.0 + 4.0) / 256.0;
+    float span = 56.0 / 256.0;
     return vec2(u0 + uv.x * span, v0 + uv.y * span);
   }
 `;
@@ -658,27 +658,20 @@ var GPU_RAIN_VERTEX_SHADER = `
   uniform vec2 u_angleCosSin; // cos(quadAngle), sin(quadAngle)
   uniform vec3 u_colorA;
   uniform vec3 u_colorB;
-  uniform float u_rainRimAlpha;
 
-  varying vec2 v_atlasUv;
+  varying vec2 v_uv;
   varying vec2 v_screenUv;
   varying vec4 v_colorA;
   varying vec4 v_colorB;
-  varying float v_extraRimAlpha;
-  varying float v_minCenter;
-
-  ${ATLAS_CELL_UV_GLSL}
 
   void main() {
     float densityScale = clamp((u_visibleDensity - a_rainMeta.z) / 0.09, 0.0, 1.0);
     if (densityScale <= 0.01) {
       gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
-      v_atlasUv = vec2(0.0);
+      v_uv = vec2(0.0);
       v_screenUv = vec2(0.0);
       v_colorA = vec4(0.0);
       v_colorB = vec4(0.0);
-      v_extraRimAlpha = 0.0;
-      v_minCenter = 0.30;
       return;
     }
 
@@ -707,14 +700,71 @@ var GPU_RAIN_VERTEX_SHADER = `
 
     float alpha = clamp(u_rainOpacity * densityScale * (0.38 + depth * 0.58), 0.02, 0.95);
 
-    v_atlasUv = computeSpriteAtlasUv(2.0, a_quad, vec2(0.0));
+    v_uv = a_quad;
     v_screenUv = screenPos;
     v_colorA = vec4(u_colorA, alpha);
     v_colorB = vec4(u_colorB, alpha);
-    v_extraRimAlpha = u_rainRimAlpha;
-    v_minCenter = 0.30;
 
     gl_Position = vec4(screenPos.x * 2.0 - 1.0, 1.0 - screenPos.y * 2.0, 0.0, 1.0);
+  }
+`;
+var RAIN_FRAGMENT_SHADER = `
+  #ifdef GL_FRAGMENT_PRECISION_HIGH
+    precision highp float;
+  #else
+    precision mediump float;
+  #endif
+
+  varying vec2 v_uv;
+  varying vec2 v_screenUv;
+  varying vec4 v_colorA;
+  varying vec4 v_colorB;
+
+  uniform float u_frontMask;
+  uniform float u_bgContrast;
+
+  float sq(float x) {
+    return x * x;
+  }
+
+  void main() {
+    float px = v_uv.x * 2.0 - 1.0;
+    float t = v_uv.y;
+    float headBulge = 1.0 + 0.42 * exp(-sq((t - 0.94) * 14.0));
+    float xDist = abs(px) / headBulge;
+
+    float bodyProfile = smoothstep(0.54, 0.08, xDist);
+    float outerGlow = exp(-xDist * xDist * 3.4) * 0.34 * smoothstep(0.0, 0.35, t);
+    float contrastRim = smoothstep(0.96, 0.44, xDist) * (1.0 - bodyProfile) * u_bgContrast * 0.42;
+
+    float longAlpha = smoothstep(0.0, 0.16, t) * pow(max(0.0001, t), 0.85) * smoothstep(1.0, 0.955, t);
+    float headSpec = smoothstep(0.76, 0.96, t);
+
+    vec3 streakCol = mix(v_colorA.rgb, v_colorB.rgb, smoothstep(0.22, 0.82, t));
+    streakCol = mix(streakCol, vec3(1.0), headSpec * 0.88);
+    vec3 rimCol = vec3(0.11, 0.19, 0.30);
+
+    float brightWeight = bodyProfile + outerGlow;
+    float totalWeight = brightWeight + contrastRim;
+    float alpha = totalWeight * longAlpha * v_colorA.a;
+    if (alpha < 0.003) {
+      discard;
+    }
+
+    vec3 col = totalWeight > 0.0001
+      ? mix(rimCol, streakCol, clamp(brightWeight / totalWeight, 0.0, 1.0))
+      : streakCol;
+
+    if (u_frontMask > 0.5) {
+      float centerDist = length((v_screenUv - 0.5) * vec2(2.0, 2.0));
+      alpha *= mix(0.30, 1.0, smoothstep(0.0, 0.80, centerDist));
+    }
+
+    alpha = clamp(alpha, 0.0, 1.0);
+    float glowMix = (0.28 + headSpec * 0.35) * clamp(brightWeight / max(0.0001, totalWeight), 0.0, 1.0);
+    float effectiveGlow = clamp(glowMix * (1.0 - u_bgContrast * 0.52), 0.0, 0.84);
+    float blockA = alpha * (1.0 - effectiveGlow);
+    gl_FragColor = vec4(col * alpha, blockA);
   }
 `;
 var GPU_SNOW_VERTEX_SHADER = `
@@ -979,15 +1029,31 @@ var PARTICLE_FRAGMENT_SHADER = `
       alpha = total * v_colorA.a;
       glowMix = 0.42;
     } else if (kind == 5) {
-      // WIND GUST: Undulating sinusoidal wind-stream ribbon with 4-stop horizontal fade gradient
-      float wave = sin(v_uv.x * 6.28318 + v_param) * 0.32 + sin(v_uv.x * 12.566 - v_param * 0.7) * 0.10;
-      float distY = abs(p.y - wave);
-      float ribbonCore = exp(-distY * distY * 22.0);
-      float ribbonMist = exp(-distY * distY * 4.5) * 0.35;
-      float horizMask = smoothstep(0.0, 0.32, v_uv.x) * smoothstep(1.0, 0.66, v_uv.x);
-      col = mix(v_colorB.rgb, v_colorA.rgb, ribbonCore);
-      alpha = (ribbonCore * 0.75 + ribbonMist) * horizMask * v_colorA.a;
-      glowMix = 0.35;
+      // WIND GUST: Delicate progressive air-current filament that traces itself across an arc and dissolves
+      // v_param sign encodes wind travel direction (+1 left->right, -1 right->left); magnitude is progress [0..1]
+      float dir = v_param >= 0.0 ? 1.0 : -1.0;
+      float prog = clamp(abs(v_param), 0.0, 1.0);
+      float xAlong = dir > 0.0 ? v_uv.x : (1.0 - v_uv.x);
+
+      // Leading tip draws ahead while trailing tail catches up and dissolves
+      float head = smoothstep(0.0, 0.66, prog);
+      float tail = smoothstep(0.24, 1.0, prog);
+      float spanMask = smoothstep(tail - 0.16, tail + 0.08, xAlong)
+                     * smoothstep(head + 0.05, head - 0.16, xAlong);
+
+      // Gentle sweeping breeze arch with subtle organic lift (not a repeating sine sticker)
+      float arc = sin(xAlong * 3.14159) * 0.30 + sin(xAlong * 5.4 - prog * 1.6) * 0.06;
+      float distY = abs(p.y - arc);
+
+      // Razor-fine filament that tapers to zero at both tip and tail
+      float taper = smoothstep(0.0, 0.22, xAlong) * smoothstep(1.0, 0.78, xAlong);
+      float filament = exp(-distY * distY * mix(64.0, 34.0, taper));
+      float wisp = exp(-distY * distY * 10.0) * 0.20;
+
+      float env = sin(prog * 3.14159);
+      col = mix(v_colorB.rgb, v_colorA.rgb, filament);
+      alpha = (filament * 0.72 + wisp) * spanMask * taper * env * v_colorA.a;
+      glowMix = 0.26;
     }
 
     if (alpha < 0.003) {
@@ -1467,10 +1533,10 @@ function formatTemperatureForUnit(value, unit) {
 
 // src/atmosphere-atlases.ts
 var NOISE_TEX_SIZE = 256;
-var SPRITE_ATLAS_SIZE = 512;
+var SPRITE_ATLAS_SIZE = 256;
 var SPRITE_ATLAS_GRID = 4;
 var SPRITE_CELL_SIZE = SPRITE_ATLAS_SIZE / SPRITE_ATLAS_GRID;
-var SPRITE_CELL_PAD = 8;
+var SPRITE_CELL_PAD = 4;
 var SPRITE_CELL_INNER = SPRITE_CELL_SIZE - SPRITE_CELL_PAD * 2;
 function smoothstep(edge0, edge1, x) {
   const denom = edge1 - edge0;
@@ -2475,7 +2541,7 @@ function hasAtmosphereLayerContent(u, state, lightningActive) {
   if (u.windowDropletOpacity > 0.01 && exposure === "indoor")
     return true;
   const condition = state.condition;
-  if (exposure !== "underground" && exposure !== "indoor" && (condition === "cloudy" || condition === "rain" || condition === "storm" || phenomenon === "sandstorm")) {
+  if (exposure !== "underground" && exposure !== "indoor" && (condition === "storm" || phenomenon === "sandstorm" || Math.abs(u.windVelocityX) >= 0.95)) {
     return true;
   }
   return false;
@@ -3368,7 +3434,7 @@ class AtmosphereEngine {
       const blitProgram = linkGlProgram(gl, BLIT_VERTEX_SHADER, BLIT_FRAGMENT_SHADER);
       const cloudProgram = linkGlProgram(gl, CLOUD_VERTEX_SHADER, CLOUD_FRAGMENT_SHADER);
       const starProgram = linkGlProgram(gl, GPU_STAR_VERTEX_SHADER, SPRITE_FRAGMENT_SHADER);
-      const rainProgram = linkGlProgram(gl, GPU_RAIN_VERTEX_SHADER, SPRITE_FRAGMENT_SHADER);
+      const rainProgram = linkGlProgram(gl, GPU_RAIN_VERTEX_SHADER, RAIN_FRAGMENT_SHADER);
       const snowProgram = linkGlProgram(gl, GPU_SNOW_VERTEX_SHADER, SPRITE_FRAGMENT_SHADER);
       const spriteProgram = linkGlProgram(gl, INSTANCED_SPRITE_VERTEX_SHADER, SPRITE_FRAGMENT_SHADER);
       const dynamicProgram = linkGlProgram(gl, PARTICLE_VERTEX_SHADER, PARTICLE_FRAGMENT_SHADER);
@@ -3417,8 +3483,7 @@ class AtmosphereEngine {
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, SPRITE_ATLAS_SIZE, SPRITE_ATLAS_SIZE, 0, gl.RGBA, gl.UNSIGNED_BYTE, ensureSharedSpriteAtlasPixels());
-      gl.generateMipmap(gl.TEXTURE_2D);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
@@ -3505,8 +3570,6 @@ class AtmosphereEngine {
         "u_angleCosSin",
         "u_colorA",
         "u_colorB",
-        "u_rainRimAlpha",
-        "u_spriteAtlas",
         "u_frontMask",
         "u_bgContrast"
       ]);
@@ -3561,8 +3624,6 @@ class AtmosphereEngine {
       gl.uniform1i(this.cloudLocs.u_atlas ?? null, 0);
       gl.useProgram(starProgram);
       gl.uniform1i(this.starLocs.u_spriteAtlas ?? null, 0);
-      gl.useProgram(rainProgram);
-      gl.uniform1i(this.rainLocs.u_spriteAtlas ?? null, 0);
       gl.useProgram(snowProgram);
       gl.uniform1i(this.snowLocs.u_spriteAtlas ?? null, 0);
       gl.useProgram(spriteProgram);
@@ -3836,16 +3897,20 @@ class AtmosphereEngine {
         threshold: (i + 0.5) / splashCount
       });
     }
-    const gustCount = isFront ? 4 : 8;
+    const gustCount = isFront ? 2 : 4;
     for (let i = 0;i < gustCount; i += 1) {
+      const duration = 1.2 + poolHash(i, layerSalt + 97) * 0.75;
+      const cooldown = 2.4 + poolHash(i, layerSalt + 101) * 3.2;
       this.windGusts.push({
-        x: -0.2 + poolHash(i, layerSalt + 73) * 1.4,
-        y: 0.14 + poolHash(i, layerSalt + 79) * 0.72,
-        widthPx: 180 + poolHash(i, layerSalt + 83) * 180,
-        heightPx: 26 + poolHash(i, layerSalt + 89) * 22,
-        speed: 0.22 + poolHash(i, layerSalt + 97) * 0.2,
-        phase: poolHash(i, layerSalt + 101) * Math.PI * 2,
-        opacity: 0.12 + poolHash(i, layerSalt + 103) * 0.11
+        x: 0.14 + poolHash(i, layerSalt + 73) * 0.72,
+        y: 0.14 + poolHash(i, layerSalt + 79) * 0.68,
+        widthPx: 240 + poolHash(i, layerSalt + 83) * 180,
+        heightPx: 16 + poolHash(i, layerSalt + 89) * 12,
+        age: -poolHash(i, layerSalt + 105) * cooldown,
+        duration,
+        cooldown,
+        curveFlip: i % 2 === 0 ? 1 : -1,
+        opacity: 0.09 + poolHash(i, layerSalt + 103) * 0.07
       });
     }
     const snowCount = isFront ? 58 : 98;
@@ -4304,7 +4369,7 @@ class AtmosphereEngine {
       glInst.bindVertexArray(null);
   }
   drawRainGpu(gl, glInst, u, clientW, clientH, dt, frontMaskFlag, fxProfile, isStorm) {
-    if (!this.rainProgram || !this.rainInstBuffer || !this.spriteAtlasTex)
+    if (!this.rainProgram || !this.rainInstBuffer)
       return;
     const rainCount = scaledPoolCount(this.rainDrops.length, fxProfile.particleCountScale, 28);
     if (rainCount <= 0)
@@ -4333,8 +4398,6 @@ class AtmosphereEngine {
         { name: "a_rainMeta", size: 3, offsetFloats: 4 }
       ]);
     }
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.spriteAtlasTex);
     const loc = this.rainLocs;
     gl.uniform2f(loc.u_clientSize ?? null, clientW, clientH);
     gl.uniform1f(loc.u_rainFallAccum ?? null, this.rainFallAccum);
@@ -4344,9 +4407,8 @@ class AtmosphereEngine {
     gl.uniform1f(loc.u_sizeScale ?? null, fxProfile.particleSizeScale);
     gl.uniform1f(loc.u_verticalSpanScale ?? null, fxProfile.verticalSpanScale);
     gl.uniform2f(loc.u_angleCosSin ?? null, Math.cos(quadAngleRad), Math.sin(quadAngleRad));
-    gl.uniform3f(loc.u_colorA ?? null, 0.92, 0.97, 1);
-    gl.uniform3f(loc.u_colorB ?? null, isStorm ? 0.72 : 0.66, isStorm ? 0.84 : 0.8, 1);
-    gl.uniform1f(loc.u_rainRimAlpha ?? null, u.backdropBoost * 0.42);
+    gl.uniform3f(loc.u_colorA ?? null, isStorm ? 0.72 : 0.66, isStorm ? 0.84 : 0.8, 1);
+    gl.uniform3f(loc.u_colorB ?? null, 0.92, 0.97, 1);
     gl.uniform1f(loc.u_frontMask ?? null, frontMaskFlag);
     gl.uniform1f(loc.u_bgContrast ?? null, u.backdropBoost);
     glInst.drawArraysInstanced(gl.TRIANGLES, 0, 6, rainCount);
@@ -4502,23 +4564,35 @@ class AtmosphereEngine {
     const exposure = this.state.exposure ?? "outdoor";
     this.spriteInstanceCount = 0;
     this.dynamicInstanceCount = 0;
-    const showGusts = !this.reducedMotion && exposure !== "underground" && exposure !== "indoor" && (condition === "cloudy" || condition === "rain" || condition === "storm" || phenomenon === "sandstorm");
+    const windMag = Math.abs(u.windVelocityX);
+    const showGusts = !this.reducedMotion && exposure !== "underground" && exposure !== "indoor" && (condition === "storm" || phenomenon === "sandstorm" || windMag >= 0.95);
     if (showGusts) {
-      const gustBoost = condition === "storm" || phenomenon === "sandstorm" ? 1 : condition === "rain" ? 0.72 : 0.58;
-      const windSign = u.windVelocityX >= 0 ? 1 : -1;
-      const gustCount = scaledPoolCount(this.windGusts.length, fxProfile.particleCountScale, 2);
       const isSand = phenomenon === "sandstorm";
+      const isStorm = condition === "storm";
+      const gustBoost = isSand ? 1 : isStorm ? 0.82 : clamp((windMag - 0.85) * 0.9, 0.35, 0.75);
+      const windSign = u.windVelocityX >= 0 ? 1 : -1;
+      const cooldownScale = isSand ? 0.55 : isStorm ? 0.75 : 1.15;
+      const gustCount = scaledPoolCount(this.windGusts.length, fxProfile.particleCountScale, 1);
       for (let k = 0;k < gustCount; k += 1) {
         const g = this.windGusts[sampledPoolIndex(k, gustCount, this.windGusts.length)];
         if (dt > 0) {
-          g.x += g.speed * (0.65 + Math.abs(u.windVelocityX) * 0.55) * windSign * dt;
-          if (g.x > 1.25)
-            g.x -= 1.5;
-          if (g.x < -0.25)
-            g.x += 1.5;
+          g.age += dt * (0.85 + windMag * 0.25);
+          if (g.age > 0) {
+            g.x += windSign * 0.055 * (0.7 + windMag * 0.35) * dt;
+          }
+          if (g.age >= g.duration) {
+            g.age = -(g.cooldown * cooldownScale * (0.65 + Math.random() * 0.7));
+            g.x = 0.16 + Math.random() * 0.68;
+            g.y = 0.14 + Math.random() * 0.68;
+            g.curveFlip = Math.random() < 0.5 ? 1 : -1;
+          }
         }
-        const gAlpha = clamp(g.opacity * gustBoost * (1 + 0.45 * u.backdropBoost), 0, 0.44);
-        this.pushDynamicInstance(g.x, g.y, g.widthPx * 0.5 * fxProfile.streakWidthScale, g.heightPx * 0.5 * fxProfile.particleSizeScale, 0, PARTICLE_KIND.WIND_GUST, this.elapsedSeconds * 2.2 + g.phase, isSand ? 0.95 : 0.92, isSand ? 0.8 : 0.96, isSand ? 0.58 : 1, gAlpha, isSand ? 0.82 : 0.72, isSand ? 0.64 : 0.84, isSand ? 0.42 : 0.98, gAlpha);
+        if (g.age <= 0)
+          continue;
+        const prog = clamp(g.age / g.duration, 0, 1);
+        const gAlpha = clamp(g.opacity * gustBoost * (1 + 0.35 * u.backdropBoost), 0, 0.22);
+        const tilt = windSign * -0.045;
+        this.pushDynamicInstance(g.x, g.y, g.widthPx * 0.5 * fxProfile.streakWidthScale, g.heightPx * 0.5 * fxProfile.particleSizeScale * g.curveFlip, tilt, PARTICLE_KIND.WIND_GUST, windSign * prog, isSand ? 0.95 : 0.92, isSand ? 0.8 : 0.96, isSand ? 0.58 : 1, gAlpha, isSand ? 0.82 : 0.72, isSand ? 0.64 : 0.84, isSand ? 0.42 : 0.98, gAlpha);
       }
     }
     if (u.rainOpacity > 0.01 && u.rainDensity > 0.01 && exposure !== "underground") {

@@ -2,11 +2,11 @@ import { SPRITE_CELL } from "./atmosphere-shaders";
 import { clamp } from "./shared";
 
 export const NOISE_TEX_SIZE = 256;
-export const SPRITE_ATLAS_SIZE = 512;
+export const SPRITE_ATLAS_SIZE = 256;
 export const SPRITE_ATLAS_GRID = 4;
-export const SPRITE_CELL_SIZE = SPRITE_ATLAS_SIZE / SPRITE_ATLAS_GRID; // 128
-export const SPRITE_CELL_PAD = 8;
-export const SPRITE_CELL_INNER = SPRITE_CELL_SIZE - SPRITE_CELL_PAD * 2; // 112
+export const SPRITE_CELL_SIZE = SPRITE_ATLAS_SIZE / SPRITE_ATLAS_GRID; // 64
+export const SPRITE_CELL_PAD = 4;
+export const SPRITE_CELL_INNER = SPRITE_CELL_SIZE - SPRITE_CELL_PAD * 2; // 56
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const denom = edge1 - edge0;

@@ -24,6 +24,7 @@ import {
   PARTICLE_FRAGMENT_SHADER,
   PARTICLE_KIND,
   PARTICLE_VERTEX_SHADER,
+  RAIN_FRAGMENT_SHADER,
   SPRITE_CELL,
   SPRITE_FRAGMENT_SHADER,
 } from "./atmosphere-shaders";
@@ -827,7 +828,7 @@ export function hasAtmosphereLayerContent(
   if (
     exposure !== "underground" &&
     exposure !== "indoor" &&
-    (condition === "cloudy" || condition === "rain" || condition === "storm" || phenomenon === "sandstorm")
+    (condition === "storm" || phenomenon === "sandstorm" || Math.abs(u.windVelocityX) >= 0.95)
   ) {
     return true;
   }
@@ -1190,8 +1191,10 @@ interface WindGustInstance {
   y: number;
   widthPx: number;
   heightPx: number;
-  speed: number;
-  phase: number;
+  age: number;
+  duration: number;
+  cooldown: number;
+  curveFlip: number;
   opacity: number;
 }
 
@@ -1951,7 +1954,7 @@ export class AtmosphereEngine {
       const blitProgram = linkGlProgram(gl, BLIT_VERTEX_SHADER, BLIT_FRAGMENT_SHADER);
       const cloudProgram = linkGlProgram(gl, CLOUD_VERTEX_SHADER, CLOUD_FRAGMENT_SHADER);
       const starProgram = linkGlProgram(gl, GPU_STAR_VERTEX_SHADER, SPRITE_FRAGMENT_SHADER);
-      const rainProgram = linkGlProgram(gl, GPU_RAIN_VERTEX_SHADER, SPRITE_FRAGMENT_SHADER);
+      const rainProgram = linkGlProgram(gl, GPU_RAIN_VERTEX_SHADER, RAIN_FRAGMENT_SHADER);
       const snowProgram = linkGlProgram(gl, GPU_SNOW_VERTEX_SHADER, SPRITE_FRAGMENT_SHADER);
       const spriteProgram = linkGlProgram(gl, INSTANCED_SPRITE_VERTEX_SHADER, SPRITE_FRAGMENT_SHADER);
       const dynamicProgram = linkGlProgram(gl, PARTICLE_VERTEX_SHADER, PARTICLE_FRAGMENT_SHADER);
@@ -2031,7 +2034,8 @@ export class AtmosphereEngine {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
 
-      // Upload 512x512 pre-baked particle sprite atlas once (with mipmaps)
+      // Upload 256x256 pre-baked particle sprite atlas once (linear without mipmaps so
+      // narrow anisotropic sprites like window trails, lightning, and blossoms stay crisp)
       const spriteAtlasTex = gl.createTexture();
       if (!spriteAtlasTex) return;
       gl.bindTexture(gl.TEXTURE_2D, spriteAtlasTex);
@@ -2048,8 +2052,7 @@ export class AtmosphereEngine {
         gl.UNSIGNED_BYTE,
         ensureSharedSpriteAtlasPixels(),
       );
-      gl.generateMipmap(gl.TEXTURE_2D);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
@@ -2142,8 +2145,6 @@ export class AtmosphereEngine {
         "u_angleCosSin",
         "u_colorA",
         "u_colorB",
-        "u_rainRimAlpha",
-        "u_spriteAtlas",
         "u_frontMask",
         "u_bgContrast",
       ]);
@@ -2204,8 +2205,6 @@ export class AtmosphereEngine {
       gl.uniform1i(this.cloudLocs.u_atlas ?? null, 0);
       gl.useProgram(starProgram);
       gl.uniform1i(this.starLocs.u_spriteAtlas ?? null, 0);
-      gl.useProgram(rainProgram);
-      gl.uniform1i(this.rainLocs.u_spriteAtlas ?? null, 0);
       gl.useProgram(snowProgram);
       gl.uniform1i(this.snowLocs.u_spriteAtlas ?? null, 0);
       gl.useProgram(spriteProgram);
@@ -2560,17 +2559,21 @@ export class AtmosphereEngine {
       });
     }
 
-    // Sweeping sinusoidal wind-gust ribbons
-    const gustCount = isFront ? 4 : 8;
+    // Sparse, intermittent progressive wind-gust wisps (only active during strong wind/storm/sandstorm)
+    const gustCount = isFront ? 2 : 4;
     for (let i = 0; i < gustCount; i += 1) {
+      const duration = 1.2 + poolHash(i, layerSalt + 97) * 0.75;
+      const cooldown = 2.4 + poolHash(i, layerSalt + 101) * 3.2;
       this.windGusts.push({
-        x: -0.2 + poolHash(i, layerSalt + 73) * 1.4,
-        y: 0.14 + poolHash(i, layerSalt + 79) * 0.72,
-        widthPx: 180 + poolHash(i, layerSalt + 83) * 180,
-        heightPx: 26 + poolHash(i, layerSalt + 89) * 22,
-        speed: 0.22 + poolHash(i, layerSalt + 97) * 0.20,
-        phase: poolHash(i, layerSalt + 101) * Math.PI * 2,
-        opacity: 0.12 + poolHash(i, layerSalt + 103) * 0.11,
+        x: 0.14 + poolHash(i, layerSalt + 73) * 0.72,
+        y: 0.14 + poolHash(i, layerSalt + 79) * 0.68,
+        widthPx: 240 + poolHash(i, layerSalt + 83) * 180,
+        heightPx: 16 + poolHash(i, layerSalt + 89) * 12,
+        age: -poolHash(i, layerSalt + 105) * cooldown,
+        duration,
+        cooldown,
+        curveFlip: i % 2 === 0 ? 1 : -1,
+        opacity: 0.09 + poolHash(i, layerSalt + 103) * 0.07,
       });
     }
 
@@ -3133,7 +3136,7 @@ export class AtmosphereEngine {
     fxProfile: ViewportFxProfile,
     isStorm: boolean,
   ): void {
-    if (!this.rainProgram || !this.rainInstBuffer || !this.spriteAtlasTex) return;
+    if (!this.rainProgram || !this.rainInstBuffer) return;
     const rainCount = scaledPoolCount(this.rainDrops.length, fxProfile.particleCountScale, 28);
     if (rainCount <= 0) return;
 
@@ -3166,9 +3169,6 @@ export class AtmosphereEngine {
       ]);
     }
 
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.spriteAtlasTex);
-
     const loc = this.rainLocs;
     gl.uniform2f(loc.u_clientSize ?? null, clientW, clientH);
     gl.uniform1f(loc.u_rainFallAccum ?? null, this.rainFallAccum);
@@ -3178,9 +3178,8 @@ export class AtmosphereEngine {
     gl.uniform1f(loc.u_sizeScale ?? null, fxProfile.particleSizeScale);
     gl.uniform1f(loc.u_verticalSpanScale ?? null, fxProfile.verticalSpanScale);
     gl.uniform2f(loc.u_angleCosSin ?? null, Math.cos(quadAngleRad), Math.sin(quadAngleRad));
-    gl.uniform3f(loc.u_colorA ?? null, 0.92, 0.97, 1.0);
-    gl.uniform3f(loc.u_colorB ?? null, isStorm ? 0.72 : 0.66, isStorm ? 0.84 : 0.8, 1.0);
-    gl.uniform1f(loc.u_rainRimAlpha ?? null, u.backdropBoost * 0.42);
+    gl.uniform3f(loc.u_colorA ?? null, isStorm ? 0.72 : 0.66, isStorm ? 0.84 : 0.8, 1.0);
+    gl.uniform3f(loc.u_colorB ?? null, 0.92, 0.97, 1.0);
     gl.uniform1f(loc.u_frontMask ?? null, frontMaskFlag);
     gl.uniform1f(loc.u_bgContrast ?? null, u.backdropBoost);
 
@@ -3445,33 +3444,46 @@ export class AtmosphereEngine {
     this.spriteInstanceCount = 0;
     this.dynamicInstanceCount = 0;
 
-    // 1. Dynamic sinusoidal wind-gust ribbons
+    // 1. Subtle intermittent progressive wind-gust wisps (only during breezy/windy/storm/sandstorm weather)
+    const windMag = Math.abs(u.windVelocityX);
     const showGusts =
       !this.reducedMotion &&
       exposure !== "underground" &&
       exposure !== "indoor" &&
-      (condition === "cloudy" || condition === "rain" || condition === "storm" || phenomenon === "sandstorm");
+      (condition === "storm" || phenomenon === "sandstorm" || windMag >= 0.95);
     if (showGusts) {
-      const gustBoost = condition === "storm" || phenomenon === "sandstorm" ? 1.0 : condition === "rain" ? 0.72 : 0.58;
-      const windSign = u.windVelocityX >= 0 ? 1 : -1;
-      const gustCount = scaledPoolCount(this.windGusts.length, fxProfile.particleCountScale, 2);
       const isSand = phenomenon === "sandstorm";
+      const isStorm = condition === "storm";
+      const gustBoost = isSand ? 1.0 : isStorm ? 0.82 : clamp((windMag - 0.85) * 0.9, 0.35, 0.75);
+      const windSign = u.windVelocityX >= 0 ? 1 : -1;
+      const cooldownScale = isSand ? 0.55 : isStorm ? 0.75 : 1.15;
+      const gustCount = scaledPoolCount(this.windGusts.length, fxProfile.particleCountScale, 1);
       for (let k = 0; k < gustCount; k += 1) {
         const g = this.windGusts[sampledPoolIndex(k, gustCount, this.windGusts.length)];
         if (dt > 0) {
-          g.x += g.speed * (0.65 + Math.abs(u.windVelocityX) * 0.55) * windSign * dt;
-          if (g.x > 1.25) g.x -= 1.5;
-          if (g.x < -0.25) g.x += 1.5;
+          g.age += dt * (0.85 + windMag * 0.25);
+          if (g.age > 0) {
+            g.x += windSign * 0.055 * (0.7 + windMag * 0.35) * dt;
+          }
+          if (g.age >= g.duration) {
+            g.age = -(g.cooldown * cooldownScale * (0.65 + Math.random() * 0.7));
+            g.x = 0.16 + Math.random() * 0.68;
+            g.y = 0.14 + Math.random() * 0.68;
+            g.curveFlip = Math.random() < 0.5 ? 1 : -1;
+          }
         }
-        const gAlpha = clamp(g.opacity * gustBoost * (1 + 0.45 * u.backdropBoost), 0, 0.44);
+        if (g.age <= 0) continue;
+        const prog = clamp(g.age / g.duration, 0, 1);
+        const gAlpha = clamp(g.opacity * gustBoost * (1 + 0.35 * u.backdropBoost), 0, 0.22);
+        const tilt = windSign * -0.045;
         this.pushDynamicInstance(
           g.x,
           g.y,
           g.widthPx * 0.5 * fxProfile.streakWidthScale,
-          g.heightPx * 0.5 * fxProfile.particleSizeScale,
-          0,
+          g.heightPx * 0.5 * fxProfile.particleSizeScale * g.curveFlip,
+          tilt,
           PARTICLE_KIND.WIND_GUST,
-          this.elapsedSeconds * 2.2 + g.phase,
+          windSign * prog,
           isSand ? 0.95 : 0.92,
           isSand ? 0.8 : 0.96,
           isSand ? 0.58 : 1.0,
