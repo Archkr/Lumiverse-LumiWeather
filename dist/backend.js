@@ -359,6 +359,7 @@ var WEATHER_STATE_VAR = "weather_state_json";
 var WEATHER_MANUAL_STATE_VAR = "weather_manual_state_json";
 var WEATHER_WORLD_CONFIG_VAR = "lumi_weather_world_v1";
 var WEATHER_LOCATION_MEMORY_VAR = "lumi_weather_location_memory_v1";
+var WEATHER_CUSTOM_TRACK_VAR = "lumi_weather_custom_track_v1";
 var WEATHER_CONDITIONS = ["clear", "cloudy", "rain", "storm", "snow", "fog"];
 var WEATHER_LAYERS = ["back", "front", "both"];
 var WEATHER_PALETTES = ["dawn", "day", "dusk", "night", "storm", "mist", "snow"];
@@ -414,8 +415,20 @@ var TEMPERATURE_UNITS = ["fahrenheit", "celsius"];
 var WEATHER_SEASONS = ["spring", "summer", "autumn", "winter"];
 var WEATHER_CLOCK_MODES = ["auto", "live", "story"];
 var WEATHER_TRACKING_MODES = ["sidecar", "tags"];
-var SOUNDSCAPE_BIOME_OVERRIDES = ["auto", "none", "coastal", "forest", "water"];
+var SOUNDSCAPE_BIOME_OVERRIDES = [
+  "auto",
+  "none",
+  "coastal",
+  "forest",
+  "water",
+  "urban",
+  "cozy-interior",
+  "alpine",
+  "desert",
+  "nautical"
+];
 var SOUNDSCAPE_HEARTH_MODES = ["auto", "on", "off"];
+var SOUNDSCAPE_MIX_PRESETS = ["balanced", "asmr", "cinematic", "study"];
 var DEFAULT_PREFS = {
   effectsEnabled: true,
   lightningFlashEnabled: true,
@@ -440,6 +453,9 @@ var DEFAULT_PREFS = {
   soundWarmthEnabled: true,
   soundBiomeOverride: "auto",
   soundHearthMode: "auto",
+  soundMixPreset: "balanced",
+  soundDuckOnTts: true,
+  soundPlayInBackground: false,
   waterEnabled: true,
   wildlifeEnabled: true,
   airBedEnabled: true,
@@ -554,6 +570,21 @@ function normalizeBiomeOverride(value, fallback) {
 }
 function normalizeHearthMode(value, fallback) {
   return typeof value === "string" && SOUNDSCAPE_HEARTH_MODES.includes(value) ? value : fallback;
+}
+function normalizeMixPreset(value, fallback) {
+  return typeof value === "string" && SOUNDSCAPE_MIX_PRESETS.includes(value) ? value : fallback;
+}
+function normalizeCustomAmbientTrackConfig(input) {
+  if (!isRecord(input))
+    return null;
+  const name = typeof input.name === "string" ? input.name.trim().replace(/\s+/g, " ").slice(0, 96) : "";
+  if (!name)
+    return null;
+  const routing = input.routing === "exterior" ? "exterior" : "room";
+  const volume = clamp(parseNumeric(input.volume) ?? 0.65, 0, 1);
+  const enabled = typeof input.enabled === "boolean" ? input.enabled : true;
+  const sizeBytes = Math.max(0, Math.round(parseNumeric(input.sizeBytes) ?? 0));
+  return { name, enabled, volume, routing, sizeBytes };
 }
 var EXPOSURE_ALIASES = {
   outdoor: "outdoor",
@@ -843,6 +874,9 @@ function normalizePrefs(input) {
     soundWarmthEnabled: typeof source.soundWarmthEnabled === "boolean" ? source.soundWarmthEnabled : Boolean(DEFAULT_PREFS.soundWarmthEnabled ?? true),
     soundBiomeOverride: normalizeBiomeOverride(source.soundBiomeOverride, DEFAULT_PREFS.soundBiomeOverride ?? "auto"),
     soundHearthMode: normalizeHearthMode(source.soundHearthMode, DEFAULT_PREFS.soundHearthMode ?? "auto"),
+    soundMixPreset: normalizeMixPreset(source.soundMixPreset, DEFAULT_PREFS.soundMixPreset ?? "balanced"),
+    soundDuckOnTts: typeof source.soundDuckOnTts === "boolean" ? source.soundDuckOnTts : Boolean(DEFAULT_PREFS.soundDuckOnTts ?? true),
+    soundPlayInBackground: typeof source.soundPlayInBackground === "boolean" ? source.soundPlayInBackground : Boolean(DEFAULT_PREFS.soundPlayInBackground ?? false),
     waterEnabled: typeof source.waterEnabled === "boolean" ? source.waterEnabled : Boolean(DEFAULT_PREFS.waterEnabled ?? true),
     wildlifeEnabled: typeof source.wildlifeEnabled === "boolean" ? source.wildlifeEnabled : Boolean(DEFAULT_PREFS.wildlifeEnabled ?? true),
     airBedEnabled: typeof source.airBedEnabled === "boolean" ? source.airBedEnabled : Boolean(DEFAULT_PREFS.airBedEnabled ?? true),
@@ -2507,8 +2541,46 @@ var AUDIO_SAMPLE_PATHS = {
   foghorn: "audio/foghorn.mp3",
   rain_light: "audio/rain_light.mp3",
   rain_heavy: "audio/rain_heavy.mp3",
-  rain_window: "audio/rain_window.mp3"
+  rain_window: "audio/rain_window.mp3",
+  wind_gale: "audio/wind_gale.mp3",
+  night_meadow: "audio/night_meadow.mp3",
+  underwater_current: "audio/underwater_current.mp3",
+  train_cabin: "audio/train_cabin.mp3",
+  thunder_distant: "audio/thunder_distant.mp3"
 };
+var MAX_CUSTOM_TRACK_BYTES = 6 * 1024 * 1024;
+function customTrackStoragePath(chatId) {
+  const safe = chatId.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 80);
+  return `custom_tracks/${safe}.bin`;
+}
+async function loadCustomTrackConfig(chatId) {
+  const raw = await spindle.variables.local.get(chatId, WEATHER_CUSTOM_TRACK_VAR);
+  if (!raw)
+    return null;
+  try {
+    return normalizeCustomAmbientTrackConfig(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+async function saveCustomTrackConfig(chatId, config) {
+  await spindle.variables.local.set(chatId, WEATHER_CUSTOM_TRACK_VAR, JSON.stringify(config));
+}
+async function clearCustomTrackConfig(chatId) {
+  await spindle.variables.local.delete(chatId, WEATHER_CUSTOM_TRACK_VAR);
+}
+async function loadCustomTrackAudioBase64(chatId) {
+  if (typeof spindle.storage?.readBinary !== "function")
+    return null;
+  try {
+    const bytes = await spindle.storage.readBinary(customTrackStoragePath(chatId));
+    if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0)
+      return null;
+    return Buffer.from(bytes).toString("base64");
+  } catch {
+    return null;
+  }
+}
 async function loadAudioSampleBase64(key) {
   const storagePath = AUDIO_SAMPLE_PATHS[key];
   if (!storagePath || typeof spindle.storage?.readBinary !== "function")
@@ -2908,6 +2980,7 @@ async function pushActiveChatState(userId, explicitChatId, requestId) {
       chatId: null,
       almanac: { entries: [], daysElapsed: 0, firstDate: null, locationsVisited: [] }
     });
+    send(userId, { type: "custom_track_config", chatId: null, track: null });
     send(userId, { type: "active_chat_state", chatId: null, state: null, requestId });
     return;
   }
@@ -2923,6 +2996,7 @@ async function pushActiveChatState(userId, explicitChatId, requestId) {
     }
     const worldConfig = await loadWorldConfig(chatId);
     const locationMemory = await loadLocationMemory(chatId);
+    const customTrack = await loadCustomTrackConfig(chatId);
     const almanac = buildWeatherAlmanac(messages, worldConfig);
     almanacMetaByChat.set(chatId, { firstDate: almanac.firstDate, daysElapsed: almanac.daysElapsed });
     await publishWeatherState(chatId, state, undefined, userId, activeChatRequest);
@@ -2930,6 +3004,7 @@ async function pushActiveChatState(userId, explicitChatId, requestId) {
       return;
     send(userId, { type: "world_config", chatId, config: worldConfig, locationMemory });
     send(userId, { type: "almanac", chatId, almanac });
+    send(userId, { type: "custom_track_config", chatId, track: customTrack });
     send(userId, {
       type: "active_chat_state",
       chatId,
@@ -3354,6 +3429,91 @@ spindle.onFrontendMessage(async (raw, userId) => {
       case "load_audio_sample": {
         const base64 = await loadAudioSampleBase64(message.key);
         send(userId, { type: "audio_sample", key: message.key, base64 });
+        break;
+      }
+      case "upload_custom_track": {
+        const chatId = await resolveWeatherEditChatId(userId, message.chatId);
+        if (!chatId) {
+          send(userId, { type: "error", message: "Open a chat before attaching a custom ambient track." });
+          break;
+        }
+        if (typeof spindle.storage?.writeBinary !== "function") {
+          send(userId, { type: "error", message: "This Lumiverse host does not support binary extension storage for custom audio." });
+          break;
+        }
+        await runSerialized(`chat:${chatId}`, async () => {
+          const bytes = Buffer.from(message.base64, "base64");
+          if (bytes.byteLength === 0) {
+            send(userId, { type: "error", message: "Selected audio file is empty." });
+            return;
+          }
+          if (bytes.byteLength > MAX_CUSTOM_TRACK_BYTES) {
+            send(userId, { type: "error", message: "Custom ambient track must be 6 MB or smaller." });
+            return;
+          }
+          await spindle.storage.writeBinary(customTrackStoragePath(chatId), new Uint8Array(bytes));
+          const existing = await loadCustomTrackConfig(chatId);
+          const nextTrack = normalizeCustomAmbientTrackConfig({
+            name: message.name,
+            enabled: true,
+            volume: existing?.volume ?? 0.65,
+            routing: message.routing ?? existing?.routing ?? "room",
+            sizeBytes: bytes.byteLength
+          });
+          if (!nextTrack)
+            return;
+          await saveCustomTrackConfig(chatId, nextTrack);
+          send(userId, { type: "custom_track_config", chatId, track: nextTrack });
+          send(userId, { type: "custom_track_audio", chatId, name: nextTrack.name, base64: message.base64 });
+        });
+        break;
+      }
+      case "update_custom_track": {
+        const chatId = await resolveWeatherEditChatId(userId, message.chatId);
+        if (!chatId)
+          break;
+        await runSerialized(`chat:${chatId}`, async () => {
+          const existing = await loadCustomTrackConfig(chatId);
+          if (!existing)
+            return;
+          const nextTrack = {
+            ...existing,
+            enabled: typeof message.enabled === "boolean" ? message.enabled : existing.enabled,
+            volume: typeof message.volume === "number" ? clamp(message.volume, 0, 1) : existing.volume,
+            routing: message.routing === "exterior" || message.routing === "room" ? message.routing : existing.routing
+          };
+          await saveCustomTrackConfig(chatId, nextTrack);
+          send(userId, { type: "custom_track_config", chatId, track: nextTrack });
+        });
+        break;
+      }
+      case "clear_custom_track": {
+        const chatId = await resolveWeatherEditChatId(userId, message.chatId);
+        if (!chatId)
+          break;
+        await runSerialized(`chat:${chatId}`, async () => {
+          await clearCustomTrackConfig(chatId);
+          if (typeof spindle.storage?.delete === "function") {
+            try {
+              await spindle.storage.delete(customTrackStoragePath(chatId));
+            } catch {}
+          }
+          send(userId, { type: "custom_track_config", chatId, track: null });
+          send(userId, { type: "custom_track_audio", chatId, name: "", base64: null });
+        });
+        break;
+      }
+      case "load_custom_track": {
+        const chatId = await resolveWeatherEditChatId(userId, message.chatId);
+        if (!chatId)
+          break;
+        const config = await loadCustomTrackConfig(chatId);
+        if (!config) {
+          send(userId, { type: "custom_track_audio", chatId, name: "", base64: null });
+          break;
+        }
+        const base64 = await loadCustomTrackAudioBase64(chatId);
+        send(userId, { type: "custom_track_audio", chatId, name: config.name, base64 });
         break;
       }
       case "chat_changed":

@@ -16,11 +16,14 @@ import {
 } from "../shared";
 import type {
   ConnectionProfileSummary,
+  CustomAmbientTrackConfig,
+  CustomAmbientTrackRouting,
   LocationClimateMemoryEntry,
   SidecarTriggerMode,
   SoundVolumeChannel,
   SoundscapeBiomeOverride,
   SoundscapeHearthMode,
+  SoundscapeMixPreset,
   WeatherAlmanac,
   WeatherCalendarMode,
   WeatherCondition,
@@ -35,8 +38,22 @@ import type {
   WeatherWindDirection,
   WeatherWorldConfig,
 } from "../types";
+import { describeActiveSoundscapeLayers, type SoundscapeProfile } from "../soundscape";
 import { formatSolarHour, resolveSolarArc } from "../time-utils";
 import { DEFAULT_WORLD_CONFIG, LATITUDE_PRESETS, formatWorldDate } from "../world-config";
+
+const MAX_CUSTOM_TRACK_BYTES = 6 * 1024 * 1024;
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
 
 function formatLabelWords(raw: string): string {
   return raw
@@ -65,6 +82,8 @@ export interface SettingsUI {
       worldConfig?: WeatherWorldConfig;
       locationMemory?: LocationClimateMemoryEntry[];
       almanac?: WeatherAlmanac;
+      customTrack?: CustomAmbientTrackConfig | null;
+      soundProfile?: SoundscapeProfile | null;
     },
   ): void;
   reportError(message: string): void;
@@ -568,8 +587,13 @@ export function createSettingsUI(
   soundBiomeSelect.innerHTML = `
     <option value="auto">Auto (from location &amp; summary)</option>
     <option value="coastal">Coastal (ocean tide &amp; gulls)</option>
+    <option value="nautical">Nautical (sea swell, rigging &amp; harbor)</option>
     <option value="water">Water (woodland brook)</option>
-    <option value="forest">Forest (owls &amp; birds)</option>
+    <option value="forest">Forest (owls, birds &amp; night meadow)</option>
+    <option value="urban">Urban (distant city hum)</option>
+    <option value="cozy-interior">Cozy Interior (hearth &amp; quiet clock)</option>
+    <option value="alpine">Alpine (highland wind &amp; cold air)</option>
+    <option value="desert">Desert (dry breeze &amp; sand grit)</option>
     <option value="none">None (weather only)</option>
   `;
   soundBiomeSelect.addEventListener("change", () => {
@@ -579,6 +603,191 @@ export function createSettingsUI(
     });
   });
   const soundBiomeLabel = createLabeledInput("Biome ambience", soundBiomeSelect);
+
+  const soundMixPresetSelect = document.createElement("select");
+  soundMixPresetSelect.className = "weather-settings-select";
+  soundMixPresetSelect.innerHTML = `
+    <option value="balanced">Balanced (natural acoustics)</option>
+    <option value="asmr">Cozy ASMR (intimate, warm, quiet thunder)</option>
+    <option value="cinematic">Cinematic (dramatic storms &amp; shimmer)</option>
+    <option value="study">Deep Focus / Study (steady beds, low distractions)</option>
+  `;
+  soundMixPresetSelect.addEventListener("change", () => {
+    sendToBackend({
+      type: "save_prefs",
+      prefs: { soundMixPreset: soundMixPresetSelect.value as SoundscapeMixPreset },
+    });
+  });
+  const soundMixPresetLabel = createLabeledInput("Acoustic mix preset", soundMixPresetSelect);
+
+  const soundDuckLabel = document.createElement("label");
+  soundDuckLabel.className = "weather-settings-label";
+  soundDuckLabel.textContent = "Duck during TTS / voice playback";
+  const soundDuckToggle = document.createElement("input");
+  soundDuckToggle.type = "checkbox";
+  soundDuckToggle.className = "weather-settings-checkbox";
+  soundDuckToggle.addEventListener("change", () => {
+    sendToBackend({ type: "save_prefs", prefs: { soundDuckOnTts: soundDuckToggle.checked } });
+  });
+  soundDuckLabel.appendChild(soundDuckToggle);
+
+  const soundBackgroundLabel = document.createElement("label");
+  soundBackgroundLabel.className = "weather-settings-label";
+  soundBackgroundLabel.textContent = "Keep playing in background tabs";
+  const soundBackgroundToggle = document.createElement("input");
+  soundBackgroundToggle.type = "checkbox";
+  soundBackgroundToggle.className = "weather-settings-checkbox";
+  soundBackgroundToggle.addEventListener("change", () => {
+    sendToBackend({ type: "save_prefs", prefs: { soundPlayInBackground: soundBackgroundToggle.checked } });
+  });
+  soundBackgroundLabel.appendChild(soundBackgroundToggle);
+
+  // Live Active Soundscape Layers readout
+  const activeLayersWrap = document.createElement("div");
+  activeLayersWrap.className = "weather-settings-active-layers";
+  const activeLayersHeader = document.createElement("div");
+  activeLayersHeader.className = "weather-settings-active-layers-header";
+  const activeLayersTitle = document.createElement("span");
+  activeLayersTitle.className = "weather-settings-copy-title";
+  activeLayersTitle.textContent = "Active sound layers";
+  const activeLayersAcoustics = document.createElement("span");
+  activeLayersAcoustics.className = "weather-settings-active-layers-acoustics";
+  activeLayersAcoustics.textContent = "Inactive";
+  activeLayersHeader.appendChild(activeLayersTitle);
+  activeLayersHeader.appendChild(activeLayersAcoustics);
+  const activeLayersChips = document.createElement("div");
+  activeLayersChips.className = "weather-settings-layer-chips";
+  activeLayersWrap.appendChild(activeLayersHeader);
+  activeLayersWrap.appendChild(activeLayersChips);
+
+  // Per-chat custom ambient track slot
+  const customTrackWrap = document.createElement("div");
+  customTrackWrap.className = "weather-settings-copy-group weather-settings-custom-track";
+  const customTrackHeader = document.createElement("div");
+  customTrackHeader.className = "weather-settings-model-header";
+  const customTrackTitle = document.createElement("strong");
+  customTrackTitle.className = "weather-settings-copy-title";
+  customTrackTitle.textContent = "Per-chat custom ambient loop";
+  const customTrackClearBtn = document.createElement("button");
+  customTrackClearBtn.type = "button";
+  customTrackClearBtn.className = "weather-settings-link-btn";
+  customTrackClearBtn.textContent = "Remove";
+  customTrackClearBtn.hidden = true;
+  customTrackClearBtn.addEventListener("click", () => {
+    sendToBackend({ type: "clear_custom_track" });
+  });
+  customTrackHeader.appendChild(customTrackTitle);
+  customTrackHeader.appendChild(customTrackClearBtn);
+
+  const customTrackCopy = document.createElement("p");
+  customTrackCopy.className = "weather-settings-section-copy";
+  customTrackCopy.textContent = "Layer a custom MP3, OGG, or WAV loop (max 6 MB) for this chat — tavern lute, starship deck, or cafe hum.";
+
+  const customTrackFileInput = document.createElement("input");
+  customTrackFileInput.type = "file";
+  customTrackFileInput.accept = "audio/*";
+  customTrackFileInput.hidden = true;
+
+  const customTrackUploadBtn = document.createElement("button");
+  customTrackUploadBtn.type = "button";
+  customTrackUploadBtn.className = "weather-settings-button";
+  customTrackUploadBtn.textContent = "Upload audio loop…";
+  customTrackUploadBtn.addEventListener("click", () => {
+    customTrackFileInput.value = "";
+    customTrackFileInput.click();
+  });
+
+  const customTrackStatus = document.createElement("p");
+  customTrackStatus.className = "weather-settings-section-copy";
+  customTrackStatus.hidden = true;
+
+  const customTrackControls = document.createElement("div");
+  customTrackControls.className = "weather-settings-custom-track-controls";
+  customTrackControls.hidden = true;
+
+  const customTrackEnableLabel = document.createElement("label");
+  customTrackEnableLabel.className = "weather-settings-label";
+  customTrackEnableLabel.textContent = "Play custom track";
+  const customTrackEnableToggle = document.createElement("input");
+  customTrackEnableToggle.type = "checkbox";
+  customTrackEnableToggle.className = "weather-settings-checkbox";
+  customTrackEnableToggle.addEventListener("change", () => {
+    sendToBackend({ type: "update_custom_track", enabled: customTrackEnableToggle.checked });
+  });
+  customTrackEnableLabel.appendChild(customTrackEnableToggle);
+
+  const customTrackRoutingSelect = document.createElement("select");
+  customTrackRoutingSelect.className = "weather-settings-select";
+  customTrackRoutingSelect.innerHTML = `
+    <option value="room">Room (near space, clear indoors)</option>
+    <option value="exterior">Exterior (muffled by indoor walls)</option>
+  `;
+  customTrackRoutingSelect.addEventListener("change", () => {
+    sendToBackend({
+      type: "update_custom_track",
+      routing: customTrackRoutingSelect.value as CustomAmbientTrackRouting,
+    });
+  });
+  const customTrackRoutingLabel = createLabeledInput("Acoustic routing", customTrackRoutingSelect);
+
+  const customTrackVolumeLabel = document.createElement("label");
+  customTrackVolumeLabel.className = "weather-settings-label";
+  customTrackVolumeLabel.textContent = "Track volume";
+  const customTrackVolumeRow = document.createElement("div");
+  customTrackVolumeRow.className = "weather-settings-row";
+  const customTrackVolumeSlider = document.createElement("input");
+  customTrackVolumeSlider.type = "range";
+  customTrackVolumeSlider.className = "weather-settings-range";
+  customTrackVolumeSlider.setAttribute("aria-label", "Custom ambient track volume");
+  customTrackVolumeSlider.min = "0.00";
+  customTrackVolumeSlider.max = "1.00";
+  customTrackVolumeSlider.step = "0.05";
+  const customTrackVolumeValue = document.createElement("span");
+  customTrackVolumeValue.className = "weather-settings-value";
+  customTrackVolumeSlider.addEventListener("input", () => {
+    const vol = Number.parseFloat(customTrackVolumeSlider.value);
+    customTrackVolumeValue.textContent = `${Math.round(vol * 100)}%`;
+    customTrackVolumeSlider.setAttribute("aria-valuetext", customTrackVolumeValue.textContent);
+    sendToBackend({ type: "update_custom_track", volume: vol });
+  });
+  customTrackVolumeRow.appendChild(customTrackVolumeSlider);
+  customTrackVolumeRow.appendChild(customTrackVolumeValue);
+  customTrackVolumeLabel.appendChild(customTrackVolumeRow);
+
+  customTrackControls.appendChild(customTrackEnableLabel);
+  customTrackControls.appendChild(customTrackRoutingLabel);
+  customTrackControls.appendChild(customTrackVolumeLabel);
+
+  customTrackFileInput.addEventListener("change", async () => {
+    const file = customTrackFileInput.files?.[0];
+    if (!file) return;
+    if (file.size > MAX_CUSTOM_TRACK_BYTES) {
+      customTrackStatus.hidden = false;
+      customTrackStatus.textContent = `File is too large (${(file.size / (1024 * 1024)).toFixed(1)} MB). Max is 6 MB.`;
+      return;
+    }
+    customTrackStatus.hidden = false;
+    customTrackStatus.textContent = `Uploading "${file.name}"…`;
+    try {
+      const buffer = await file.arrayBuffer();
+      const base64 = arrayBufferToBase64(buffer);
+      sendToBackend({
+        type: "upload_custom_track",
+        name: file.name,
+        base64,
+        routing: (customTrackRoutingSelect.value as CustomAmbientTrackRouting) || "room",
+      });
+    } catch {
+      customTrackStatus.textContent = "Could not read the selected audio file.";
+    }
+  });
+
+  customTrackWrap.appendChild(customTrackHeader);
+  customTrackWrap.appendChild(customTrackCopy);
+  customTrackWrap.appendChild(customTrackFileInput);
+  customTrackWrap.appendChild(customTrackUploadBtn);
+  customTrackWrap.appendChild(customTrackStatus);
+  customTrackWrap.appendChild(customTrackControls);
 
   const soundHearthSelect = document.createElement("select");
   soundHearthSelect.className = "weather-settings-select";
@@ -825,7 +1034,11 @@ export function createSettingsUI(
   effectsSection.body.appendChild(indoorWarmthLabel);
   effectsSection.body.appendChild(parallaxLabel);
   soundSection.body.appendChild(soundLabel);
+  soundSection.body.appendChild(activeLayersWrap);
+  soundSection.body.appendChild(soundMixPresetLabel);
   soundSection.body.appendChild(soundWarmthLabel);
+  soundSection.body.appendChild(soundDuckLabel);
+  soundSection.body.appendChild(soundBackgroundLabel);
   soundSection.body.appendChild(soundBiomeLabel);
   soundSection.body.appendChild(soundHearthLabel);
   soundSection.body.appendChild(waterLabel);
@@ -837,6 +1050,7 @@ export function createSettingsUI(
   soundSection.body.appendChild(windVolumeLabel);
   soundSection.body.appendChild(thunderVolumeLabel);
   soundSection.body.appendChild(ambienceVolumeLabel);
+  soundSection.body.appendChild(customTrackWrap);
   placementSection.body.appendChild(layerLabel);
   placementSection.body.appendChild(temperatureUnitLabel);
   motionSection.body.appendChild(intensityLabel);
@@ -1455,6 +1669,7 @@ export function createSettingsUI(
   let lastConnectionsSignature = "";
   let lastLocationMemorySig = "";
   let lastAlmanacSig = "";
+  let lastActiveLayersSig = "";
 
   return {
     root,
@@ -1579,13 +1794,65 @@ export function createSettingsUI(
       sidecarIntervalInput.value = String(prefs.sidecarIntervalTurns ?? 2);
       sidecarIntervalLabel.hidden = triggerMode !== "every-n-turns";
       soundToggle.checked = Boolean(prefs.soundEnabled);
+      soundMixPresetSelect.value = prefs.soundMixPreset ?? "balanced";
       soundWarmthToggle.checked = prefs.soundWarmthEnabled !== false;
+      soundDuckToggle.checked = prefs.soundDuckOnTts !== false;
+      soundBackgroundToggle.checked = Boolean(prefs.soundPlayInBackground);
       soundBiomeSelect.value = prefs.soundBiomeOverride ?? "auto";
       soundHearthSelect.value = prefs.soundHearthMode ?? "auto";
       waterToggle.checked = prefs.waterEnabled !== false;
       wildlifeToggle.checked = prefs.wildlifeEnabled !== false;
       airBedToggle.checked = prefs.airBedEnabled !== false;
       phenomenaAudioToggle.checked = prefs.phenomenaAudioEnabled !== false;
+
+      // Live Active Soundscape Layers readout
+      const activeSummary = describeActiveSoundscapeLayers(options?.soundProfile ?? null, options?.customTrack ?? null);
+      const layersSig = `${activeSummary.active}|${activeSummary.acoustics}|${activeSummary.layers.map((l) => `${l.label}:${Math.round(l.level * 20)}:${l.kind}`).join(",")}`;
+      if (layersSig !== lastActiveLayersSig) {
+        lastActiveLayersSig = layersSig;
+        activeLayersAcoustics.textContent = activeSummary.acoustics;
+        activeLayersChips.replaceChildren();
+        if (!activeSummary.active || activeSummary.layers.length === 0) {
+          const empty = document.createElement("span");
+          empty.className = "weather-settings-section-copy";
+          empty.textContent = prefs.soundEnabled ? "Waiting for an active chat scene…" : "Enable Ambient soundscape to monitor active layers.";
+          activeLayersChips.appendChild(empty);
+        } else {
+          for (const layer of activeSummary.layers) {
+            const chip = document.createElement("span");
+            chip.className = "weather-settings-layer-chip";
+            chip.dataset.kind = layer.kind;
+            chip.textContent = `${layer.label} · ${Math.round(layer.level * 100)}%`;
+            activeLayersChips.appendChild(chip);
+          }
+        }
+      }
+
+      // Per-chat custom ambient track sync
+      const customTrack = options?.customTrack ?? null;
+      customTrackUploadBtn.disabled = !chatAvailable;
+      customTrackClearBtn.disabled = !chatAvailable;
+      customTrackEnableToggle.disabled = !chatAvailable || !customTrack;
+      customTrackRoutingSelect.disabled = !chatAvailable || !customTrack;
+      customTrackVolumeSlider.disabled = !chatAvailable || !customTrack;
+      if (customTrack) {
+        customTrackClearBtn.hidden = false;
+        customTrackControls.hidden = false;
+        customTrackUploadBtn.textContent = "Replace audio loop…";
+        customTrackStatus.hidden = false;
+        customTrackStatus.textContent = `Active file: ${customTrack.name}`;
+        customTrackEnableToggle.checked = customTrack.enabled;
+        customTrackRoutingSelect.value = customTrack.routing;
+        customTrackVolumeSlider.value = customTrack.volume.toFixed(2);
+        customTrackVolumeValue.textContent = `${Math.round(customTrack.volume * 100)}%`;
+        customTrackVolumeSlider.setAttribute("aria-valuetext", customTrackVolumeValue.textContent);
+      } else {
+        customTrackClearBtn.hidden = true;
+        customTrackControls.hidden = true;
+        customTrackUploadBtn.textContent = "Upload audio loop…";
+        customTrackStatus.hidden = true;
+        customTrackStatus.textContent = "";
+      }
       const volumeChannels: Record<SoundVolumeChannel, number> = {
         soundVolume: prefs.soundVolume ?? 0.45,
         rainVolume: prefs.rainVolume ?? 1,

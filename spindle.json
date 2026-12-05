@@ -17,7 +17,12 @@
     { "from": "assets/audio/foghorn.mp3", "to": "audio/foghorn.mp3", "overwrite": true },
     { "from": "assets/audio/rain_light.mp3", "to": "audio/rain_light.mp3", "overwrite": true },
     { "from": "assets/audio/rain_heavy.mp3", "to": "audio/rain_heavy.mp3", "overwrite": true },
-    { "from": "assets/audio/rain_window.mp3", "to": "audio/rain_window.mp3", "overwrite": true }
+    { "from": "assets/audio/rain_window.mp3", "to": "audio/rain_window.mp3", "overwrite": true },
+    { "from": "assets/audio/wind_gale.mp3", "to": "audio/wind_gale.mp3", "overwrite": true },
+    { "from": "assets/audio/night_meadow.mp3", "to": "audio/night_meadow.mp3", "overwrite": true },
+    { "from": "assets/audio/underwater_current.mp3", "to": "audio/underwater_current.mp3", "overwrite": true },
+    { "from": "assets/audio/train_cabin.mp3", "to": "audio/train_cabin.mp3", "overwrite": true },
+    { "from": "assets/audio/thunder_distant.mp3", "to": "audio/thunder_distant.mp3", "overwrite": true }
   ],
   "minimum_lumiverse_version": "1.2.0"
 }

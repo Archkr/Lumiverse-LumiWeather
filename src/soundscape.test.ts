@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_PREFS, makeDefaultWeatherState } from "./shared";
 import {
+  describeActiveSoundscapeLayers,
   parseTemperatureFahrenheit,
   resolveSoundscapeBiome,
   resolveSoundscapeProfile,
+  resolveSoundscapeVehicleKind,
   resolveWindDirectionPan,
 } from "./soundscape";
 
@@ -200,7 +202,8 @@ describe("procedural weather soundscape profile", () => {
     expect(resolveSoundscapeBiome("Lilycove City Park", "Wingull crying over the bay")).toBe("coastal");
     expect(resolveSoundscapeBiome("Petalburg Woods, Hoenn")).toBe("forest");
     expect(resolveSoundscapeBiome("Emerald Creek, Valley")).toBe("water");
-    expect(resolveSoundscapeBiome("Downtown Metro Plaza")).toBe("none");
+    expect(resolveSoundscapeBiome("Downtown Metro Plaza")).toBe("urban");
+    expect(resolveSoundscapeBiome("Quiet Courtyard")).toBe("none");
 
     const coastDay = resolveSoundscapeProfile(
       {
@@ -521,9 +524,205 @@ describe("procedural weather soundscape profile", () => {
       engine.sync({ ...base, condition: "storm", intensity: 1.0, exposure: "outdoor" }, prefs, true);
       engine.sync({ ...base, condition: "rain", intensity: 0.5, exposure: "sheltered" }, prefs, true);
       engine.sync({ ...base, condition: "rain", intensity: 0.8, exposure: "indoor" }, prefs, true);
+
+      // Tier-2 lazy sample requests across exposures, biomes, and weather.
+      engine.sync({ ...base, condition: "clear", exposure: "underwater" }, prefs, true);
+      expect(requested).toContain("underwater_current");
+
+      engine.sync(
+        { ...base, condition: "rain", exposure: "vehicle", location: "Midnight Express Train" },
+        prefs,
+        true,
+      );
+      expect(requested).toContain("train_cabin");
+
+      engine.sync(
+        { ...base, condition: "storm", wind: "gale", intensity: 0.95, exposure: "outdoor" },
+        prefs,
+        true,
+      );
+      expect(requested).toContain("wind_gale");
+      expect(requested).toContain("thunder_distant");
+
+      engine.sync(
+        { ...base, condition: "clear", palette: "night", season: "summer", wind: "light", exposure: "outdoor" },
+        prefs,
+        true,
+      );
+      expect(requested).toContain("night_meadow");
+
+      // TTS ducking and per-chat custom ambient track decode & routing.
+      engine.setDucked(true);
+      engine.setDucked(false);
+      engine.setCustomTrackConfig({ name: "tavern.mp3", enabled: true, volume: 0.6, routing: "room", sizeBytes: 12345 });
+      engine.provideCustomTrackAudio(dummyB64);
+      await new Promise((r) => setTimeout(r, 10));
+      engine.setCustomTrackConfig({ name: "tavern.mp3", enabled: true, volume: 0.4, routing: "exterior", sizeBytes: 12345 });
+      engine.setCustomTrackConfig(null);
+
       engine.destroy();
     } finally {
       (globalThis as { window?: unknown }).window = prevWindow;
     }
+  });
+
+  test("models underwater hydrophone acoustics and vehicle cabin motion across vehicle types", () => {
+    const prefs = { ...DEFAULT_PREFS, soundEnabled: true, soundVolume: 0.7 };
+    const base = makeDefaultWeatherState(0);
+
+    const underwater = resolveSoundscapeProfile(
+      { ...base, condition: "storm", wind: "gale", intensity: 0.9, exposure: "underwater" },
+      prefs,
+      true,
+    );
+    expect(underwater.underwaterGain).toBeGreaterThan(0);
+    expect(underwater.bubbleGain).toBeGreaterThan(0);
+    expect(underwater.rainWashGain).toBe(0);
+    expect(underwater.windGain).toBe(0);
+    expect(underwater.caveDripGain).toBe(0);
+    expect(underwater.birdGain).toBe(0);
+    expect(underwater.lowpassHz).toBeLessThanOrEqual(450);
+
+    expect(resolveSoundscapeVehicleKind("Midnight Express Railcar")).toBe("train");
+    expect(resolveSoundscapeVehicleKind("Royal Stagecoach")).toBe("carriage");
+    expect(resolveSoundscapeVehicleKind("Starship Bridge")).toBe("vessel");
+    expect(resolveSoundscapeVehicleKind("Highway Sedan")).toBe("road");
+
+    const trainRain = resolveSoundscapeProfile(
+      { ...base, condition: "rain", intensity: 0.7, exposure: "vehicle", location: "Sleeper Train" },
+      prefs,
+      true,
+    );
+    expect(trainRain.vehicleKind).toBe("train");
+    expect(trainRain.vehicleCabinGain).toBeGreaterThan(0);
+    expect(trainRain.rainWashGain).toBeGreaterThan(0);
+    expect(trainRain.reverbKind).toBe("room");
+  });
+
+  test("models dedicated v1.8 phenomena audio (hail, autumn-leaves, eclipse, blood-moon, meteor-shower, heat-haze, rainbow)", () => {
+    const prefs = { ...DEFAULT_PREFS, soundEnabled: true, soundVolume: 0.7 };
+    const base = { ...makeDefaultWeatherState(0), exposure: "outdoor" as const, wind: "breeze" };
+
+    const hail = resolveSoundscapeProfile({ ...base, condition: "storm", phenomenon: "hail", intensity: 0.8 }, prefs, true);
+    expect(hail.hailGain).toBeGreaterThan(0);
+
+    const leavesInSpring = resolveSoundscapeProfile(
+      { ...base, condition: "clear", season: "spring", phenomenon: "autumn-leaves" },
+      prefs,
+      true,
+    );
+    expect(leavesInSpring.autumnLeafGain).toBeGreaterThan(0);
+
+    const eclipseDay = resolveSoundscapeProfile(
+      { ...base, condition: "clear", palette: "day", season: "summer", phenomenon: "eclipse" },
+      prefs,
+      true,
+    );
+    expect(eclipseDay.eclipseDroneGain).toBeGreaterThan(0);
+    expect(eclipseDay.cricketGain).toBeGreaterThan(0);
+    expect(eclipseDay.birdGain).toBe(0);
+
+    const bloodMoon = resolveSoundscapeProfile(
+      { ...base, condition: "clear", palette: "night", phenomenon: "blood-moon" },
+      prefs,
+      true,
+    );
+    expect(bloodMoon.eclipseDroneGain).toBeGreaterThan(0);
+    expect(bloodMoon.owlGain).toBeGreaterThan(0);
+
+    const meteors = resolveSoundscapeProfile(
+      { ...base, condition: "clear", palette: "night", phenomenon: "meteor-shower" },
+      prefs,
+      true,
+    );
+    expect(meteors.shimmerStyle).toBe("meteor-shower");
+    expect(meteors.sparkleGain).toBeGreaterThan(0);
+
+    const heatHaze = resolveSoundscapeProfile(
+      { ...base, condition: "clear", palette: "day", temperature: "72F", phenomenon: "heat-haze" },
+      prefs,
+      true,
+    );
+    expect(heatHaze.cicadaGain).toBeGreaterThan(0);
+
+    const rainbow = resolveSoundscapeProfile(
+      { ...base, condition: "clear", palette: "day", phenomenon: "rainbow" },
+      prefs,
+      true,
+    );
+    expect(rainbow.birdGain).toBeGreaterThan(0);
+    expect(rainbow.condensationDripGain).toBeGreaterThan(0);
+  });
+
+  test("infers and profiles new biomes (urban, cozy-interior, alpine, desert, nautical)", () => {
+    const prefs = { ...DEFAULT_PREFS, soundEnabled: true, soundVolume: 0.7 };
+    const base = { ...makeDefaultWeatherState(0), condition: "clear" as const, palette: "day" as const };
+
+    expect(resolveSoundscapeBiome("Old Manor Library")).toBe("cozy-interior");
+    expect(resolveSoundscapeBiome("Alpine Summit Ridge")).toBe("alpine");
+    expect(resolveSoundscapeBiome("Sahara Sand Dunes")).toBe("desert");
+    expect(resolveSoundscapeBiome("Galleon Quarterdeck")).toBe("nautical");
+
+    const urban = resolveSoundscapeProfile({ ...base, location: "Cyberpunk Neon Alley" }, prefs, true);
+    expect(urban.biome).toBe("urban");
+    expect(urban.urbanHumGain).toBeGreaterThan(0);
+
+    const cozyStudy = resolveSoundscapeProfile(
+      { ...base, location: "Grand Manor Study", exposure: "indoor", wind: "calm" },
+      prefs,
+      true,
+    );
+    expect(cozyStudy.biome).toBe("cozy-interior");
+    expect(cozyStudy.winterHearthGain).toBeGreaterThan(0);
+    expect(cozyStudy.clockTickGain).toBeGreaterThan(0);
+
+    const alpine = resolveSoundscapeProfile({ ...base, location: "Glacier Peak", wind: "breeze" }, prefs, true);
+    expect(alpine.biome).toBe("alpine");
+    expect(alpine.windGain).toBeGreaterThan(0.15);
+
+    const desert = resolveSoundscapeProfile({ ...base, location: "Red Canyon Dunes", wind: "breeze" }, prefs, true);
+    expect(desert.biome).toBe("desert");
+    expect(desert.sandGritGain).toBeGreaterThan(0);
+
+    const nautical = resolveSoundscapeProfile({ ...base, location: "Sailing Brigantine Deck" }, prefs, true);
+    expect(nautical.biome).toBe("nautical");
+    expect(nautical.surfGain).toBeGreaterThan(0);
+    expect(nautical.creakGain).toBeGreaterThan(0);
+  });
+
+  test("applies acoustic mix presets (asmr, cinematic, study) and describes active layers", () => {
+    const storm = {
+      ...makeDefaultWeatherState(0),
+      condition: "storm" as const,
+      wind: "gale",
+      intensity: 0.9,
+      exposure: "indoor" as const,
+      location: "Cozy Cabin Fireplace",
+    };
+
+    const balanced = resolveSoundscapeProfile(storm, { ...DEFAULT_PREFS, soundEnabled: true, soundMixPreset: "balanced" }, true);
+    const asmr = resolveSoundscapeProfile(storm, { ...DEFAULT_PREFS, soundEnabled: true, soundMixPreset: "asmr" }, true);
+    const cinematic = resolveSoundscapeProfile(storm, { ...DEFAULT_PREFS, soundEnabled: true, soundMixPreset: "cinematic" }, true);
+    const study = resolveSoundscapeProfile(storm, { ...DEFAULT_PREFS, soundEnabled: true, soundMixPreset: "study" }, true);
+
+    expect(asmr.thunderGainScale).toBeLessThan(balanced.thunderGainScale);
+    expect(asmr.winterHearthGain).toBeGreaterThan(balanced.winterHearthGain);
+    expect(cinematic.thunderGainScale).toBeGreaterThan(balanced.thunderGainScale);
+    expect(study.thunderGainScale).toBeLessThan(balanced.thunderGainScale);
+
+    const summary = describeActiveSoundscapeLayers(balanced, {
+      name: "tavern.mp3",
+      enabled: true,
+      volume: 0.5,
+      routing: "room",
+      sizeBytes: 12345,
+    });
+    expect(summary.active).toBe(true);
+    expect(summary.layers.some((l) => l.label === "Window Rain")).toBe(true);
+    expect(summary.layers.some((l) => l.kind === "custom" && l.label.includes("tavern.mp3"))).toBe(true);
+
+    const silent = describeActiveSoundscapeLayers(null, null);
+    expect(silent.active).toBe(false);
+    expect(silent.layers).toEqual([]);
   });
 });

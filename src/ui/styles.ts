@@ -2248,4 +2248,76 @@ export const WEATHER_HUD_CSS = `
 .weather-hud-widget[data-phenomenon="hail"] {
   --weather-hud-accent: #c4e4ff;
 }
+
+/* Live active soundscape layers & custom ambient track controls */
+.weather-settings-active-layers {
+  display: grid;
+  gap: 7px;
+  padding: 10px;
+  border-radius: 13px;
+  border: 1px solid color-mix(in srgb, var(--lumi-glass-line, rgba(255, 255, 255, 0.16)) 65%, transparent);
+  background: rgba(6, 16, 32, 0.18);
+}
+
+.weather-settings-active-layers-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.weather-settings-active-layers-acoustics {
+  font-size: 10px;
+  color: var(--lumiverse-text-muted);
+  text-align: right;
+}
+
+.weather-settings-layer-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.weather-settings-layer-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  line-height: 1.3;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  color: inherit;
+}
+
+.weather-settings-layer-chip[data-kind="weather"] {
+  border-color: rgba(134, 195, 255, 0.36);
+  background: rgba(114, 178, 255, 0.13);
+}
+
+.weather-settings-layer-chip[data-kind="biome"] {
+  border-color: rgba(130, 224, 180, 0.34);
+  background: rgba(104, 210, 162, 0.12);
+}
+
+.weather-settings-layer-chip[data-kind="phenomenon"] {
+  border-color: rgba(255, 190, 118, 0.38);
+  background: rgba(255, 174, 92, 0.13);
+}
+
+.weather-settings-layer-chip[data-kind="wildlife"] {
+  border-color: rgba(188, 232, 132, 0.34);
+  background: rgba(176, 222, 114, 0.12);
+}
+
+.weather-settings-layer-chip[data-kind="custom"] {
+  border-color: rgba(206, 156, 255, 0.42);
+  background: rgba(184, 128, 255, 0.15);
+}
+
+.weather-settings-custom-track-controls {
+  display: grid;
+  gap: 8px;
+  margin-top: 2px;
+}
 `;

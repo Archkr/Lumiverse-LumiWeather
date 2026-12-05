@@ -175,10 +175,35 @@ export type SoundscapeSampleKey =
   | "foghorn"
   | "rain_light"
   | "rain_heavy"
-  | "rain_window";
+  | "rain_window"
+  | "wind_gale"
+  | "night_meadow"
+  | "underwater_current"
+  | "train_cabin"
+  | "thunder_distant";
 
-export type SoundscapeBiomeOverride = "auto" | "none" | "coastal" | "forest" | "water";
+export type SoundscapeBiomeOverride =
+  | "auto"
+  | "none"
+  | "coastal"
+  | "forest"
+  | "water"
+  | "urban"
+  | "cozy-interior"
+  | "alpine"
+  | "desert"
+  | "nautical";
 export type SoundscapeHearthMode = "auto" | "on" | "off";
+export type SoundscapeMixPreset = "balanced" | "asmr" | "cinematic" | "study";
+export type CustomAmbientTrackRouting = "room" | "exterior";
+
+export interface CustomAmbientTrackConfig {
+  name: string;
+  enabled: boolean;
+  volume: number;
+  routing: CustomAmbientTrackRouting;
+  sizeBytes: number;
+}
 
 export interface ConnectionProfileSummary {
   id: string;
@@ -212,6 +237,9 @@ export interface WeatherPrefs {
   soundWarmthEnabled?: boolean;
   soundBiomeOverride?: SoundscapeBiomeOverride;
   soundHearthMode?: SoundscapeHearthMode;
+  soundMixPreset?: SoundscapeMixPreset;
+  soundDuckOnTts?: boolean;
+  soundPlayInBackground?: boolean;
   waterEnabled?: boolean;
   wildlifeEnabled?: boolean;
   airBedEnabled?: boolean;
@@ -245,12 +273,18 @@ export type FrontendToBackend =
   | { type: "step_time"; chatId?: string | null; step: WeatherTimeStep }
   | { type: "apply_forecast_day"; chatId?: string | null; entry: ForecastEntry }
   | { type: "request_almanac"; chatId?: string | null }
-  | { type: "clear_location_memory"; chatId?: string | null; location?: string };
+  | { type: "clear_location_memory"; chatId?: string | null; location?: string }
+  | { type: "upload_custom_track"; chatId?: string | null; name: string; base64: string; routing?: CustomAmbientTrackRouting }
+  | { type: "update_custom_track"; chatId?: string | null; enabled?: boolean; volume?: number; routing?: CustomAmbientTrackRouting }
+  | { type: "clear_custom_track"; chatId?: string | null }
+  | { type: "load_custom_track"; chatId?: string | null };
 
 export type BackendToFrontend =
   | { type: "prefs"; prefs: WeatherPrefs }
   | { type: "connections"; profiles: ConnectionProfileSummary[] }
   | { type: "audio_sample"; key: SoundscapeSampleKey; base64: string | null }
+  | { type: "custom_track_config"; chatId: string | null; track: CustomAmbientTrackConfig | null }
+  | { type: "custom_track_audio"; chatId: string | null; name: string; base64: string | null }
   | { type: "extraction_status"; chatId: string | null; status: "idle" | "running" | "error"; detail?: string }
   | {
       type: "migration_result";

@@ -3,6 +3,7 @@ declare const spindle: import("lumiverse-spindle-types").SpindleAPI;
 import type {
   BackendToFrontend,
   ConnectionProfileSummary,
+  CustomAmbientTrackConfig,
   FrontendToBackend,
   LocationClimateMemoryEntry,
   SoundscapeSampleKey,
@@ -14,12 +15,15 @@ import { buildWeatherAlmanac } from "./almanac";
 import { formatForecastEntry } from "./forecast-utils";
 import {
   DEFAULT_PREFS,
+  WEATHER_CUSTOM_TRACK_VAR,
   WEATHER_LOCATION_MEMORY_VAR,
   WEATHER_MANUAL_STATE_VAR,
   WEATHER_STATE_VAR,
   WEATHER_WORLD_CONFIG_VAR,
+  clamp,
   formatTemperatureForUnit,
   makeDefaultWeatherState,
+  normalizeCustomAmbientTrackConfig,
   normalizePrefs,
   normalizeStoredWeatherState,
   applyManualWeatherState,
@@ -114,7 +118,48 @@ const AUDIO_SAMPLE_PATHS: Record<SoundscapeSampleKey, string> = {
   rain_light: "audio/rain_light.mp3",
   rain_heavy: "audio/rain_heavy.mp3",
   rain_window: "audio/rain_window.mp3",
+  wind_gale: "audio/wind_gale.mp3",
+  night_meadow: "audio/night_meadow.mp3",
+  underwater_current: "audio/underwater_current.mp3",
+  train_cabin: "audio/train_cabin.mp3",
+  thunder_distant: "audio/thunder_distant.mp3",
 };
+
+const MAX_CUSTOM_TRACK_BYTES = 6 * 1024 * 1024;
+
+function customTrackStoragePath(chatId: string): string {
+  const safe = chatId.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 80);
+  return `custom_tracks/${safe}.bin`;
+}
+
+async function loadCustomTrackConfig(chatId: string): Promise<CustomAmbientTrackConfig | null> {
+  const raw = await spindle.variables.local.get(chatId, WEATHER_CUSTOM_TRACK_VAR);
+  if (!raw) return null;
+  try {
+    return normalizeCustomAmbientTrackConfig(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+async function saveCustomTrackConfig(chatId: string, config: CustomAmbientTrackConfig): Promise<void> {
+  await spindle.variables.local.set(chatId, WEATHER_CUSTOM_TRACK_VAR, JSON.stringify(config));
+}
+
+async function clearCustomTrackConfig(chatId: string): Promise<void> {
+  await spindle.variables.local.delete(chatId, WEATHER_CUSTOM_TRACK_VAR);
+}
+
+async function loadCustomTrackAudioBase64(chatId: string): Promise<string | null> {
+  if (typeof spindle.storage?.readBinary !== "function") return null;
+  try {
+    const bytes = await spindle.storage.readBinary(customTrackStoragePath(chatId));
+    if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) return null;
+    return Buffer.from(bytes).toString("base64");
+  } catch {
+    return null;
+  }
+}
 
 async function loadAudioSampleBase64(key: SoundscapeSampleKey): Promise<string | null> {
   const storagePath = AUDIO_SAMPLE_PATHS[key];
@@ -560,6 +605,7 @@ async function pushActiveChatState(userId: string, explicitChatId?: string | nul
       chatId: null,
       almanac: { entries: [], daysElapsed: 0, firstDate: null, locationsVisited: [] },
     });
+    send(userId, { type: "custom_track_config", chatId: null, track: null });
     send(userId, { type: "active_chat_state", chatId: null, state: null, requestId });
     return;
   }
@@ -576,12 +622,14 @@ async function pushActiveChatState(userId: string, explicitChatId?: string | nul
     }
     const worldConfig = await loadWorldConfig(chatId);
     const locationMemory = await loadLocationMemory(chatId);
+    const customTrack = await loadCustomTrackConfig(chatId);
     const almanac = buildWeatherAlmanac(messages, worldConfig);
     almanacMetaByChat.set(chatId, { firstDate: almanac.firstDate, daysElapsed: almanac.daysElapsed });
     await publishWeatherState(chatId, state, undefined, userId, activeChatRequest);
     if (session.activeChatRequest !== activeChatRequest || session.activeChatId !== chatId) return;
     send(userId, { type: "world_config", chatId, config: worldConfig, locationMemory });
     send(userId, { type: "almanac", chatId, almanac });
+    send(userId, { type: "custom_track_config", chatId, track: customTrack });
     send(userId, {
       type: "active_chat_state",
       chatId,
@@ -1096,6 +1144,92 @@ spindle.onFrontendMessage(async (raw, userId) => {
       case "load_audio_sample": {
         const base64 = await loadAudioSampleBase64(message.key);
         send(userId, { type: "audio_sample", key: message.key, base64 });
+        break;
+      }
+
+      case "upload_custom_track": {
+        const chatId = await resolveWeatherEditChatId(userId, message.chatId);
+        if (!chatId) {
+          send(userId, { type: "error", message: "Open a chat before attaching a custom ambient track." });
+          break;
+        }
+        if (typeof spindle.storage?.writeBinary !== "function") {
+          send(userId, { type: "error", message: "This Lumiverse host does not support binary extension storage for custom audio." });
+          break;
+        }
+        await runSerialized(`chat:${chatId}`, async () => {
+          const bytes = Buffer.from(message.base64, "base64");
+          if (bytes.byteLength === 0) {
+            send(userId, { type: "error", message: "Selected audio file is empty." });
+            return;
+          }
+          if (bytes.byteLength > MAX_CUSTOM_TRACK_BYTES) {
+            send(userId, { type: "error", message: "Custom ambient track must be 6 MB or smaller." });
+            return;
+          }
+          await spindle.storage.writeBinary(customTrackStoragePath(chatId), new Uint8Array(bytes));
+          const existing = await loadCustomTrackConfig(chatId);
+          const nextTrack = normalizeCustomAmbientTrackConfig({
+            name: message.name,
+            enabled: true,
+            volume: existing?.volume ?? 0.65,
+            routing: message.routing ?? existing?.routing ?? "room",
+            sizeBytes: bytes.byteLength,
+          });
+          if (!nextTrack) return;
+          await saveCustomTrackConfig(chatId, nextTrack);
+          send(userId, { type: "custom_track_config", chatId, track: nextTrack });
+          send(userId, { type: "custom_track_audio", chatId, name: nextTrack.name, base64: message.base64 });
+        });
+        break;
+      }
+
+      case "update_custom_track": {
+        const chatId = await resolveWeatherEditChatId(userId, message.chatId);
+        if (!chatId) break;
+        await runSerialized(`chat:${chatId}`, async () => {
+          const existing = await loadCustomTrackConfig(chatId);
+          if (!existing) return;
+          const nextTrack: CustomAmbientTrackConfig = {
+            ...existing,
+            enabled: typeof message.enabled === "boolean" ? message.enabled : existing.enabled,
+            volume: typeof message.volume === "number" ? clamp(message.volume, 0, 1) : existing.volume,
+            routing: message.routing === "exterior" || message.routing === "room" ? message.routing : existing.routing,
+          };
+          await saveCustomTrackConfig(chatId, nextTrack);
+          send(userId, { type: "custom_track_config", chatId, track: nextTrack });
+        });
+        break;
+      }
+
+      case "clear_custom_track": {
+        const chatId = await resolveWeatherEditChatId(userId, message.chatId);
+        if (!chatId) break;
+        await runSerialized(`chat:${chatId}`, async () => {
+          await clearCustomTrackConfig(chatId);
+          if (typeof spindle.storage?.delete === "function") {
+            try {
+              await spindle.storage.delete(customTrackStoragePath(chatId));
+            } catch {
+              // Ignore missing file on cleanup
+            }
+          }
+          send(userId, { type: "custom_track_config", chatId, track: null });
+          send(userId, { type: "custom_track_audio", chatId, name: "", base64: null });
+        });
+        break;
+      }
+
+      case "load_custom_track": {
+        const chatId = await resolveWeatherEditChatId(userId, message.chatId);
+        if (!chatId) break;
+        const config = await loadCustomTrackConfig(chatId);
+        if (!config) {
+          send(userId, { type: "custom_track_audio", chatId, name: "", base64: null });
+          break;
+        }
+        const base64 = await loadCustomTrackAudioBase64(chatId);
+        send(userId, { type: "custom_track_audio", chatId, name: config.name, base64 });
         break;
       }
 

@@ -8,10 +8,13 @@ import {
 } from "./time-utils";
 import { normalizeForecast } from "./forecast-utils";
 import type {
+  CustomAmbientTrackConfig,
+  CustomAmbientTrackRouting,
   ReducedMotionMode,
   SidecarTriggerMode,
   SoundscapeBiomeOverride,
   SoundscapeHearthMode,
+  SoundscapeMixPreset,
   TemperatureUnit,
   WeatherCalendarMode,
   WeatherClockMode,
@@ -40,6 +43,7 @@ export const WEATHER_STATE_VAR = "weather_state_json";
 export const WEATHER_MANUAL_STATE_VAR = "weather_manual_state_json";
 export const WEATHER_WORLD_CONFIG_VAR = "lumi_weather_world_v1";
 export const WEATHER_LOCATION_MEMORY_VAR = "lumi_weather_location_memory_v1";
+export const WEATHER_CUSTOM_TRACK_VAR = "lumi_weather_custom_track_v1";
 export const WEATHER_TAG_NAME = "weather-state";
 
 export const WEATHER_CONDITIONS: WeatherCondition[] = ["clear", "cloudy", "rain", "storm", "snow", "fog"];
@@ -97,8 +101,20 @@ export const TEMPERATURE_UNITS: TemperatureUnit[] = ["fahrenheit", "celsius"];
 export const WEATHER_SEASONS: WeatherSeason[] = ["spring", "summer", "autumn", "winter"];
 export const WEATHER_CLOCK_MODES: WeatherClockMode[] = ["auto", "live", "story"];
 export const WEATHER_TRACKING_MODES: WeatherTrackingMode[] = ["sidecar", "tags"];
-export const SOUNDSCAPE_BIOME_OVERRIDES: SoundscapeBiomeOverride[] = ["auto", "none", "coastal", "forest", "water"];
+export const SOUNDSCAPE_BIOME_OVERRIDES: SoundscapeBiomeOverride[] = [
+  "auto",
+  "none",
+  "coastal",
+  "forest",
+  "water",
+  "urban",
+  "cozy-interior",
+  "alpine",
+  "desert",
+  "nautical",
+];
 export const SOUNDSCAPE_HEARTH_MODES: SoundscapeHearthMode[] = ["auto", "on", "off"];
+export const SOUNDSCAPE_MIX_PRESETS: SoundscapeMixPreset[] = ["balanced", "asmr", "cinematic", "study"];
 
 export const DEFAULT_PREFS: WeatherPrefs = {
   effectsEnabled: true,
@@ -124,6 +140,9 @@ export const DEFAULT_PREFS: WeatherPrefs = {
   soundWarmthEnabled: true,
   soundBiomeOverride: "auto",
   soundHearthMode: "auto",
+  soundMixPreset: "balanced",
+  soundDuckOnTts: true,
+  soundPlayInBackground: false,
   waterEnabled: true,
   wildlifeEnabled: true,
   airBedEnabled: true,
@@ -276,6 +295,23 @@ function normalizeHearthMode(value: unknown, fallback: SoundscapeHearthMode): So
   return typeof value === "string" && SOUNDSCAPE_HEARTH_MODES.includes(value as SoundscapeHearthMode)
     ? (value as SoundscapeHearthMode)
     : fallback;
+}
+
+function normalizeMixPreset(value: unknown, fallback: SoundscapeMixPreset): SoundscapeMixPreset {
+  return typeof value === "string" && SOUNDSCAPE_MIX_PRESETS.includes(value as SoundscapeMixPreset)
+    ? (value as SoundscapeMixPreset)
+    : fallback;
+}
+
+export function normalizeCustomAmbientTrackConfig(input: unknown): CustomAmbientTrackConfig | null {
+  if (!isRecord(input)) return null;
+  const name = typeof input.name === "string" ? input.name.trim().replace(/\s+/g, " ").slice(0, 96) : "";
+  if (!name) return null;
+  const routing: CustomAmbientTrackRouting = input.routing === "exterior" ? "exterior" : "room";
+  const volume = clamp(parseNumeric(input.volume) ?? 0.65, 0, 1);
+  const enabled = typeof input.enabled === "boolean" ? input.enabled : true;
+  const sizeBytes = Math.max(0, Math.round(parseNumeric(input.sizeBytes) ?? 0));
+  return { name, enabled, volume, routing, sizeBytes };
 }
 
 const EXPOSURE_ALIASES: Record<string, WeatherExposure> = {
@@ -621,6 +657,15 @@ export function normalizePrefs(input: unknown): WeatherPrefs {
         : Boolean(DEFAULT_PREFS.soundWarmthEnabled ?? true),
     soundBiomeOverride: normalizeBiomeOverride(source.soundBiomeOverride, DEFAULT_PREFS.soundBiomeOverride ?? "auto"),
     soundHearthMode: normalizeHearthMode(source.soundHearthMode, DEFAULT_PREFS.soundHearthMode ?? "auto"),
+    soundMixPreset: normalizeMixPreset(source.soundMixPreset, DEFAULT_PREFS.soundMixPreset ?? "balanced"),
+    soundDuckOnTts:
+      typeof source.soundDuckOnTts === "boolean"
+        ? source.soundDuckOnTts
+        : Boolean(DEFAULT_PREFS.soundDuckOnTts ?? true),
+    soundPlayInBackground:
+      typeof source.soundPlayInBackground === "boolean"
+        ? source.soundPlayInBackground
+        : Boolean(DEFAULT_PREFS.soundPlayInBackground ?? false),
     waterEnabled:
       typeof source.waterEnabled === "boolean" ? source.waterEnabled : Boolean(DEFAULT_PREFS.waterEnabled ?? true),
     wildlifeEnabled:

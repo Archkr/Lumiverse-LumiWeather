@@ -10,7 +10,7 @@ import { resolveRainProfile } from "./fx-utils";
 import { clampMobileHudPosition, isMobileHudLayout, resolveHudPresentation } from "./mobile-layout";
 import { resolveSceneTokens } from "./scene-tokens";
 import { resolveSceneHosts } from "./scene-hosts";
-import { WeatherSoundscape } from "./soundscape";
+import { WeatherSoundscape, type SoundscapeProfile } from "./soundscape";
 import { conditionIcon, conditionIconLabel } from "./weather-icons";
 import {
   formatSolarHour,
@@ -32,6 +32,7 @@ import {
 import type {
   BackendToFrontend,
   ConnectionProfileSummary,
+  CustomAmbientTrackConfig,
   ForecastEntry,
   FrontendToBackend,
   LocationClimateMemoryEntry,
@@ -1443,6 +1444,9 @@ export function setup(ctx: SpindleFrontendContext) {
     firstDate: null,
     locationsVisited: [],
   };
+  let currentCustomTrack: CustomAmbientTrackConfig | null = null;
+  let loadedCustomTrackChatId: string | null = null;
+  let lastSoundProfile: SoundscapeProfile | null = null;
   // The route can contain a character UUID, so only Lumiverse's active-chat state
   // and CHAT_SWITCHED events are authoritative for chat-scoped weather storage.
   let activeChatId: string | null = null;
@@ -1782,12 +1786,12 @@ export function setup(ctx: SpindleFrontendContext) {
         if (hud) {
           syncHudState(hud, currentPrefs, currentState, hudExpanded, !!activeChatId, currentWorldConfig, currentAlmanac);
         }
-        const showEffects =
+        const soundVisible =
           currentPrefs.effectsEnabled &&
-          document.visibilityState !== "hidden" &&
+          (document.visibilityState !== "hidden" || Boolean(currentPrefs.soundPlayInBackground)) &&
           !!activeChatId &&
           !!currentState;
-        soundscape.sync(currentState, currentPrefs, showEffects);
+        lastSoundProfile = soundscape.sync(currentState, currentPrefs, soundVisible);
         sendToBackend(ctx, { type: "save_prefs", prefs: { [channel]: clamped } });
       },
       onTogglePause: () => {
@@ -1894,10 +1898,29 @@ export function setup(ctx: SpindleFrontendContext) {
   const updateScene = () => {
     const reducedMotion = getReducedMotion();
     const layerMode = currentPrefs.layerMode;
-    const showEffects = currentPrefs.effectsEnabled && document.visibilityState !== "hidden" && !!activeChatId && !!currentState;
+    const tabVisible = document.visibilityState !== "hidden";
+    const showEffects = currentPrefs.effectsEnabled && tabVisible && !!activeChatId && !!currentState;
+    const soundVisible =
+      currentPrefs.effectsEnabled &&
+      (tabVisible || Boolean(currentPrefs.soundPlayInBackground)) &&
+      !!activeChatId &&
+      !!currentState;
     const sceneState = currentState ?? makeDefaultWeatherState();
     const showBack = showEffects && !!backFx.host && (layerMode === "back" || layerMode === "both");
     const showFront = showEffects && !!frontFx.host && (layerMode === "front" || layerMode === "both");
+
+    if (
+      activeChatId &&
+      currentCustomTrack?.enabled &&
+      currentPrefs.soundEnabled &&
+      soundVisible &&
+      loadedCustomTrackChatId !== activeChatId
+    ) {
+      loadedCustomTrackChatId = activeChatId;
+      sendToBackend(ctx, { type: "load_custom_track", chatId: activeChatId });
+    }
+
+    lastSoundProfile = soundscape.sync(currentState, currentPrefs, soundVisible);
 
     if (hud) {
       hud.root.dataset.permission = permissionWarning ? "limited" : "ok";
@@ -1921,13 +1944,14 @@ export function setup(ctx: SpindleFrontendContext) {
         worldConfig: currentWorldConfig,
         locationMemory: currentLocationMemory,
         almanac: currentAlmanac,
+        customTrack: currentCustomTrack,
+        soundProfile: lastSoundProfile,
       },
     );
     setFxVisibility(backFx, showBack);
     setFxVisibility(frontFx, showFront);
     applySceneState(backFx, sceneState, currentPrefs, reducedMotion, showBack, scheduleStormFlash, currentWorldConfig);
     applySceneState(frontFx, sceneState, currentPrefs, reducedMotion, showFront, scheduleStormFlash, currentWorldConfig);
-    soundscape.sync(currentState, currentPrefs, showEffects);
     scheduleStormFlash();
     ensureHostObserver();
   };
@@ -1982,9 +2006,51 @@ export function setup(ctx: SpindleFrontendContext) {
   };
   window.addEventListener("pointermove", onPointerMove, { passive: true });
   document.addEventListener("scroll", onScrollParallax, { passive: true, capture: true });
+
+  // Automatic TTS & media playback ducking: smoothly lowers soundscape while speech plays
+  let activeSpeechCount = 0;
+  const activeMediaElements = new Set<HTMLMediaElement>();
+  const syncDuckState = () => {
+    soundscape.setDucked(activeSpeechCount > 0 || activeMediaElements.size > 0);
+  };
+  const onMediaPlay = (event: Event) => {
+    const target = event.target;
+    if (target instanceof HTMLAudioElement) {
+      activeMediaElements.add(target);
+      syncDuckState();
+    }
+  };
+  const onMediaStop = (event: Event) => {
+    const target = event.target;
+    if (target instanceof HTMLAudioElement && activeMediaElements.delete(target)) {
+      syncDuckState();
+    }
+  };
+  document.addEventListener("play", onMediaPlay, true);
+  document.addEventListener("pause", onMediaStop, true);
+  document.addEventListener("ended", onMediaStop, true);
+  const ttsStartUnsub = ctx.events.on("TTS_STARTED", () => {
+    activeSpeechCount += 1;
+    syncDuckState();
+  });
+  const ttsEndUnsub = ctx.events.on("TTS_ENDED", () => {
+    activeSpeechCount = Math.max(0, activeSpeechCount - 1);
+    syncDuckState();
+  });
+  const ttsStopUnsub = ctx.events.on("TTS_STOPPED", () => {
+    activeSpeechCount = 0;
+    syncDuckState();
+  });
+
   cleanups.push(() => {
     window.removeEventListener("pointermove", onPointerMove);
     document.removeEventListener("scroll", onScrollParallax, true);
+    document.removeEventListener("play", onMediaPlay, true);
+    document.removeEventListener("pause", onMediaStop, true);
+    document.removeEventListener("ended", onMediaStop, true);
+    ttsStartUnsub();
+    ttsEndUnsub();
+    ttsStopUnsub();
     setAtmosphereParallax(0, 0);
   });
 
@@ -2044,6 +2110,23 @@ export function setup(ctx: SpindleFrontendContext) {
 
       case "audio_sample":
         soundscape.provideSample(message.key, message.base64);
+        break;
+
+      case "custom_track_config":
+        if (message.chatId !== activeChatId && message.chatId !== null) break;
+        currentCustomTrack = message.track;
+        if (!message.track) {
+          loadedCustomTrackChatId = null;
+          soundscape.provideCustomTrackAudio(null);
+        }
+        soundscape.setCustomTrackConfig(currentCustomTrack);
+        updateScene();
+        break;
+
+      case "custom_track_audio":
+        if (message.chatId !== activeChatId && message.chatId !== null) break;
+        soundscape.provideCustomTrackAudio(message.base64);
+        updateScene();
         break;
 
       case "extraction_status":
@@ -2115,6 +2198,10 @@ export function setup(ctx: SpindleFrontendContext) {
     if (chatId === activeChatId && activeChatRequestId > 0) return;
     activeChatId = chatId;
     currentState = null;
+    currentCustomTrack = null;
+    loadedCustomTrackChatId = null;
+    soundscape.setCustomTrackConfig(null);
+    soundscape.provideCustomTrackAudio(null);
     backendWarning = null;
     queueFxRootAttach();
     activeChatRequestId += 1;

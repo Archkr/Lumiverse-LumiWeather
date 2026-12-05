@@ -13,3 +13,10 @@ All bundled ambient audio clips in this directory are edited, equal-power crossf
 - `rain_light.mp3` — Derived from *Light Rain* (`109591`) by **liecio** (Pixabay)
 - `rain_heavy.mp3` — Derived from *Rain Sound* (`188158`) by **boons_freak** (Pixabay)
 - `rain_window.mp3` — Derived from *Rain on the Window* (`114709`) by **donrain** (Pixabay)
+
+### Original CC0 1.0 Synthesized & Mastered Loops (LumiWeather)
+- `wind_gale.mp3` — Seamless stereo wind gale & swirling air bed (CC0 1.0)
+- `night_meadow.mp3` — Seamless stereo nocturnal cricket meadow bed (CC0 1.0)
+- `underwater_current.mp3` — Seamless stereo hydrophone ocean current & micro-bubbles bed (CC0 1.0)
+- `train_cabin.mp3` — Seamless stereo muted rail-car cadence & cabin hum bed (CC0 1.0)
+- `thunder_distant.mp3` — Seamless stereo rolling distant storm thunder rumble bed (CC0 1.0)
