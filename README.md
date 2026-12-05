@@ -1,6 +1,6 @@
 <div align="center">
 
-![LumiWeather panoramic atmosphere and HUD banner](./docs/images/hero-banner.svg)
+![LumiWeather live WebGL2 aurora sky, twin moons, and floating HUD](./docs/images/hero-banner.png)
 
 # LumiWeather
 
@@ -170,9 +170,9 @@ Switching an existing inline-tag chat over to Sidecar mode? Click **Migrate chat
 
 ## Visual atmosphere engine
 
-![LumiWeather atmospheric phenomena and exposure showcase](./docs/images/atmosphere-phenomena.svg)
+![LumiWeather live WebGL2 atmospheric phenomena gallery](./docs/images/atmosphere-phenomena.png)
 
-*Six of LumiWeather’s 60 FPS WebGL2 visual modes: Aurora & Twin Moons · Indoor Rain & Cozy Hearth · Blossom Drift & Autumn Leaves · Underwater Caustics · Solar Eclipse & Blood Moon · Storm, Lightning & Hail.*
+*Captured directly from LumiWeather’s 60 FPS WebGL2 atmosphere engine: Aurora & Twin Moons · Thunderstorm & Lightning · Blossom Drift · Winter Snowfall · Blood Moon · Autumn Drift.*
 
 LumiWeather renders its sky and particle systems through a dedicated **60 FPS WebGL2 atmosphere engine** using GPU instancing, a baked sprite atlas, a seamless noise LUT, analytical rain streaks, volumetric layered clouds (with rim-lighting, under-glow, and an adaptive backdrop shadow pass so effects remain readable over bright or opaque themes), and subtle pointer & scroll depth parallax.
 
@@ -195,9 +195,9 @@ LumiWeather renders its sky and particle systems through a dedicated **60 FPS We
 
 ## Exposure awareness & hybrid soundscape
 
-![LumiWeather exposure awareness and hybrid WebAudio soundscape architecture](./docs/images/exposure-acoustics.svg)
+![LumiWeather live WebGL2 spatial exposure showcase](./docs/images/exposure-showcase.png)
 
-*How each spatial exposure shapes clarity, convolution reverb, and visual framing alongside the hybrid procedural + sampled WebAudio signal chain.*
+*Live WebGL2 exposure renders: Indoor Rain & Hearth (windowpane rivulets + warm interior glow) · Moving Vehicle Cabin (horizontal rain streaks) · Underwater Reef (ocean caustics + rising bubbles).*
 
 ### Six spatial exposures
 
@@ -229,10 +229,6 @@ LumiWeather’s soundscape pairs **real-time WebAudio procedural synthesis** wit
 
 ## World calendars, astronomy & Weather Chronicle
 
-![LumiWeather celestial sky arcs, custom calendars, and Weather Chronicle](./docs/images/world-calendars-almanac.svg)
-
-*Latitude-driven solar and lunar sky arcs, dual fantasy moons with independent synodic cycles, four world calendar modes, and the chronological Weather Chronicle.*
-
 ### Custom world calendars & astronomy
 
 Configure each chat’s world rules inside **LumiWeather Studio → World**:
@@ -255,13 +251,9 @@ Configure each chat’s world rules inside **LumiWeather Studio → World**:
 
 ## Floating HUD, LumiWeather Studio & mobile
 
-<div align="center">
+![LumiWeather live floating HUD and Studio side drawer over indoor rain](./docs/images/hud-and-studio.png)
 
-<img width="364" height="211" alt="LumiWeather floating HUD preview" src="https://github.com/user-attachments/assets/a7baf3e4-b8fa-4d8b-b6f1-a7c903f632c8" />
-
-*Compact draggable weather HUD floating cleanly over chat.*
-
-</div>
+*Live floating HUD with clickable forecast bar alongside the LumiWeather Studio drawer over an active indoor rain scene.*
 
 - **Desktop floating HUD:** Dynamically styled by active story time, palette, weather, and phenomenon. Includes a compact BotW-style clickable forecast bar, a scrollable controls drawer (`Escape` to close) with Story Sync / Manual Lock switching, 16 presets, and quick time-stepping.
 - **Flexible HUD clock:** Choose between **Story time, live in manual lock** *(default)*, **Always follow real time**, or **Always follow story time**.
