@@ -1,253 +1,491 @@
+<div align="center">
+
+![LumiWeather panoramic atmosphere and HUD banner](./docs/images/hero-banner.svg)
+
 # LumiWeather
 
-LumiWeather is a Lumiverse extension that adds a draggable weather HUD and animated scene ambience to chat.
+**A living atmosphere, sky, soundscape, and world-calendar engine for Lumiverse.**
 
-It is built for story-driven use, not live forecast data. The model controls the scene by emitting a hidden `<weather-state>` tag, and the extension turns that into HUD updates, layered effects, and per-chat weather state.
+[![Version](https://img.shields.io/badge/version-1.8.0-8b7cf6)](./spindle.json)
+[![Lumiverse](https://img.shields.io/badge/Lumiverse-%E2%89%A5%201.2.0-d4a35a)](https://github.com/prolix-oc/Lumiverse)
+[![Milestone](https://img.shields.io/badge/Lumiverse%20first-first%20non--dev%20extension-d4a35a)](#lumiverse-first)
+[![WebGL2](https://img.shields.io/badge/renderer-60%20FPS%20WebGL2-5ea9d6)](#visual-atmosphere-engine)
+[![License](https://img.shields.io/badge/license-Lumiverse%20Community%202.1-6f9f78)](./LICENSE.md)
 
-<img width="364" height="211" alt="image" src="https://github.com/user-attachments/assets/a7baf3e4-b8fa-4d8b-b6f1-a7c903f632c8" />
+*Turn every chapter into a place you can see, hear, and feel — without breaking immersion or prompt caches.*
 
-## Features
+</div>
 
-- Compact draggable HUD with dynamic styling based on story time, palette, and weather
-- Mobile weather launcher with a touch-friendly fullscreen HUD and controls
-- Animated ambience that can render behind the chat, in front of the chat, or both
-- Story sync mode driven by hidden inline weather tags
-- Manual lock mode for overriding the current scene per chat
-- Optional multi-day forecast strip projected from the hidden weather tag
-- Indoor, sheltered, underground, underwater, and moving-vehicle **exposure awareness** with windowpane condensation/streaking rain, cozy indoor hearth glow, and ocean caustics
-- Secondary **atmospheric phenomena** (`aurora`, `blossoms`, `embers`, `ashfall`, `fireflies`, `sandstorm`, `autumn-leaves`, `meteor-shower`, `rainbow`, `eclipse`, `blood-moon`, `heat-haze`, `hail`)
-- Dynamic **solar & lunar sky arcs** sweeping across the sky from story time and latitude, with optional **twin fantasy moons**
-- Per-chat **world calendar & climate rules** (Gregorian, Day Counter, Fantasy Months, Stardate, hemisphere/latitude selection, climate constraints, and per-location climate memory)
-- Chronological **Weather Chronicle (Almanac)** timeline with elapsed days and one-click scene lock/restore
-- Quick **story time-stepper** (`+15m`, `+1h`, `+6h`, `Next dawn`, `+1d`) and clickable forecast day jumps
-- **Change-aware sensory cues**, configurable **smart sidecar trigger cadence**, and **granular prompt macros** (`{{weather_location}}`, `{{weather_date}}`, `{{weather_time}}`, `{{weather_temp}}`, `{{weather_condition}}`, `{{weather_moon}}`, `{{weather_sunrise}}`, `{{weather_sunset}}`, `{{weather_days_elapsed}}`, `{{weather_forecast}}`, `{{weather_visual_tags}}`)
-- Subtle pointer & scroll **depth parallax** (respects reduced motion)
-- **Hybrid procedural + sampled WebAudio soundscape** covering all exposures (including underwater hydrophone + bubbles and train/carriage/vessel/road vehicle cabins), all 13 phenomena (hail, autumn leaves, eclipse, blood moon, meteor shower, heat haze, rainbow, etc.), 8 biomes (`coastal`, `nautical`, `water`, `forest`, `urban`, `cozy-interior`, `alpine`, `desert`), acoustic mix presets (`Balanced`, `Cozy ASMR`, `Cinematic`, `Deep Focus / Study`), automatic TTS/voice ducking, background-tab playback toggle, live Active Layers monitor, and a per-chat custom ambient audio loop uploader
-- Scene changes blend between palettes and effects instead of swapping instantly
-- Per-chat persistence for story state and manual overrides
-- Prompt macros for reliable prompt-side weather tag generation
-- Clear waiting status when a chat has not emitted its first weather tag
+LumiWeather brings story-driven weather, astronomical skies, adaptive ambient soundscapes, and custom world calendars directly into your Lumiverse chats. It is built for **narrative continuity**, not live real-world forecasts: your scene evolves from the story itself — automatically via a silent post-turn **Sidecar** model, via classic inline `<weather-state>` tags, or by hand whenever you want to direct the sky yourself.
 
-## Prompt Setup
+<a id="lumiverse-first"></a>
 
-To make the main model emit weather tags consistently, add this to the active character or preset system prompt:
+> **Fun fact:** LumiWeather is Lumiverse’s first non-developer extension.
 
-```text
-{{weather_tracker}}
+---
+
+## Table of contents
+
+1. [At a glance](#at-a-glance)
+2. [How it works](#how-it-works)
+3. [Compatibility](#compatibility)
+4. [Installation](#installation)
+5. [Quick start](#quick-start)
+6. [Tracking modes: Sidecar, Inline Tags & Manual Lock](#tracking-modes-sidecar-inline-tags--manual-lock)
+7. [Visual atmosphere engine](#visual-atmosphere-engine)
+8. [Exposure awareness & hybrid soundscape](#exposure-awareness--hybrid-soundscape)
+9. [World calendars, astronomy & Weather Chronicle](#world-calendars-astronomy--weather-chronicle)
+10. [Floating HUD, LumiWeather Studio & mobile](#floating-hud-lumiweather-studio--mobile)
+11. [Prompt intelligence & macros](#prompt-intelligence--macros)
+12. [Hidden tag contract](#hidden-tag-contract)
+13. [LumiState v1 interoperability](#lumistate-v1-interoperability)
+14. [Permissions & storage](#permissions--storage)
+15. [Troubleshooting](#troubleshooting)
+16. [Development](#development)
+17. [Audio credits & license](#audio-credits--license)
+
+---
+
+## At a glance
+
+| Capability | What it does |
+|---|---|
+| **60 FPS WebGL2 atmosphere** | GPU-instanced weather particles, volumetric clouds with rim-lighting and adaptive backdrop shadows, analytical rain, smooth palette blending, and depth parallax. |
+| **13 atmospheric phenomena** | Layer `aurora`, `blossoms`, `embers`, `ashfall`, `fireflies`, `sandstorm`, `autumn-leaves`, `meteor-shower`, `rainbow`, `eclipse`, `blood-moon`, `heat-haze`, or `hail` over any scene. |
+| **6 spatial exposures** | Understands `outdoor`, `sheltered`, `indoor`, `underground`, `underwater`, and `vehicle` scenes — shifting both visuals (windowpane rivulets, hearth glow, ocean caustics) and room acoustics. |
+| **Hybrid WebAudio soundscape** | Blends real-time synthesis with 13 bundled seamless stereo loops across 8 biomes, 4 acoustic mix presets, automatic TTS/media ducking, and a per-chat custom ambient track uploader. |
+| **Zero-tag Sidecar mode** | Tracks scene state silently after each completed turn using your chosen connection & model, injecting a cache-friendly read-only state note at the prompt tail. |
+| **Classic inline tag mode** | Optional zero-extra-call mode using `{{weather_tracker}}` and hidden `<weather-state>` tags with full edit/delete/swipe history reconciliation. |
+| **World calendars & twin moons** | Supports Gregorian, Day Counter, 12-month Fantasy calendars, and Stardates — plus hemisphere latitude, polar day/night, primary & secondary lunar cycles, climate rules, and 24-location memory. |
+| **Weather Chronicle & time-stepper** | Browse your chat’s chronological weather almanac, restore any past scene in one click, or step story time forward (`+15m`, `+1h`, `+6h`, `Next dawn`, `+1d`, or clickable forecast days). |
+| **Change-aware prompts & macros** | Injects concise transition diffs & sensory cues plus 14 granular macros and `{{weather_visual_tags}}` for image generation. |
+| **Desktop HUD, Studio & mobile** | Draggable BotW-inspired HUD with forecast bar, a dedicated **LumiWeather Studio** drawer tab, and a compact 40 px mobile launcher with fullscreen controls. |
+| **LumiState v1 publisher** | Exposes live normalized scene snapshots and 16 capabilities to compatible Lumiverse extensions over `lumi_weather.state.current`. |
+
+---
+
+## How it works
+
+```mermaid
+flowchart TD
+    A[Completed assistant reply] --> B{Tracking mode?}
+    B -- Sidecar (default) --> C{Trigger cadence met?}
+    C -- Skip --> H[Keep current scene]
+    C -- Run --> D[Silent sidecar model extracts JSON delta]
+    D --> E[Normalize state + world calendar + location memory]
+    B -- Inline tags --> F[Frontend strips & parses hidden weather-state tag]
+    F --> E
+    B -- Manual lock --> G[User preset / editor / time-stepper]
+    G --> E
+    E --> I[Per-chat persistence & LumiState v1 broadcast]
+    I --> J[60 FPS WebGL2 Sky & FX + Hybrid WebAudio Soundscape + HUD]
+    I --> K[Cache-friendly scene note & macros on next prompt]
 ```
 
-Optional reference macros:
+1. **Scenes only update on completed replies.** Streaming tokens and user-authored tags never mutate the sky mid-reply.
+2. **Your prompt cache stays intact.** In **Sidecar** mode (the default), LumiWeather appends a compact read-only `[LumiWeather Current Scene]` note after chat history so your early system prompt and conversation prefix remain byte-for-byte unchanged. In **Inline Tags** mode, static instructions stay near the top and historical tags carry continuity without rewriting earlier messages.
+3. **Edits, deletes, and swipes stay synchronized.** Modifying or removing chat messages rebuilds story weather cleanly from the latest remaining snapshot — and rendering older messages keeps the active scene intact.
+4. **Everything persists per chat.** Story weather, manual overrides, world calendar rules, location climate memory, and custom ambient loops are isolated to each chat.
 
-```text
-{{weather_state}}
-{{weather_format}}
-{{weather_visual_tags}}
-```
+---
 
-`{{weather_tracker}}` is the canonical integration macro. `{{weather_visual_tags}}` (and `{{story_weather_visual_tags}}`) expands to comma-separated lighting, sky, weather, lunar, exposure, and phenomenon art descriptors for image generation prompts. The older aliases remain available for existing prompts; the latest assistant weather tag in chat history carries the current state, so `{{weather_state}}` is retained only as a compatibility marker. LumiWeather no longer makes extra generation calls when a tag is missing.
+## Compatibility
 
-Supported aliases:
+| Requirement | Details |
+|---|---|
+| **Lumiverse** | `1.2.0` or newer |
+| **Extension version** | `1.8.0` (`lumi_weather`) |
+| **Sidecar mode** | Any saved Lumiverse connection profile (a fast, inexpensive model works great) |
+| **Inline Tag / Manual modes** | Works with any chat model; requires zero extra LLM calls |
+| **Permissions** | `interceptor`, `generation`, `ui_panels`, `chats`, `chat_mutation` |
+| **Build artifacts** | Pre-built `dist/backend.js` and `dist/frontend.js` are committed — no local build required |
 
-- `{{weather_tracker}}`
-- `{{story_weather_tracker}}`
-- `{{story_weather}}`
-- `{{weather_state}}`
-- `{{story_weather_state}}`
-- `{{weather_format}}`
-- `{{story_weather_format}}`
-- `{{weather_visual_tags}}`
-- `{{story_weather_visual_tags}}`
-
-The legacy `story_weather_*` aliases and technical extension ID remain in place so existing installs and prompts update cleanly under the LumiWeather name.
-
-## Hidden Tag Contract
-
-The assistant should keep all visible prose natural, then end the message with exactly one hidden weather tag:
-
-```html
-<weather-state location="Example Location" date="2026-01-15" time="3:00 PM" condition="rain" summary="Steady afternoon rain" temperature="60F" intensity="0.65" wind="breezy" windDirection="west" palette="storm" season="winter" exposure="outdoor" phenomenon="none" forecast="2026-01-16: rain, 58F, lingering showers | 2026-01-17: cloudy, 56F, cool overcast skies | 2026-01-18: clear, 57F, mild winter sunshine"></weather-state>
-```
-
-Supported conditions:
-
-- `clear`
-- `cloudy`
-- `rain`
-- `storm`
-- `snow`
-- `fog`
-
-Condition and attribute names are case-insensitive. Common condition aliases such as `sunny`, `overcast`, `rainy`, `thunderstorm`, `snowy`, and `mist` are normalized to these six values. Dates must be real calendar dates, and times must be valid 12-hour or 24-hour values. Story time is independent of the device's timezone and daylight-saving changes.
-
-### Season and forecast
-
-`season` and `forecast` were added in v1.4. The parser keeps both optional for compatibility, so older tags keep working unchanged. The current tracker instructions ask the model to include a populated `forecast` in every new tag, even when future weather is not mentioned in the visible reply.
-
-- `season` is one of `spring`, `summer`, `autumn`, or `winter`. When it is omitted, the season is derived from the story date.
-- `forecast` projects the next three story calendar days by default, with at most five future days total, using dates strictly after the tag's story date. Separate entries with a pipe and format each as `date: condition, temperature, summary`. New generated entries should include all three details. The parser still accepts sparse legacy entries such as `2026-01-17`, drops unparseable entries rather than failing the whole tag, and sorts the projection by date.
-- The model uses story-established future weather when available and otherwise projects a plausible outlook from the location, season, current conditions, and temperature. Existing future entries are retained unless the narrative changes the outlook. As the story date advances, elapsed dates are removed and missing days are added to restore the three-day horizon. Stable weather is a valid projection; the model need not invent weather changes or narrate future events. Forecasts describe fictional story weather and do not use live weather data.
-- When `forecast` is omitted, the projection already in play is kept. Send `forecast=""` to clear it deliberately.
-
-### Exposure, phenomena, lunar phases, and hybrid soundscape (v1.5–v1.8)
-
-- `exposure` is one of `outdoor` (default), `sheltered`, `indoor`, `underground`, `underwater`, or `vehicle`. Common aliases such as `inside`, `tavern`, `cabin`, `porch`, `balcony`, `cave`, `dungeon`, `submerged`, `train`, and `carriage` are normalized automatically. When `indoor`, `sheltered`, or `vehicle` is active during rain or storm, direct precipitation is softened and a windowpane condensation/rivulet layer renders; `underground` renders subterranean mist and dust motes; `underwater` renders ocean caustics and rising bubbles.
-- `phenomenon` is one of `none` (default), `aurora`, `blossoms`, `embers`, `ashfall`, `fireflies`, `sandstorm`, `autumn-leaves`, `meteor-shower`, `rainbow`, `eclipse`, `blood-moon`, `heat-haze`, or `hail`. Common aliases are normalized automatically.
-- **Astronomical lunar phase**: Computed automatically from the story date (`YYYY-MM-DD`) across the configured synodic cycle (default 29.53 days, plus an optional second fantasy moon). Clear nights scale moonbeam glow and starlight contrast with the moon's disc illumination (`0..1`).
-- **Hybrid WebAudio soundscape**: Combines procedural synthesis with lazily loaded CC0 stereo audio loops (`rain_light`, `rain_heavy`, `rain_window`, `hearth`, `coastal_surf`, `brook`, `gulls`, `foghorn`, `wind_gale`, `night_meadow`, `underwater_current`, `train_cabin`, and `thunder_distant`). Adapts in real time to exposure acoustics (including underwater hydrophone + bubbles, moving vehicle cabins, and wall-occlusion transition sweeps), all 13 phenomena, and 8 biomes (`coastal`, `nautical`, `water`, `forest`, `urban`, `cozy-interior`, `alpine`, `desert`). Includes acoustic mix presets (`Balanced`, `Cozy ASMR`, `Cinematic`, `Deep Focus / Study`), automatic TTS/media ducking, optional background-tab playback, a live Active Layers monitor in Studio, and a per-chat custom ambient loop slot (up to 6 MB, routable to room or exterior acoustics).
-
-Effect placement is user-controlled in settings:
-
-- Back only
-- Front only
-- Front and back
-
-Supported palettes:
-
-- `dawn`
-- `day`
-- `dusk`
-- `night`
-- `storm`
-- `mist`
-- `snow`
-
-### Scene transitions
-
-Scene changes blend rather than swap. Palette colors and layer opacities are registered CSS custom properties, so they interpolate, and rain density is expressed as a per-particle opacity multiplier so intensity changes read as a swell instead of particles popping in and out.
-
-Blending is skipped when it would fight something else: reduced motion, paused effects, a hidden tab, or an FX layer still fading in. It can also be turned off entirely with **Blend scene changes** in settings.
-
-### HUD clock
-
-The HUD clock follows story time by default. **HUD clock** in settings chooses between:
-
-- **Story time, live in manual lock** — the default; a manual lock shows real time until you resume story sync
-- **Always follow real time**
-- **Always follow story time**
-
-## How It Works
-
-1. The prompt includes `{{weather_tracker}}`.
-2. The model writes its normal reply, then appends one final `<weather-state>` tag.
-3. The frontend hides the tag from visible chat.
-4. The HUD updates only after the assistant message is complete, so streaming does not mutate the scene mid-reply.
-5. The backend stores the normalized weather state per chat.
-6. If the model does not emit a weather tag, the current scene remains unchanged and the HUD reports that it is waiting for LumiWeather.
-
-Weather instructions stay constant near the start of the outgoing prompt. Historical assistant weather tags remain in the model's context and carry scene continuity; normal scene updates do not rewrite an early system message. Tags remain hidden in the visible chat.
-
-After LumiBooks has replaced covered history, LumiWeather checks whether the latest surviving assistant tag represents the saved scene. If it is missing or outdated (including after context clipping), a scene reference is appended at the end of the prompt. Manual overrides also use this final reference. This preserves the earlier prompt prefix; changes to a fallback reference can still affect caching at the tail. The visual art macros change with the scene, so use them in image generation prompts rather than an early chat instruction block.
-
-Only completed assistant tags are accepted. Streaming tags and user-authored tags are ignored, and duplicate tags from the same chat message do not update state twice. When a tagged message is deleted, edited, or swiped, LumiWeather rebuilds story state from the latest remaining assistant tag. Rendering older messages keeps the latest scene intact.
-
-## Story Sync vs Manual Lock
-
-### Story Sync
-
-- Uses the AI-provided location, date, time, weather, and scene metadata
-- Story time stays fixed to whatever the AI last set
-- The scene only changes when the AI sends a new weather tag
-
-### Manual Lock
-
-- Lets you override the current scene for the active chat
-- Keeps the override saved until you resume story sync
-- The HUD clock can display live real time while manual mode is active
-
-The manual scene editor covers every field a weather tag can carry, including the v1.4 additions:
-
-- **Season** offers `Derived from date` by default, so editing the story date updates the season instead of pinning whatever the old date implied. Pick a season explicitly to override it; selecting `Derived from date` again clears the override. The choice survives saving and reloading. For older saved scenes without override metadata, a season matching the date is treated as derived; a different season is retained as an override.
-- **Outlook** takes up to five distinct days, one per line using the same format as the tag attribute, for example `2026-01-16: snow, 30F, heavy flurries`. Leave it empty to clear the projection. Invalid lines, duplicate dates, and extra days are reported before saving.
-- All seven scene presets match the tagged form exactly, so a preset you apply by hand shows as active and produces the same scene as a tag would.
-
-Unsaved manual edits stay with the current chat and reset when switching chats. Save failures are shown in the HUD and settings while retaining the draft for retrying. The desktop controls drawer scrolls to keep every control reachable; press Escape to close it. **Pause motion** and **Reduced motion** also apply to the HUD's animated summary, and disabling **Lightning flashes** stops both lightning bolts and scene flashes.
+---
 
 ## Installation
 
 1. Copy the repository URL:
 
-```text
-https://github.com/Archkr/Lumiverse-StoryWeather
+   ```text
+   https://github.com/Archkr/Lumiverse-LumiWeather
+   ```
+
+2. In Lumiverse, open **Extensions → Install**.
+3. Paste the repository URL into the repository field and click **Install**.
+4. Enable **LumiWeather** and grant its requested permissions (`interceptor`, `generation`, `ui_panels`, `chats`, `chat_mutation`).
+5. Open **LumiWeather Studio** in the Lumiverse side drawer to pick your tracking mode, soundscape preferences, or world calendar.
+
+> **Updating from an older release?** Use Lumiverse’s update button on LumiWeather and reload the extension. Legacy `story_weather_*` macros, the `lumi_weather` extension ID, and pre-v1.8 saved chat states migrate seamlessly.
+
+---
+
+## Quick start
+
+### Option A — Sidecar mode (recommended, zero prompt edits)
+
+1. Open **LumiWeather Studio** in the Lumiverse drawer.
+2. Under **Tracking**, keep **Sidecar** selected and choose a Lumiverse connection profile (and optional model override).
+3. Pick a trigger cadence (**Every turn**, **Smart**, **Every N turns**, or **Manual only**).
+4. Chat normally. After each reply finishes, LumiWeather extracts the scene silently and updates the HUD, sky, and soundscape.
+
+### Option B — Classic inline tags (zero extra LLM calls)
+
+1. Switch **Tracking** to **Inline tags** in **LumiWeather Studio**.
+2. Add one line to your active character or preset system prompt:
+
+   ```text
+   {{weather_tracker}}
+   ```
+
+3. Start or continue a chat. The model writes natural prose and appends a single hidden `<weather-state>` tag at the very end, which LumiWeather hides from chat and renders immediately.
+
+### Option C — Manual lock (direct control)
+
+Skip prompt setup and sidecar calls altogether: open the HUD drawer or **LumiWeather Studio**, pick any of the **16 scene presets** or dial in your own weather, and lock it per chat.
+
+---
+
+## Tracking modes: Sidecar, Inline Tags & Manual Lock
+
+| Mode | Extra LLM call? | Prompt edits needed? | Best for |
+|---|---|---|---|
+| **Sidecar** *(default)* | Yes (small post-turn JSON call) | None | Clean prose, maximum prompt-cache hit rates, models that forget XML tags |
+| **Inline Tags** | No | Add `{{weather_tracker}}` | Zero extra token cost, single-call workflows |
+| **Manual Lock** | No | None | Hand-curated ambience, cozy writing sessions, locking a signature scene |
+
+### Sidecar trigger cadence
+
+Control exactly when the sidecar runs so you never spend tokens on short banter:
+
+- **`every-turn`** — Runs after every completed assistant reply.
+- **`smart`** — Automatically skips ultra-short dialogue turns with no time, travel, location, exposure, or weather cues (still checks in at least every 4 turns or whenever a reply is 240+ characters).
+- **`every-n-turns`** — Runs once every *N* assistant turns (configurable interval, minimum 2).
+- **`manual-only`** — Never runs automatically; click **Extract now** in Studio whenever you want to sync the scene.
+
+### Migrating legacy tag chats
+
+Switching an existing inline-tag chat over to Sidecar mode? Click **Migrate chat tags** in **LumiWeather Studio** to move historical inline `<weather-state>` XML tags into clean per-message metadata in one step — keeping your entire Weather Chronicle intact while stripping raw XML out of past messages.
+
+---
+
+## Visual atmosphere engine
+
+![LumiWeather atmospheric phenomena and exposure showcase](./docs/images/atmosphere-phenomena.svg)
+
+*Six of LumiWeather’s 60 FPS WebGL2 visual modes: Aurora & Twin Moons · Indoor Rain & Cozy Hearth · Blossom Drift & Autumn Leaves · Underwater Caustics · Solar Eclipse & Blood Moon · Storm, Lightning & Hail.*
+
+LumiWeather renders its sky and particle systems through a dedicated **60 FPS WebGL2 atmosphere engine** using GPU instancing, a baked sprite atlas, a seamless noise LUT, analytical rain streaks, volumetric layered clouds (with rim-lighting, under-glow, and an adaptive backdrop shadow pass so effects remain readable over bright or opaque themes), and subtle pointer & scroll depth parallax.
+
+### Core conditions, palettes & phenomena
+
+| Dimension | Supported values |
+|---|---|
+| **6 Conditions** | `clear`, `cloudy`, `rain`, `storm`, `snow`, `fog` *(aliases like `sunny`, `overcast`, `rainy`, `thunderstorm`, `snowy`, `mist` normalize automatically)* |
+| **7 Palettes** | `dawn`, `day`, `dusk`, `night`, `storm`, `mist`, `snow` |
+| **13 Phenomena** | `aurora`, `blossoms`, `embers`, `ashfall`, `fireflies`, `sandstorm`, `autumn-leaves`, `meteor-shower`, `rainbow`, `eclipse`, `blood-moon`, `heat-haze`, `hail` *(plus `none`)* |
+| **Layer placement** | **Back only** (behind chat), **Front only** (subtle foreground overlay), or **Front and back** |
+| **16 Quick presets** | Clear day · Overcast · Rain · Storm · Snow · Fog · Clear night · Aurora night · Indoor rain · Blossom drift · Ember dusk · Autumn drift · Meteor shower · Blood moon · Underwater · Rainy train |
+
+### Smooth transitions & motion comfort
+
+- **Blended scene changes:** Palette colors, shader uniforms, and particle opacities interpolate smoothly instead of snapping — rain intensifies as a natural swell rather than popping in. Blending automatically steps aside for reduced motion, paused effects, or hidden tabs, and can be toggled off with **Blend scene changes**.
+- **Accessibility & controls:** Supports **Reduced motion** (`System`, `Always`, `Never`), **Pause motion**, independent **Lightning flashes** toggle (stops both bolts and screen flashes), **Depth parallax** toggle, and **Indoor warmth** glow toggle.
+
+---
+
+## Exposure awareness & hybrid soundscape
+
+![LumiWeather exposure awareness and hybrid WebAudio soundscape architecture](./docs/images/exposure-acoustics.svg)
+
+*How each spatial exposure shapes clarity, convolution reverb, and visual framing alongside the hybrid procedural + sampled WebAudio signal chain.*
+
+### Six spatial exposures
+
+LumiWeather tracks where the characters actually are — not just what the sky above them is doing:
+
+| Exposure | Visual behavior | Acoustic character |
+|---|---|---|
+| **`outdoor`** | Full open-air sky, clouds, precipitation, solar/lunar arcs, and wind vectors. | Unfiltered exterior soundstage with directional wind panning. |
+| **`sheltered`** | Semi-open overhang framing (porch, balcony, canopy, awning) with softened direct fall. | Hollow wooden/awning rain resonance and sheltered reverb. |
+| **`indoor`** | Softened exterior weather behind condensation-beaded windowpanes, rivulets, and cozy warm interior glow. | Low-passed muffled exterior storm, room convolution reverb, wall-occlusion sweep on transitions, and optional winter/cozy hearth crackle. |
+| **`underground`** | Surface sky and rain hidden; subterranean mist and floating dust motes take over. | Deep sub-bass cavern draft, cool cave reverb, and muted distance. |
+| **`underwater`** | Shimmering ocean caustics, deep aquatic light shafts, and rising air bubbles. | Dedicated hydrophone ocean-current bed and clustered rising bubbles. |
+| **`vehicle`** | Precipitation streaks horizontally across side cabin glass (train, carriage, road vehicle, or vessel). | Muted moving-cabin cadence (rail-car hum, carriage/road/vessel ambience) with muffled exterior weather. |
+
+Common natural-language aliases (`inside`, `tavern`, `cabin`, `porch`, `cave`, `dungeon`, `submerged`, `train`, `carriage`, and more) normalize automatically.
+
+### Hybrid WebAudio soundscape engine
+
+LumiWeather’s soundscape pairs **real-time WebAudio procedural synthesis** with **13 bundled, equal-power crossfaded 48 kHz stereo audio loops** loaded lazily from Spindle storage (`rain_light`, `rain_heavy`, `rain_window`, `hearth`, `coastal_surf`, `brook`, `gulls`, `foghorn`, `wind_gale`, `night_meadow`, `underwater_current`, `train_cabin`, `thunder_distant`).
+
+- **8 Biomes (auto-detected from location or manually overridden):** `coastal`, `nautical`, `water`, `forest`, `urban`, `cozy-interior`, `alpine`, `desert` (plus `auto` and `none`).
+- **All 13 phenomena voiced:** Crisp hailstone clatter, dry autumn leaves skittering on gusts, blossom pentatonic wind chimes, aurora/eclipse/blood-moon/meteor-shower/rainbow harmonic shimmers, volcanic ashfall rumble, ember crackles, and sandstorm grit.
+- **4 Acoustic mix presets:** `Balanced`, `Cozy ASMR`, `Cinematic`, and `Deep Focus / Study`.
+- **Full mixer & live monitor:** Master + 4 dedicated channel faders (**Rain**, **Wind**, **Thunder**, **Ambience**), individual toggles for **Water**, **Wildlife**, **Air bed**, **Phenomena**, **Warmth**, and **Hearth** (`Auto` / `On` / `Off`), plus a live **Active Layers** readout in Studio.
+- **TTS/media ducking & background playback:** Automatically ducks ambient volume while Lumiverse TTS or audio plays, with an optional toggle to keep soundscapes running in background tabs.
+- **Per-chat custom ambient loop:** Upload your own ambient track (up to **6 MB**) for any chat, adjust its volume, and route it through either `room` (interior) or `exterior` (window-occluded) acoustics.
+
+---
+
+## World calendars, astronomy & Weather Chronicle
+
+![LumiWeather celestial sky arcs, custom calendars, and Weather Chronicle](./docs/images/world-calendars-almanac.svg)
+
+*Latitude-driven solar and lunar sky arcs, dual fantasy moons with independent synodic cycles, four world calendar modes, and the chronological Weather Chronicle.*
+
+### Custom world calendars & astronomy
+
+Configure each chat’s world rules inside **LumiWeather Studio → World**:
+
+- **4 Calendar formats** *(canonical `YYYY-MM-DD` stays under the hood so forecasting and astronomy remain exact)*:
+  - **Gregorian** — Standard calendar dates with an optional era label (e.g., `2026-01-15 (Third Age)`).
+  - **Day Counter** — Counts story days from an anchor date and starting day (e.g., `Voyage · Day 14`).
+  - **Fantasy Months** — 12 customizable month names (defaults to *Frostfall, Snowmelt, Rainseed, Blossomtide, Suncrest, Highsummer, Goldleaf, Harvestmoon, Emberfall, Duskveil, Deepchill, Starrest*) with optional era suffix (e.g., `15 Frostfall, Era of Ash`).
+  - **Stardate** — Fractional year format with custom prefix (e.g., `SD 2387.038`).
+- **Latitude & hemisphere physics (`-89°` to `+89°`):** Five quick presets (**Northern Mid-Lat 45°N**, **Southern Mid-Lat 35°S**, **Equatorial 0°**, **Arctic / Polar 70°N**, **Antarctic 70°S**). Automatically flips Southern Hemisphere seasons and drives realistic sunrise/sunset hours — including **Polar Day (midnight sun)** and **Polar Night**.
+- **Astronomical moons & twin fantasy moons:** Computes lunar phase and disc illumination (`0–100%`) across a customizable primary synodic cycle (default `29.5306` days), scaling starlight and moonlight brightness accordingly — plus an optional **second moon** with its own cycle length.
+- **World climate rule & location memory:** Write a per-chat climate constraint (up to 240 characters, e.g., *"Perpetual volcanic winter; snow never melts and ashfall is common"*) respected by both Sidecar and Inline Tag modes. LumiWeather also remembers the last climate of up to **24 visited locations** per chat so returning to a city feels coherent.
+
+### Weather Chronicle (Almanac) & quick time-stepper
+
+- **Weather Chronicle:** Automatically constructs a chronological timeline of meaningful scene shifts across the active chat (up to 60 entries), showing elapsed story days, visited locations, and concise transition deltas (`Moved to Harbor District · +2d · rain → storm`). Click any entry to lock and restore that moment’s exact atmosphere.
+- **Quick time-stepper & clickable forecast:** Jump forward with **`+15m`**, **`+1h`**, **`+6h`**, **`Next dawn`**, or **`+1d`** — or click any projected day on the forecast strip. Crossing into a forecasted date automatically adopts its projected weather, updates palette and season, and rolls the 3-to-5-day outlook forward.
+
+---
+
+## Floating HUD, LumiWeather Studio & mobile
+
+<div align="center">
+
+<img width="364" height="211" alt="LumiWeather floating HUD preview" src="https://github.com/user-attachments/assets/a7baf3e4-b8fa-4d8b-b6f1-a7c903f632c8" />
+
+*Compact draggable weather HUD floating cleanly over chat.*
+
+</div>
+
+- **Desktop floating HUD:** Dynamically styled by active story time, palette, weather, and phenomenon. Includes a compact BotW-style clickable forecast bar, a scrollable controls drawer (`Escape` to close) with Story Sync / Manual Lock switching, 16 presets, and quick time-stepping.
+- **Flexible HUD clock:** Choose between **Story time, live in manual lock** *(default)*, **Always follow real time**, or **Always follow story time**.
+- **LumiWeather Studio:** Lives natively in the Lumiverse side drawer (`LumiWeather Studio`) with full tracking controls, visual FX settings, soundscape mixer & live Active Layers monitor, world calendar & climate rules, location memory, Weather Chronicle, and the complete manual scene editor.
+- **Mobile experience:** On phones, narrow windows, and coarse-pointer screens, LumiWeather collapses into a draggable **40 px weather launcher** that never obstructs chat. Tap to open a touch-friendly fullscreen HUD & controls view that respects device safe areas and virtual-keyboard insets.
+- **Clean home screen:** When no chat is active — or before a chat’s first scene is established — the HUD displays a clear waiting state and keeps effects off.
+
+---
+
+## Prompt intelligence & macros
+
+### Change-aware sensory cues
+
+When **Include sensory cues** is enabled, LumiWeather diffs the current scene against the previous turn and supplies brief, concrete environmental notes (for example: *"Recent shift: moved from outdoor to indoor; weather shifted from cloudy to rain. Sensory cues: rain beads on the windowpanes with muffled weather outside."*) so your narrative model reacts naturally to sudden shifts without over-describing static skies.
+
+### Prompt macros
+
+Use these anywhere in system prompts, character cards, or image-generation templates:
+
+#### Integration & art macros
+
+| Macro | Legacy alias | Purpose |
+|---|---|---|
+| `{{weather_tracker}}` | `{{story_weather_tracker}}`, `{{story_weather}}` | Canonical instruction block for **Inline Tags** mode |
+| `{{weather_state}}` | `{{story_weather_state}}` | Compatibility reference marker pointing to the latest scene |
+| `{{weather_format}}` | `{{story_weather_format}}` | Compact `<weather-state>` XML example |
+| `{{weather_visual_tags}}` | `{{story_weather_visual_tags}}` | Comma-separated lighting, sky, weather, lunar, exposure, and phenomenon descriptors for image generation *(use in image prompts rather than early cached system blocks)* |
+
+#### Granular state macros
+
+| Macro | Expands to |
+|---|---|
+| `{{weather_location}}` | Current scene location |
+| `{{weather_date}}` | Current story date formatted in the active world calendar |
+| `{{weather_time}}` | Current story time |
+| `{{weather_condition}}` | Normalized condition (`clear`, `cloudy`, `rain`, `storm`, `snow`, `fog`) |
+| `{{weather_summary}}` | Short atmospheric summary phrase |
+| `{{weather_temp}}` | Temperature formatted in your preferred unit (`°F` or `°C`) |
+| `{{weather_season}}` | Active season (`spring`, `summer`, `autumn`, `winter`) |
+| `{{weather_exposure}}` | Spatial exposure (`outdoor`, `sheltered`, `indoor`, `underground`, `underwater`, `vehicle`) |
+| `{{weather_phenomenon}}` | Active atmospheric phenomenon (`none` or one of the 13 phenomena) |
+| `{{weather_moon}}` | Lunar phase label and illumination percentage |
+| `{{weather_forecast}}` | Pipe-separated multi-day forecast strip |
+| `{{weather_sunrise}}` | Computed sunrise time for the story date and latitude |
+| `{{weather_sunset}}` | Computed sunset time for the story date and latitude |
+| `{{weather_days_elapsed}}` | Story days elapsed since the first tracked scene in this chat |
+
+### LumiBooks & context clipping resilience
+
+After LumiBooks summarizes or replaces covered chat history — or when context clipping removes older turns — LumiWeather checks whether the latest surviving assistant tag still matches the saved scene. If it is missing or superseded (including manual overrides), LumiWeather automatically appends a `[LumiWeather Current Scene]` reference at the end of the prompt while preserving the earlier cached prefix.
+
+---
+
+## Hidden tag contract
+
+When running in **Inline Tags** mode, the assistant writes its visible reply naturally and appends **one** hidden `<weather-state>` tag as the very last text in the message:
+
+```html
+<weather-state location="Example Location" date="2026-01-15" time="3:00 PM" condition="rain" summary="Steady afternoon rain" temperature="60F" intensity="0.65" wind="breezy" windDirection="west" palette="storm" season="winter" exposure="outdoor" phenomenon="none" forecast="2026-01-16: rain, 58F, lingering showers | 2026-01-17: cloudy, 56F, cool overcast skies | 2026-01-18: clear, 57F, mild winter sunshine"></weather-state>
 ```
 
-2. In Lumiverse:
+| Attribute | Values / notes |
+|---|---|
+| `location` | Short place name |
+| `date` | Real calendar date in `YYYY-MM-DD` (story continuity, independent of device timezone/DST) |
+| `time` | Valid 12-hour (`3:00 PM`) or 24-hour (`15:00`) story time |
+| `condition` | `clear`, `cloudy`, `rain`, `storm`, `snow`, `fog` *(case-insensitive; common aliases normalized)* |
+| `summary` | Brief atmospheric phrase |
+| `temperature` | Integer + `F` or `C` (e.g., `60F`, `16C`) |
+| `intensity` | Float from `0.0` to `1.0` |
+| `wind` | Short wind description (e.g., `still`, `breezy`, `hard gusts`) |
+| `windDirection` | `none`, `north`, `northeast`, `east`, `southeast`, `south`, `southwest`, `west`, `northwest` |
+| `palette` | `dawn`, `day`, `dusk`, `night`, `storm`, `mist`, `snow` |
+| `season` *(optional)* | `spring`, `summer`, `autumn`, `winter` — derived from story date & hemisphere when omitted |
+| `exposure` *(optional)* | `outdoor` *(default)*, `sheltered`, `indoor`, `underground`, `underwater`, `vehicle` |
+| `phenomenon` *(optional)* | `none` *(default)* or any of the 13 atmospheric phenomena |
+| `forecast` *(optional)* | Up to 5 future story dates (`date: condition, temperature, summary` separated by `\|`). Omit to retain current outlook; pass `forecast=""` to clear deliberately |
 
-- Open the `Extensions` tab
-- Click `Install`
-- Paste the repo URL into the repo URL field
-- Click `Install`
+---
 
-3. Enable the extension and grant `interceptor`, `chats`, `chat_mutation`, and `ui_panels` permissions. LumiWeather uses the broadly named `chat_mutation` permission only to read remaining message history after deletes, edits, and swipes; it does not append, update, delete, hide, or swipe chat messages.
+## LumiState v1 interoperability
 
-4. Open the extension settings panel and confirm the HUD/settings panel loaded correctly.
+LumiWeather publishes its normalized visible scene over the public, read-only **`lumi_weather.state.current`** endpoint and advertises capabilities on **`lumi_weather.contract.v1`** using protocol `lumi_state.v1` (`schemaVersion: 1`).
 
-## Setup
+- **Published fields:** Active chat ID, source-local monotonic revision, freshness & original message timestamp (`updatedAt`), scene location, calendar date & time, weather conditions with provenance, plus `season`, `exposure`, `phenomenon`, `lunarPhase`, `moonIllumination`, `visualTags`, and serialized `forecast` in `attributes`.
+- **16 advertised capabilities:** `scene_location`, `calendar_time`, `weather_conditions`, `manual_override`, `forecast`, `solar_time`, `lunar_phase`, `exposure`, `phenomenon`, `visual_tags`, `ambient_audio`, `world_calendar`, `climate_rules`, `almanac`, `sensory_cues`, `granular_macros`.
+- **Zero extra generation:** Publishing is a pure in-memory state update. Switching between Story Sync and Manual Lock (in either direction) always increments the per-chat revision so downstream consumers stay in sync.
 
-To use story-driven weather generation:
+---
 
-1. Open the character or preset system prompt you want to use.
-2. Add this line somewhere in the prompt:
+## Permissions & storage
 
-```text
-{{weather_tracker}}
-```
+| Permission | Why LumiWeather requests it |
+|---|---|
+| `interceptor` | Injects read-only scene context (Sidecar) or tag instructions (Inline Tags) into outgoing prompts and labels them cleanly in Prompt Breakdown (`LumiWeather — Scene State` / `LumiWeather — Instructions`). |
+| `generation` | Runs optional post-turn Sidecar scene extraction on your chosen connection/model. Unused in Inline Tags and Manual Lock modes. |
+| `ui_panels` | Mounts the floating desktop HUD, mobile launcher, WebGL2 atmosphere canvases, and **LumiWeather Studio** side drawer. |
+| `chats` | Reads active chat context, message history (for Weather Chronicle & state rebuilds), and per-chat variables. |
+| `chat_mutation` | Reconciles weather state after deletes, edits, and swipes; attaches lightweight weather metadata to assistant messages in Sidecar mode; powers the optional one-click **Migrate chat tags** tool. Never alters story dialogue unless you explicitly run tag migration. |
 
-3. Save the prompt.
-4. Start or continue a chat.
-5. The assistant should write its visible reply first, then append the hidden `<weather-state>` tag at the end of the message.
+### Where data lives
 
-If you do not want the model driving the scene, you can skip prompt setup and use `Manual lock` from the HUD or settings panel instead.
+- **Global preferences:** `weather_prefs.json` in LumiWeather’s Spindle storage.
+- **Per-chat state (Lumiverse chat variables):** Story weather (`weather_state_json`), manual override (`weather_manual_state_json`), world calendar & climate config (`lumi_weather_world_v1`), location climate memory (`lumi_weather_location_memory_v1`), custom track metadata (`lumi_weather_custom_track_v1`), and LumiState revision (`lumi_weather_state_revision_v1`).
+- **Audio files:** 13 bundled stereo loops seeded under `audio/` in Spindle storage; uploaded per-chat custom loops stored under `custom_tracks/`.
 
-On the home screen, the HUD intentionally shows an empty waiting state and effects remain off until a chat is active and that chat has emitted a weather tag.
+---
 
-## Mobile Use
+## Troubleshooting
 
-On phones, narrow windows, and coarse-pointer devices, LumiWeather appears as a draggable 40-pixel weather launcher so it does not cover the chat. Tap the launcher to open the existing HUD and scene controls in a fullscreen, scrollable view. Tap **Close** to return to the launcher.
+<details>
+<summary><b>The HUD says it is waiting for LumiWeather</b></summary>
 
-The mobile panel follows the device safe areas and Lumiverse's visual viewport, including the virtual-keyboard inset. Rotating the device or opening settings keeps the current scene and launcher position intact. Desktop continues to use the original compact and expanded floating HUD.
+On the home screen or in a fresh chat with no weather snapshot yet, LumiWeather intentionally stays in a quiet waiting state with effects off.
+- In **Sidecar** mode: confirm a valid connection profile is selected in **LumiWeather Studio**, `generation` permission is granted, and trigger cadence is not set to `Manual only` (or click **Extract now**).
+- In **Inline Tags** mode: confirm `{{weather_tracker}}` is present in your active character or preset system prompt.
+- Or switch to **Manual lock** and pick any preset immediately.
 
-## LumiState interoperability
+</details>
 
-LumiWeather publishes its normalized visible scene through the public, read-only `lumi_weather.state.current` endpoint. Compatible extensions receive the active chat ID, source-local revision, freshness, scene location, calendar date and time, and weather conditions with provenance.
+<details>
+<summary><b>Soundscape is silent after enabling audio</b></summary>
 
-As of v1.4 and v1.5, the weather condition also carries `season`, `exposure`, `phenomenon`, `lunarPhase`, `moonIllumination`, `visualTags`, and a serialized `forecast` in its `attributes` map, and `lumi_weather.contract.v1` advertises the `forecast`, `solar_time`, `lunar_phase`, `exposure`, `phenomenon`, `visual_tags`, and `ambient_audio` capabilities. The protocol stays `lumi_state.v1` at `schemaVersion: 1`; every addition is of the same shape, so existing readers are unaffected.
+Browsers block WebAudio until a user gesture occurs — click anywhere in the HUD or toggle the soundscape switch once after page load. Also check:
+- Master volume and individual channel faders in **LumiWeather Studio → Soundscape mixer**.
+- Whether **TTS/media ducking** is actively lowering volume during speech playback.
+- Whether the browser tab is hidden while **Keep playing in background tabs** is turned off.
 
-Story history is rebuilt with each tag stamped by the timestamp of the message that carried it, so `updatedAt` and `freshness` reflect when the scene was actually written rather than when the history happened to be replayed.
+</details>
 
-Manual-lock and story-sync transitions both increase the per-chat revision. Returning to story sync also creates a new revision, even when the restored story state is older than the removed manual override.
+<details>
+<summary><b>Effects feel too subtle or too strong over my Lumiverse theme</b></summary>
 
-Publishing is an in-memory state update and never makes an additional generation call.
+Open **LumiWeather Studio → Effects & Placement**:
+- Adjust **Intensity** and try switching **Placement** between **Back only**, **Front only**, and **Front and back**.
+- LumiWeather includes an adaptive backdrop shadow pass for bright/opaque themes; toggling **Indoor warmth** or picking a higher-contrast palette (`storm`, `night`, `dusk`) also changes visual prominence immediately.
 
-## Project Layout
+</details>
+
+<details>
+<summary><b>Sidecar runs too often or slows down quick dialogue turns</b></summary>
+
+Switch **Sidecar trigger cadence** from **Every turn** to **Smart** (skips short dialogue without scene/time/weather cues) or **Every N turns**, and point the sidecar to a lightweight fast model in your connection list.
+
+</details>
+
+<details>
+<summary><b>My chat still has old inline &lt;weather-state&gt; tags after switching to Sidecar</b></summary>
+
+Open **LumiWeather Studio** and click **Migrate chat tags**. LumiWeather moves the historical tag snapshots into per-message metadata and strips the legacy inline XML tags from that chat while preserving your full Weather Chronicle.
+
+</details>
+
+<details>
+<summary><b>Manual edits didn’t stick when I switched chats</b></summary>
+
+Unsaved manual drafts are scoped to the active chat and reset on chat switch so you never accidentally overwrite another story’s weather. Click **Apply / Save** before switching chats; if a save fails, your draft stays intact so you can retry.
+
+</details>
+
+---
+
+## Development
+
+### Project layout
 
 ```text
 src/
-  backend.ts        Backend state, macros, prompt interception, chat persistence
-  frontend.ts       HUD, message interception, FX mounting, scene updates
-  shared.ts         Normalization, defaults, preference bounds
-  time-utils.ts     Story date/time parsing, solar arc, palette derivation
-  forecast-utils.ts Multi-day projection parsing and serialization
-  scene-tokens.ts   Pure palette/opacity token math for the FX layers
-  lumi-state.ts     Public LumiState v1 snapshot mapping
-  story-history.ts  Story state rebuild and message-timestamp handling
-  tag-dedupe.ts     Stable identity for intercepted weather tags
-  version.ts        Release metadata and advertised capabilities
-  presets.ts        Quick scene presets
-  types.ts          Shared types
+  backend.ts               Backend state, macros, sidecar orchestration, prompt interception, persistence
+  frontend.ts              Floating HUD, mobile launcher, FX mounting, WebGL & audio lifecycle
+  atmosphere-engine.ts     60 FPS WebGL2 atmosphere renderer (clouds, sky arcs, instanced particles)
+  atmosphere-shaders.ts    GLSL shaders for atmosphere, clouds, analytical rain, snow, stars & sprites
+  atmosphere-atlases.ts    Procedural particle sprite atlas & seamless noise LUT generator
+  soundscape.ts            Hybrid procedural + sampled WebAudio soundscape engine
+  sidecar-extractor.ts     Post-turn JSON extraction prompt, smart cadence & response parser
+  world-config.ts          Custom world calendars, latitude presets, climate rules & location memory
+  almanac.ts               Chronological Weather Chronicle builder & transition deltas
+  time-stepper.ts          Quick time steps (+15m/+1h/+6h/Next dawn/+1d) & forecast day jumps
+  time-utils.ts            Story date/time parsing, solar arc, lunar phases & palette derivation
+  forecast-utils.ts        Multi-day forecast parsing, validation & rolling projection
+  forecast-text.ts         Manual outlook editor text encoding & validation
+  prompt-injection.ts      Cache-friendly prompt interception & Prompt Breakdown attribution
+  weather-prompt.ts        Tracker instructions, scene summaries & change-aware sensory cues
+  visual-tags.ts           Image-generation descriptor synthesis ({{weather_visual_tags}})
+  lumi-state.ts            Public LumiState v1 snapshot & capability mapping
+  story-history.ts         Message metadata, history replay & inline-tag migration planner
+  scene-tokens.ts          Palette & layer opacity token math
+  scene-hosts.ts           Lumiverse DOM mount targets for back/front FX layers
+  mobile-layout.ts         Mobile safe-area & visual viewport launcher layout math
+  weather-icons.ts         Custom SVG weather & phenomenon iconography
+  fx-utils.ts              Rain profile, wind vectors & responsive viewport FX scaling
+  tag-utils.ts             <weather-state> XML extraction & stripping
+  tag-dedupe.ts            Stable deduplication keys for intercepted tags
+  state-utils.ts           Effective story vs manual state selection
+  shared.ts                Normalization, aliases, defaults & preference bounds
+  presets.ts               16 built-in weather, exposure & phenomenon presets
+  version.ts               Release metadata & LumiState capabilities
+  types.ts                 Shared TypeScript types & wire protocol
+  assets/                  Cloud texture sources (cloud_1.png – cloud_6.png)
   ui/
-    settings.ts     Extension settings panel
-    styles.ts       HUD, settings, and FX styles
+    settings.ts            LumiWeather Studio panel & manual scene editor
+    styles.ts              HUD, Studio, mobile & FX styles
 
-dist/
-  backend.js
-  frontend.js
+assets/audio/              13 bundled 48 kHz stereo ambient loops + ATTRIBUTION.md
+docs/images/               README showcase artwork
+scripts/                   Frontend bundler (build-frontend.ts) & dist drift guard (check-dist.ts)
+dist/                      Committed production bundles loaded directly by Lumiverse (backend.js, frontend.js)
 ```
 
-`dist/` is committed because Lumiverse loads those bundles directly. Run `bun run build`, then `bun run check:dist` to confirm the committed bundles match a fresh build. CI runs the typecheck, the test suite, and that drift check.
+### Commands
 
-## Notes
+```bash
+bun install
+bun run typecheck
+bun test
+bun run build
+bun run check:dist
+```
 
-- This extension does not use a live weather API or perform fallback generation.
-- The weather is intentionally narrative/state driven.
-- The HUD is meant to stay fairly small and readable over chat.
-- The settings page exposes both quick prompt guidance and full manual scene controls.
+`dist/backend.js` and `dist/frontend.js` are committed because Lumiverse loads them directly from `spindle.json`. After changing anything in `src/`, run `bun run build` and `bun run check:dist` to confirm the committed bundles match a clean build.
+
+---
+
+## Audio credits & license
+
+- **Ambient audio loops:** Bundled stereo loops are sourced from [BigSoundBank](https://bigsoundbank.com) (CC0 1.0 Public Domain), Pixabay Content License contributors, and original CC0 1.0 synthesized loops crafted for LumiWeather. See [`assets/audio/ATTRIBUTION.md`](./assets/audio/ATTRIBUTION.md) for full track-by-track credits.
+- **License:** LumiWeather is provided under the [Lumiverse Community License (Version 2.1)](./LICENSE.md).
