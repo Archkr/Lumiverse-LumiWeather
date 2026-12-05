@@ -187,11 +187,23 @@ export function resolvePolarState(latitude: number, declination: number): PolarS
   return null;
 }
 
-export function resolveSeasonFromDayOfYear(dayOfYear: number): WeatherSeasonName {
-  if (dayOfYear < 80 || dayOfYear >= 355) return "winter";
-  if (dayOfYear < 172) return "spring";
-  if (dayOfYear < 266) return "summer";
-  return "autumn";
+export function resolveSeasonFromDayOfYear(dayOfYear: number, latitude = DEFAULT_LATITUDE): WeatherSeasonName {
+  let season: WeatherSeasonName;
+  if (dayOfYear < 80 || dayOfYear >= 355) season = "winter";
+  else if (dayOfYear < 172) season = "spring";
+  else if (dayOfYear < 266) season = "summer";
+  else season = "autumn";
+
+  if (latitude < 0) {
+    const inverted: Record<WeatherSeasonName, WeatherSeasonName> = {
+      winter: "summer",
+      spring: "autumn",
+      summer: "winter",
+      autumn: "spring",
+    };
+    return inverted[season];
+  }
+  return season;
 }
 
 export interface SolarArc {
@@ -199,10 +211,58 @@ export interface SolarArc {
   /** Approximate sun altitude in degrees; negative below the horizon. */
   sunAltitude: number;
   season: WeatherSeasonName;
+  /** Sunrise time in decimal hours [0..24], or null during polar day/night. */
+  sunriseHour: number | null;
+  /** Sunset time in decimal hours [0..24], or null during polar day/night. */
+  sunsetHour: number | null;
+  /** Normalized sun screen coordinate [0..1, 0..1] sweeping east (left) to west (right). */
+  sunSkyPos: { x: number; y: number };
+  /** Normalized moon screen coordinate [0..1, 0..1] sweeping across the nocturnal sky. */
+  moonSkyPos: { x: number; y: number };
+  polar: PolarState;
+}
+
+export function formatSolarHour(hour: number | null, polar?: PolarState): string {
+  if (hour === null || !Number.isFinite(hour)) {
+    if (polar === "day") return "Polar day";
+    if (polar === "night") return "Polar night";
+    return "—";
+  }
+  const totalMinutes = ((Math.round(hour * 60) % 1440) + 1440) % 1440;
+  const h24 = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  const suffix = h24 >= 12 ? "PM" : "AM";
+  const h12 = h24 % 12 || 12;
+  return `${h12}:${pad2(mins)} ${suffix}`;
+}
+
+export function formatUtcDate(timestamp: number): string {
+  const d = new Date(timestamp);
+  return `${String(d.getUTCFullYear()).padStart(4, "0")}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
+}
+
+export function formatUtcTime(timestamp: number): string {
+  const d = new Date(timestamp);
+  const hours24 = d.getUTCHours();
+  const suffix = hours24 >= 12 ? "PM" : "AM";
+  const hours12 = hours24 % 12 || 12;
+  return `${hours12}:${pad2(d.getUTCMinutes())} ${suffix}`;
+}
+
+function computeSkyArcPosition(progress01: number, peakAltitudeFactor: number): { x: number; y: number } {
+  const t = Math.min(1, Math.max(0, progress01));
+  const x = 0.1 + t * 0.8;
+  const arch = Math.sin(t * Math.PI);
+  const zenithY = 0.44 - Math.min(0.32, Math.max(0.08, peakAltitudeFactor * 0.30));
+  const y = 0.46 - arch * (0.46 - zenithY);
+  return {
+    x: Number(x.toFixed(4)),
+    y: Number(y.toFixed(4)),
+  };
 }
 
 /**
- * Resolves the solar phase for a story date and time.
+ * Resolves the solar phase, sunrise/sunset hours, and sky coordinates for a story date and time.
  *
  * `dateValue`/`timeValue` are the story strings from a weather tag, so this
  * shares `parseStoryDateTime` validation with the rest of normalization. The
@@ -214,29 +274,64 @@ export function resolveSolarArc(
   timeValue: string,
   latitude = DEFAULT_LATITUDE,
 ): SolarArc {
+  const clampedLat = Math.min(89, Math.max(-89, Number.isFinite(latitude) ? latitude : DEFAULT_LATITUDE));
   const timestamp = parseStoryDateTime(dateValue, timeValue);
   if (timestamp === null) {
-    return { phase: "day", sunAltitude: 0, season: "spring" };
+    return {
+      phase: "day",
+      sunAltitude: 0,
+      season: "spring",
+      sunriseHour: 6,
+      sunsetHour: 18,
+      sunSkyPos: { x: 0.5, y: 0.18 },
+      moonSkyPos: { x: 0.78, y: 0.18 },
+      polar: null,
+    };
   }
 
   const when = new Date(timestamp);
   const dayOfYear = resolveDayOfYear(timestamp) ?? 1;
   const declination = resolveSolarDeclination(dayOfYear);
-  const polar = resolvePolarState(latitude, declination);
-  const halfAngle = resolveDayHalfAngle(latitude, declination);
+  const polar = resolvePolarState(clampedLat, declination);
+  const halfAngle = resolveDayHalfAngle(clampedLat, declination);
 
-  const hourFraction = (when.getUTCHours() + when.getUTCMinutes() / 60 + when.getUTCSeconds() / 3600) / 24;
+  const hourDecimal = when.getUTCHours() + when.getUTCMinutes() / 60 + when.getUTCSeconds() / 3600;
+  const hourFraction = hourDecimal / 24;
   const sunAltitude = 90 * Math.cos(2 * Math.PI * (hourFraction - 0.5));
-  const season = resolveSeasonFromDayOfYear(dayOfYear);
+  const season = resolveSeasonFromDayOfYear(dayOfYear, clampedLat);
+
+  // Peak solar elevation factor based on latitude & declination (higher near tropics/summer).
+  const maxNoonElevDeg = Math.max(8, 90 - Math.abs(clampedLat - declination));
+  const peakFactor = Math.min(1, Math.max(0.2, maxNoonElevDeg / 90));
+
+  // Night progress wraps from ~6 PM (18h) -> midnight (0h) -> ~6 AM (6h) into [0..1].
+  const nightProgress = (((hourDecimal - 18) % 24) + 24) % 24 / 12;
+  const moonSkyPos = computeSkyArcPosition(Math.min(1, Math.max(0, nightProgress)), 0.78);
 
   // Polar day and polar night collapse to a single unambiguous phase.
   if (polar === "day" || polar === "night") {
-    return { phase: polar, sunAltitude, season };
+    const sunSkyPos = computeSkyArcPosition(hourFraction, polar === "day" ? 0.32 : 0.05);
+    return {
+      phase: polar,
+      sunAltitude,
+      season,
+      sunriseHour: null,
+      sunsetHour: null,
+      sunSkyPos,
+      moonSkyPos,
+      polar,
+    };
   }
 
   // Fraction of the day from solar noon to sunrise/sunset. The hour angle is in
   // degrees, so 15 degrees equals one hour; dividing by 360 yields a day fraction.
   const halfDayFraction = (halfAngle ?? 0) / 360;
+  const sunriseHour = Number(((0.5 - halfDayFraction) * 24).toFixed(2));
+  const sunsetHour = Number(((0.5 + halfDayFraction) * 24).toFixed(2));
+  const daySpan = Math.max(1, sunsetHour - sunriseHour);
+  const sunProgress = (hourDecimal - sunriseHour) / daySpan;
+  const sunSkyPos = computeSkyArcPosition(sunProgress, peakFactor);
+
   // Twilight tracks the seasonal swing in day length (broad near the solstices,
   // narrow near the equinoxes). Around half an hour at mid-latitude, which reads
   // as dawn/dusk without swallowing the daylight phase.
@@ -253,7 +348,16 @@ export function resolveSolarArc(
   else if (hourFraction < sunsetStart) phase = "day";
   else phase = "dusk";
 
-  return { phase, sunAltitude, season };
+  return {
+    phase,
+    sunAltitude,
+    season,
+    sunriseHour,
+    sunsetHour,
+    sunSkyPos,
+    moonSkyPos,
+    polar,
+  };
 }
 
 /**
@@ -306,11 +410,15 @@ export function derivePalette(condition: string, dateValue: string, timeValue: s
 }
 
 /** Season for a story date, or null when the pair is not a real calendar value. */
-export function seasonFromStoryDate(dateValue: string, timeValue: string): WeatherSeasonName | null {
+export function seasonFromStoryDate(
+  dateValue: string,
+  timeValue: string,
+  latitude = DEFAULT_LATITUDE,
+): WeatherSeasonName | null {
   const timestamp = parseStoryDateTime(dateValue, timeValue);
   if (timestamp === null) return null;
   const dayOfYear = resolveDayOfYear(timestamp);
-  return dayOfYear === null ? null : resolveSeasonFromDayOfYear(dayOfYear);
+  return dayOfYear === null ? null : resolveSeasonFromDayOfYear(dayOfYear, latitude);
 }
 
 /** Astronomical J2000 reference new moon: 2000-01-06 18:14 UTC. */
@@ -343,10 +451,18 @@ export function lunarPhaseFromFraction(cycleFraction: number): LunarPhaseName {
 
 /**
  * Resolves the astronomical lunar phase and disc illumination for a story date.
+ * Supports custom fantasy lunar periods and phase offsets for secondary moons.
  * Falls back to a full moon when the date is not a parseable calendar value so
  * legacy or dateless night scenes retain their full moonlight intensity.
  */
-export function resolveLunarPhase(dateValue: string, timeValue = "12:00 PM"): LunarCycle {
+export function resolveLunarPhase(
+  dateValue: string,
+  timeValue = "12:00 PM",
+  cycleDays = SYNODIC_MONTH_DAYS,
+  phaseOffsetDays = 0,
+): LunarCycle {
+  const safeCycleDays = Number.isFinite(cycleDays) && cycleDays >= 2 ? cycleDays : SYNODIC_MONTH_DAYS;
+  const safeCycleMs = safeCycleDays * DAY_MS;
   const timestamp =
     parseStoryDateTime(dateValue, timeValue) ??
     parseStoryDateTime(dateValue, "12:00 PM");
@@ -354,15 +470,15 @@ export function resolveLunarPhase(dateValue: string, timeValue = "12:00 PM"): Lu
     return {
       phase: "full",
       label: LUNAR_PHASE_LABELS.full,
-      ageDays: 14.77,
+      ageDays: Number((safeCycleDays / 2).toFixed(2)),
       cycleFraction: 0.5,
       illumination: 1,
     };
   }
 
-  const elapsedMs = timestamp - NEW_MOON_EPOCH_MS;
-  const cycleFraction = (((elapsedMs / SYNODIC_MONTH_MS) % 1) + 1) % 1;
-  const ageDays = Number((cycleFraction * SYNODIC_MONTH_DAYS).toFixed(2));
+  const elapsedMs = timestamp - NEW_MOON_EPOCH_MS + phaseOffsetDays * DAY_MS;
+  const cycleFraction = (((elapsedMs / safeCycleMs) % 1) + 1) % 1;
+  const ageDays = Number((cycleFraction * safeCycleDays).toFixed(2));
   const illumination = Number(((1 - Math.cos(2 * Math.PI * cycleFraction)) / 2).toFixed(3));
   const phase = lunarPhaseFromFraction(cycleFraction);
 

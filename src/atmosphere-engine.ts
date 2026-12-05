@@ -44,7 +44,9 @@ import type {
   WeatherPhenomenon,
   WeatherPrefs,
   WeatherState,
+  WeatherWorldConfig,
 } from "./types";
+import { DEFAULT_WORLD_CONFIG } from "./world-config";
 
 const CLOUD_SOURCES = [cloud1, cloud2, cloud3, cloud4, cloud5, cloud6] as const;
 const ATLAS_SIZE = 1024;
@@ -88,8 +90,15 @@ export interface AtmosphereUniforms {
   phenomenonOpacity: number;
   flashOpacity: number;
   sunAltitude: number;
+  sunPosX: number;
+  sunPosY: number;
+  moonPosX: number;
+  moonPosY: number;
   moonIllumination: number;
   moonPhaseFraction: number;
+  secondMoonEnabled: number;
+  secondMoonIllumination: number;
+  secondMoonPhaseFraction: number;
   windVelocityX: number;
   windAngleDeg: number;
   rainDensity: number;
@@ -97,6 +106,13 @@ export interface AtmosphereUniforms {
   isSandstorm: number;
   isIndoor: number;
   isUnderground: number;
+  isUnderwater: number;
+  isVehicle: number;
+  indoorWarmth: number;
+  rainbowOpacity: number;
+  eclipseStrength: number;
+  bloodMoon: number;
+  heatHaze: number;
   backdropBoost: number;
   backdropDarken: number;
   renderAtmosphereShader: boolean;
@@ -126,6 +142,7 @@ export interface AtmosphereUpdateOptions {
   visible: boolean;
   reducedMotion: boolean;
   paused: boolean;
+  worldConfig?: WeatherWorldConfig;
 }
 
 /**
@@ -374,6 +391,7 @@ export function resolveAtmosphereUniformTarget(
   prefs: WeatherPrefs,
   kind: "back" | "front",
   backdropBoost = 0,
+  worldConfig: WeatherWorldConfig = DEFAULT_WORLD_CONFIG,
 ): AtmosphereUniforms {
   const safeBackdropBoost = clamp(Number.isFinite(backdropBoost) ? backdropBoost : 0, 0, 1);
   const effectiveIntensity = clamp(state.intensity * prefs.intensity, 0, 1.5);
@@ -383,8 +401,11 @@ export function resolveAtmosphereUniformTarget(
       ? undefined
       : state.windDirection;
   const rainVector = resolveRainVector(state.wind, effectiveWindDirection);
-  const solar = resolveSolarArc(state.date, state.time);
-  const lunar = resolveLunarPhase(state.date, state.time);
+  const solar = resolveSolarArc(state.date, state.time, worldConfig.latitude);
+  const lunar = resolveLunarPhase(state.date, state.time, worldConfig.lunarCycleDays);
+  const secondLunar = worldConfig.secondMoonEnabled
+    ? resolveLunarPhase(state.date, state.time, worldConfig.secondMoonCycleDays, 4.2)
+    : null;
   const exposure: WeatherExposure = state.exposure ?? "outdoor";
   const phenomenon: WeatherPhenomenon = state.phenomenon ?? "none";
   const isFront = kind === "front";
@@ -393,7 +414,9 @@ export function resolveAtmosphereUniformTarget(
   const windSpeed = resolveWindSpeedScalar(state.wind);
   const windDirSign = rainVector.driftDirection === 0 ? 0.35 : rainVector.driftDirection;
   const windVelocityX =
-    windSpeed * windDirSign * (exposure === "indoor" ? 0.35 : exposure === "underground" ? 0.15 : 1);
+    windSpeed *
+    windDirSign *
+    (exposure === "indoor" ? 0.35 : exposure === "underground" || exposure === "underwater" ? 0.15 : exposure === "vehicle" ? 1.65 : 1);
 
   const renderAtmosphereShader = !isFront || !isBoth;
 
@@ -418,7 +441,14 @@ export function resolveAtmosphereUniformTarget(
     rawCloudEdge,
   );
 
-  const exposureLiftScale = exposure === "underground" ? 0.35 : exposure === "indoor" ? 0.78 : 1;
+  const exposureLiftScale =
+    exposure === "underground"
+      ? 0.35
+      : exposure === "indoor" || exposure === "vehicle"
+        ? 0.78
+        : exposure === "underwater"
+          ? 0.85
+          : 1;
   const bgLift = safeBackdropBoost * exposureLiftScale;
   let backdropDarken = 0;
   let skyOpacityLift = 0;
@@ -481,6 +511,26 @@ export function resolveAtmosphereUniformTarget(
       : tokens.cloudOpacity;
   const particleBoost = 1 + 0.22 * safeBackdropBoost;
 
+  const isCozyIndoorScene =
+    exposure === "indoor" &&
+    prefs.indoorWarmthEnabled !== false &&
+    (state.palette === "night" ||
+      state.palette === "dusk" ||
+      state.condition === "rain" ||
+      state.condition === "storm" ||
+      state.condition === "snow");
+  const isOpenSky = exposure !== "underground" && exposure !== "underwater";
+  const rainbowStrength =
+    isOpenSky && !isFront && phenomenon === "rainbow"
+      ? clamp(0.65 + effectiveIntensity * 0.35, 0.45, 1)
+      : 0;
+  const eclipseStrength = isOpenSky && !isFront && phenomenon === "eclipse" ? 1 : 0;
+  const bloodMoon = isOpenSky && phenomenon === "blood-moon" ? 1 : 0;
+  const heatHaze =
+    isOpenSky && !isFront && phenomenon === "heat-haze"
+      ? clamp(0.45 + effectiveIntensity * 0.55, 0.35, 1)
+      : 0;
+
   return {
     bgStart,
     bgMid,
@@ -522,8 +572,15 @@ export function resolveAtmosphereUniformTarget(
     phenomenonOpacity: clamp(tokens.phenomenonOpacity * particleBoost, 0, 1.25),
     flashOpacity: tokens.flashOpacity,
     sunAltitude: solar.sunAltitude,
+    sunPosX: solar.sunSkyPos.x,
+    sunPosY: solar.sunSkyPos.y,
+    moonPosX: solar.moonSkyPos.x,
+    moonPosY: solar.moonSkyPos.y,
     moonIllumination: lunar.illumination,
     moonPhaseFraction: lunar.cycleFraction,
+    secondMoonEnabled: secondLunar ? 1 : 0,
+    secondMoonIllumination: secondLunar ? secondLunar.illumination : 0,
+    secondMoonPhaseFraction: secondLunar ? secondLunar.cycleFraction : 0,
     windVelocityX,
     windAngleDeg: rainVector.angle,
     rainDensity: rainProfile.density,
@@ -531,6 +588,13 @@ export function resolveAtmosphereUniformTarget(
     isSandstorm: phenomenon === "sandstorm" ? 1 : 0,
     isIndoor: exposure === "indoor" ? 1 : 0,
     isUnderground: exposure === "underground" ? 1 : 0,
+    isUnderwater: exposure === "underwater" ? 1 : 0,
+    isVehicle: exposure === "vehicle" ? 1 : 0,
+    indoorWarmth: isFront && isBoth ? 0 : (isCozyIndoorScene ? 1 : 0),
+    rainbowOpacity: isFront && isBoth ? 0 : rainbowStrength,
+    eclipseStrength: isFront && isBoth ? 0 : eclipseStrength,
+    bloodMoon,
+    heatHaze: isFront && isBoth ? 0 : heatHaze,
     backdropBoost: safeBackdropBoost,
     backdropDarken: isFront && isBoth ? 0 : clamp(backdropDarken, 0, 0.72),
     renderAtmosphereShader,
@@ -589,8 +653,15 @@ function createMutableUniformScratch(): MutableAtmosphereUniforms {
     phenomenonOpacity: 0,
     flashOpacity: 0,
     sunAltitude: 0,
+    sunPosX: 0.5,
+    sunPosY: 0.18,
+    moonPosX: 0.78,
+    moonPosY: 0.18,
     moonIllumination: 0,
     moonPhaseFraction: 0,
+    secondMoonEnabled: 0,
+    secondMoonIllumination: 0,
+    secondMoonPhaseFraction: 0,
     windVelocityX: 0,
     windAngleDeg: 0,
     rainDensity: 0,
@@ -598,6 +669,13 @@ function createMutableUniformScratch(): MutableAtmosphereUniforms {
     isSandstorm: 0,
     isIndoor: 0,
     isUnderground: 0,
+    isUnderwater: 0,
+    isVehicle: 0,
+    indoorWarmth: 0,
+    rainbowOpacity: 0,
+    eclipseStrength: 0,
+    bloodMoon: 0,
+    heatHaze: 0,
     backdropBoost: 0,
     backdropDarken: 0,
     renderAtmosphereShader: false,
@@ -638,8 +716,15 @@ function cloneUniforms(src: AtmosphereUniforms): AtmosphereUniforms {
   dst.phenomenonOpacity = src.phenomenonOpacity;
   dst.flashOpacity = src.flashOpacity;
   dst.sunAltitude = src.sunAltitude;
+  dst.sunPosX = src.sunPosX;
+  dst.sunPosY = src.sunPosY;
+  dst.moonPosX = src.moonPosX;
+  dst.moonPosY = src.moonPosY;
   dst.moonIllumination = src.moonIllumination;
   dst.moonPhaseFraction = src.moonPhaseFraction;
+  dst.secondMoonEnabled = src.secondMoonEnabled;
+  dst.secondMoonIllumination = src.secondMoonIllumination;
+  dst.secondMoonPhaseFraction = src.secondMoonPhaseFraction;
   dst.windVelocityX = src.windVelocityX;
   dst.windAngleDeg = src.windAngleDeg;
   dst.rainDensity = src.rainDensity;
@@ -647,6 +732,13 @@ function cloneUniforms(src: AtmosphereUniforms): AtmosphereUniforms {
   dst.isSandstorm = src.isSandstorm;
   dst.isIndoor = src.isIndoor;
   dst.isUnderground = src.isUnderground;
+  dst.isUnderwater = src.isUnderwater;
+  dst.isVehicle = src.isVehicle;
+  dst.indoorWarmth = src.indoorWarmth;
+  dst.rainbowOpacity = src.rainbowOpacity;
+  dst.eclipseStrength = src.eclipseStrength;
+  dst.bloodMoon = src.bloodMoon;
+  dst.heatHaze = src.heatHaze;
   dst.backdropBoost = src.backdropBoost;
   dst.backdropDarken = src.backdropDarken;
   dst.renderAtmosphereShader = src.renderAtmosphereShader;
@@ -694,8 +786,15 @@ function interpolateUniformsInto(
   dst.phenomenonOpacity = lerp(from.phenomenonOpacity, to.phenomenonOpacity, ease);
   dst.flashOpacity = lerp(from.flashOpacity, to.flashOpacity, ease);
   dst.sunAltitude = lerp(from.sunAltitude, to.sunAltitude, ease);
+  dst.sunPosX = lerp(from.sunPosX, to.sunPosX, ease);
+  dst.sunPosY = lerp(from.sunPosY, to.sunPosY, ease);
+  dst.moonPosX = lerp(from.moonPosX, to.moonPosX, ease);
+  dst.moonPosY = lerp(from.moonPosY, to.moonPosY, ease);
   dst.moonIllumination = lerp(from.moonIllumination, to.moonIllumination, ease);
   dst.moonPhaseFraction = to.moonPhaseFraction;
+  dst.secondMoonEnabled = lerp(from.secondMoonEnabled, to.secondMoonEnabled, ease);
+  dst.secondMoonIllumination = lerp(from.secondMoonIllumination, to.secondMoonIllumination, ease);
+  dst.secondMoonPhaseFraction = to.secondMoonPhaseFraction;
   dst.windVelocityX = lerp(from.windVelocityX, to.windVelocityX, ease);
   dst.windAngleDeg = lerp(from.windAngleDeg, to.windAngleDeg, ease);
   dst.rainDensity = lerp(from.rainDensity, to.rainDensity, ease);
@@ -703,6 +802,13 @@ function interpolateUniformsInto(
   dst.isSandstorm = lerp(from.isSandstorm, to.isSandstorm, ease);
   dst.isIndoor = lerp(from.isIndoor, to.isIndoor, ease);
   dst.isUnderground = lerp(from.isUnderground, to.isUnderground, ease);
+  dst.isUnderwater = lerp(from.isUnderwater, to.isUnderwater, ease);
+  dst.isVehicle = lerp(from.isVehicle, to.isVehicle, ease);
+  dst.indoorWarmth = lerp(from.indoorWarmth, to.indoorWarmth, ease);
+  dst.rainbowOpacity = lerp(from.rainbowOpacity, to.rainbowOpacity, ease);
+  dst.eclipseStrength = lerp(from.eclipseStrength, to.eclipseStrength, ease);
+  dst.bloodMoon = lerp(from.bloodMoon, to.bloodMoon, ease);
+  dst.heatHaze = lerp(from.heatHaze, to.heatHaze, ease);
   dst.backdropBoost = lerp(from.backdropBoost, to.backdropBoost, ease);
   dst.backdropDarken = lerp(from.backdropDarken, to.backdropDarken, ease);
   dst.renderAtmosphereShader = to.renderAtmosphereShader;
@@ -802,6 +908,15 @@ export interface AtmospherePacingOptions {
   transitioning: boolean;
 }
 
+const SHADER_ONLY_PHENOMENA = new Set<WeatherPhenomenon>([
+  "none",
+  "aurora",
+  "rainbow",
+  "eclipse",
+  "blood-moon",
+  "heat-haze",
+]);
+
 /**
  * Returns true if the layer has any visible elements to draw in the current scene.
  * Empty layers pause their render work completely instead of clearing blank canvases.
@@ -813,21 +928,23 @@ export function hasAtmosphereLayerContent(
 ): boolean {
   if (u.renderAtmosphereShader) return true;
   if (lightningActive) return true;
-  if (u.cloudOpacity > 0.005 && u.isUnderground < 0.5) return true;
+  if (u.cloudOpacity > 0.005 && u.isUnderground < 0.5 && u.isUnderwater < 0.5) return true;
   if (u.starOpacity > 0.005 || u.moonlightOpacity > 0.005) return true;
-  if (u.rainOpacity > 0.01 && u.rainDensity > 0.01 && u.isUnderground < 0.5) return true;
-  if (u.snowOpacity > 0.01 && u.isUnderground < 0.5) return true;
+  if (u.rainOpacity > 0.01 && u.rainDensity > 0.01 && u.isUnderground < 0.5 && u.isUnderwater < 0.5) return true;
+  if (u.snowOpacity > 0.01 && u.isUnderground < 0.5 && u.isUnderwater < 0.5) return true;
 
   const phenomenon: WeatherPhenomenon = state.phenomenon ?? "none";
   const exposure: WeatherExposure = state.exposure ?? "outdoor";
+  if (exposure === "underwater") return true;
   if (u.moteOpacity > 0.008 && phenomenon === "none") return true;
-  if (u.phenomenonOpacity > 0.01 && phenomenon !== "none" && phenomenon !== "aurora") return true;
-  if (u.windowDropletOpacity > 0.01 && exposure === "indoor") return true;
+  if (u.phenomenonOpacity > 0.01 && !SHADER_ONLY_PHENOMENA.has(phenomenon)) return true;
+  if (u.windowDropletOpacity > 0.01 && (exposure === "indoor" || exposure === "vehicle")) return true;
 
   const condition = state.condition;
   if (
     exposure !== "underground" &&
     exposure !== "indoor" &&
+    exposure !== "vehicle" &&
     (condition === "storm" || phenomenon === "sandstorm" || Math.abs(u.windVelocityX) >= 0.95)
   ) {
     return true;
@@ -1482,6 +1599,11 @@ export class AtmosphereEngine {
   private readonly snowFlakes: SnowParticle[] = [];
   private readonly phenomenonParticles: PhenomenonParticle[] = [];
   private readonly windowDroplets: WindowDroplet[] = [];
+  private worldConfig: WeatherWorldConfig = DEFAULT_WORLD_CONFIG;
+  private targetParallaxX = 0;
+  private targetParallaxY = 0;
+  private parallaxX = 0;
+  private parallaxY = 0;
 
   constructor(
     private readonly root: HTMLElement,
@@ -1563,6 +1685,12 @@ export class AtmosphereEngine {
     }
   }
 
+  setParallaxTarget(x: number, y: number): void {
+    if (this.destroyed) return;
+    this.targetParallaxX = clamp(Number.isFinite(x) ? x : 0, -1, 1);
+    this.targetParallaxY = clamp(Number.isFinite(y) ? y : 0, -1, 1);
+  }
+
   applyBackdropBoostFromProbe(nextBoost: number, nowMs: number): void {
     if (this.destroyed || !this.visible || !this.state || !this.tokens || !this.prefs) return;
     if (Math.abs(nextBoost - this.backdropBoost) <= 0.03) return;
@@ -1573,6 +1701,7 @@ export class AtmosphereEngine {
       this.prefs,
       this.kind,
       nextBoost,
+      this.worldConfig,
     );
     if (this.currentUniforms) {
       this.fromUniforms = cloneUniforms(this.currentUniforms);
@@ -1601,6 +1730,7 @@ export class AtmosphereEngine {
 
     const nowMs = performance.now();
     this.backdropBoost = resolveBackdropContrastBoost(measureHostBackgroundOpacity(this.root));
+    this.worldConfig = options.worldConfig ?? this.worldConfig ?? DEFAULT_WORLD_CONFIG;
 
     const nextTarget = resolveAtmosphereUniformTarget(
       options.state,
@@ -1608,6 +1738,7 @@ export class AtmosphereEngine {
       options.prefs,
       options.kind,
       this.backdropBoost,
+      this.worldConfig,
     );
 
     const shouldTransition =
@@ -2088,9 +2219,18 @@ export class AtmosphereEngine {
         "u_moonlightOpacity",
         "u_moonIllumination",
         "u_moonPos",
+        "u_sunPos",
+        "u_parallax",
         "u_windX",
         "u_isSandstorm",
         "u_isIndoor",
+        "u_isUnderwater",
+        "u_isVehicle",
+        "u_indoorWarmth",
+        "u_rainbowOpacity",
+        "u_eclipseStrength",
+        "u_bloodMoon",
+        "u_heatHaze",
         "u_lightningFlash",
         "u_lightningX",
         "u_backdropDarken",
@@ -2978,12 +3118,26 @@ export class AtmosphereEngine {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.noiseTex);
 
+    const allowParallax = Boolean(this.prefs?.parallaxEnabled !== false && !this.reducedMotion && !this.paused);
+    if (allowParallax) {
+      this.parallaxX += (this.targetParallaxX - this.parallaxX) * 0.08;
+      this.parallaxY += (this.targetParallaxY - this.parallaxY) * 0.08;
+    } else {
+      this.parallaxX *= 0.8;
+      this.parallaxY *= 0.8;
+    }
+
+    const moonX = clamp(u.moonPosX, 0.14, 0.86);
+    const moonY = clamp(u.moonPosY, 0.10, fxProfile.moonY + 0.14);
+
     const loc = this.atmoLocs;
     gl.uniform2f(loc.u_resolution ?? null, w, h);
     gl.uniform1f(loc.u_time ?? null, this.elapsedSeconds);
     gl.uniform1f(loc.u_lightningFlash ?? null, lightningFlicker * (0.45 + u.flashOpacity));
     gl.uniform1f(loc.u_lightningX ?? null, this.lightningX);
-    gl.uniform2f(loc.u_moonPos ?? null, fxProfile.moonX, fxProfile.moonY);
+    gl.uniform2f(loc.u_moonPos ?? null, moonX, moonY);
+    gl.uniform2f(loc.u_sunPos ?? null, u.sunPosX, u.sunPosY);
+    gl.uniform2f(loc.u_parallax ?? null, this.parallaxX, this.parallaxY);
 
     if (this.atmoPaletteDirty || this.atmoFboDirty) {
       gl.uniform4fv(loc.u_bgStart ?? null, u.bgStart);
@@ -3006,6 +3160,13 @@ export class AtmosphereEngine {
       gl.uniform1f(loc.u_windX ?? null, u.windVelocityX);
       gl.uniform1f(loc.u_isSandstorm ?? null, u.isSandstorm);
       gl.uniform1f(loc.u_isIndoor ?? null, u.isIndoor);
+      gl.uniform1f(loc.u_isUnderwater ?? null, u.isUnderwater);
+      gl.uniform1f(loc.u_isVehicle ?? null, u.isVehicle);
+      gl.uniform1f(loc.u_indoorWarmth ?? null, u.indoorWarmth);
+      gl.uniform1f(loc.u_rainbowOpacity ?? null, u.rainbowOpacity);
+      gl.uniform1f(loc.u_eclipseStrength ?? null, u.eclipseStrength);
+      gl.uniform1f(loc.u_bloodMoon ?? null, u.bloodMoon);
+      gl.uniform1f(loc.u_heatHaze ?? null, u.heatHaze);
       gl.uniform1f(loc.u_backdropDarken ?? null, u.backdropDarken);
       this.atmoPaletteDirty = false;
     }
@@ -3403,26 +3564,63 @@ export class AtmosphereEngine {
 
   private emitMoon(u: AtmosphereUniforms, fxProfile: ViewportFxProfile): void {
     const discAlpha = clamp(u.moonlightOpacity * 1.65, 0, 0.96);
-    const coronaAlpha = clamp(u.moonlightOpacity * (0.42 + 0.58 * u.moonIllumination), 0, 0.72);
+    const coronaAlpha = clamp(u.moonlightOpacity * (0.42 + 0.58 * u.moonIllumination), 0, 0.76);
     if (discAlpha < 0.01) return;
 
+    const pxOff = this.parallaxX * 0.008;
+    const pyOff = this.parallaxY * 0.006;
+    const moonX = clamp(u.moonPosX, 0.14, 0.86) + pxOff;
+    const moonY = clamp(u.moonPosY, 0.10, fxProfile.moonY + 0.14) + pyOff;
+    const blood = clamp(u.bloodMoon, 0, 1);
+
+    const discR = lerp(0.93, 0.96, blood);
+    const discG = lerp(0.96, 0.34, blood);
+    const discB = lerp(1.0, 0.24, blood);
+    const corR = lerp(0.66, 0.86, blood);
+    const corG = lerp(0.8, 0.18, blood);
+    const corB = lerp(1.0, 0.16, blood);
+
     this.pushDynamicInstance(
-      fxProfile.moonX,
-      fxProfile.moonY,
+      moonX,
+      moonY,
       fxProfile.moonHalfSizePx,
       fxProfile.moonHalfSizePx,
       0,
       PARTICLE_KIND.MOON,
-      u.moonPhaseFraction,
-      0.93,
-      0.96,
-      1.0,
+      blood > 0.5 ? 0.5 : u.moonPhaseFraction,
+      discR,
+      discG,
+      discB,
       discAlpha,
-      0.66,
-      0.8,
-      1.0,
+      corR,
+      corG,
+      corB,
       coronaAlpha,
     );
+
+    // Optional twin fantasy moon rendered smaller and offset along the night sky arc
+    if (u.secondMoonEnabled > 0.5) {
+      const m2X = clamp(moonX > 0.5 ? moonX - 0.18 : moonX + 0.18, 0.12, 0.88);
+      const m2Y = clamp(moonY + 0.08, 0.12, 0.44);
+      const m2Half = fxProfile.moonHalfSizePx * 0.58;
+      this.pushDynamicInstance(
+        m2X,
+        m2Y,
+        m2Half,
+        m2Half,
+        0,
+        PARTICLE_KIND.MOON,
+        u.secondMoonPhaseFraction,
+        lerp(0.88, 0.94, blood),
+        lerp(0.82, 0.42, blood),
+        lerp(0.98, 0.34, blood),
+        discAlpha * 0.88,
+        lerp(0.72, 0.84, blood),
+        lerp(0.58, 0.24, blood),
+        lerp(0.96, 0.22, blood),
+        coronaAlpha * 0.72,
+      );
+    }
   }
 
   private renderWeatherParticles(
@@ -3640,14 +3838,52 @@ export class AtmosphereEngine {
       }
     }
 
-    // 5. Phenomena sprites (blossoms, embers, fireflies, ashfall, sandstorm)
-    if (u.phenomenonOpacity > 0.01 && phenomenon !== "none" && phenomenon !== "aurora") {
+    // 4b. Rising translucent air bubbles when exposure === "underwater"
+    if (exposure === "underwater") {
+      const bubbleCount = scaledPoolCount(34, fxProfile.particleCountScale, 12);
+      const pxOff = this.parallaxX * 0.015;
+      const pyOff = this.parallaxY * 0.012;
+      for (let k = 0; k < bubbleCount; k += 1) {
+        const b = this.phenomenonParticles[sampledPoolIndex(k, bubbleCount, this.phenomenonParticles.length)];
+        if (dt > 0) {
+          b.y -= (0.045 + b.speedY * 0.85) * dt;
+          b.x += Math.sin(this.elapsedSeconds * 1.9 + b.phase) * 0.018 * dt;
+          if (b.y < -0.06) {
+            b.y = 1.06;
+            b.x = Math.random();
+          }
+          b.x = ((b.x % 1) + 1) % 1;
+        }
+        const rPx = (3.5 + (b.sizePx % 7)) * fxProfile.particleSizeScale;
+        const alpha = clamp(0.28 + b.opacity * 0.48, 0.16, 0.76);
+        this.pushSpriteInstance(
+          b.x + pxOff,
+          b.y + pyOff,
+          rPx,
+          rPx,
+          0,
+          SPRITE_CELL.BUBBLE,
+          0,
+          0,
+          0.74,
+          0.97,
+          1.0,
+          alpha,
+          0.24,
+          0.78,
+          0.92,
+        );
+      }
+    }
+
+    // 5. Phenomena sprites (blossoms, embers, fireflies, ashfall, sandstorm, autumn-leaves, meteor-shower, hail)
+    if (u.phenomenonOpacity > 0.01 && !SHADER_ONLY_PHENOMENA.has(phenomenon)) {
       this.emitPhenomena(u, phenomenon, clientW, clientH, dt, fxProfile);
     }
 
-    // 6. Refractive indoor windowpane droplets + trailing wet rivulets
-    if (u.windowDropletOpacity > 0.01 && exposure === "indoor") {
-      this.emitWindowpane(u, clientH, dt, fxProfile);
+    // 6. Refractive indoor / moving vehicle windowpane droplets + trailing wet rivulets
+    if (u.windowDropletOpacity > 0.01 && (exposure === "indoor" || exposure === "vehicle")) {
+      this.emitWindowpane(u, clientH, dt, fxProfile, exposure === "vehicle");
     }
 
     // 7. Multi-pulse branching plasma lightning bolts
@@ -3724,6 +3960,63 @@ export class AtmosphereEngine {
         if (dt > 0) {
           p.x += vx * dt;
           p.y = (((p.y + vy * dt) % 1) + 1) % 1;
+        }
+      } else if (phenomenon === "autumn-leaves") {
+        vx = u.windVelocityX * 0.062 + Math.sin(this.elapsedSeconds * 1.45 + p.phase) * 0.048;
+        vy = p.speedY * 0.88 + Math.cos(this.elapsedSeconds * 1.9 + p.phase) * 0.014;
+        if (dt > 0) {
+          p.x += vx * dt;
+          p.y += vy * dt;
+          if (p.y > 1.08) {
+            p.y = -0.08;
+            p.x = Math.random();
+          }
+        }
+      } else if (phenomenon === "meteor-shower") {
+        // Only emit periodic shooting stars from a sparse subset of the pool
+        const slotPeriod = 4.5 + (k % 7) * 1.15;
+        const localCycle = (this.elapsedSeconds + p.phase * 1.7) % slotPeriod;
+        const streakDur = 0.72;
+        if (k >= 12 || localCycle > streakDur) continue;
+        const prog = localCycle / streakDur;
+        const env = Math.sin(prog * Math.PI);
+        const startX = 0.14 + ((p.phase * 0.37) % 0.76);
+        const startY = 0.04 + ((p.phase * 0.19) % 0.28);
+        const dirX = (k % 2 === 0 ? 1 : -1) * 0.24;
+        const dirY = 0.16;
+        const cx = startX + dirX * prog + this.parallaxX * 0.008;
+        const cy = startY + dirY * prog + this.parallaxY * 0.006;
+        const angle = Math.atan2(dirY * clientH, dirX * clientW);
+        const lenPx = (52 + (k % 4) * 20) * fxProfile.particleSizeScale;
+        const alpha = clamp(u.phenomenonOpacity * env * 1.1, 0, 0.98);
+        this.pushSpriteInstance(
+          cx,
+          cy,
+          lenPx * 0.5,
+          3.4 * fxProfile.particleSizeScale,
+          angle,
+          SPRITE_CELL.METEOR,
+          0,
+          0,
+          0.95,
+          0.97,
+          1.0,
+          alpha,
+          0.62,
+          0.84,
+          1.0,
+        );
+        continue;
+      } else if (phenomenon === "hail") {
+        vx = u.windVelocityX * 0.14;
+        vy = 0.72 + p.speedY * 3.8;
+        if (dt > 0) {
+          p.x += vx * dt;
+          p.y += vy * dt;
+          if (p.y > 1.06) {
+            p.y = -0.06;
+            p.x = Math.random();
+          }
         }
       } else {
         vx = u.windVelocityX * 0.048 + Math.sin(this.elapsedSeconds * 1.65 + p.phase) * 0.028;
@@ -3829,8 +4122,8 @@ export class AtmosphereEngine {
       } else if (phenomenon === "sandstorm") {
         const alpha = clamp(u.phenomenonOpacity * p.opacity * 0.55, 0.03, 0.62);
         this.pushSpriteInstance(
-          p.x,
-          p.y,
+          p.x + this.parallaxX * 0.016,
+          p.y + this.parallaxY * 0.012,
           p.sizePx * 5.2 * fxProfile.streakWidthScale,
           p.sizePx * 0.42 * fxProfile.particleSizeScale,
           0.04,
@@ -3845,6 +4138,56 @@ export class AtmosphereEngine {
           0.56,
           0.33,
         );
+      } else if (phenomenon === "autumn-leaves") {
+        const spin = this.elapsedSeconds * p.spinSpeed * 1.15 + p.phase;
+        const pitchScale = 0.34 + 0.66 * Math.abs(Math.cos(spin * 0.78));
+        const alpha = clamp(u.phenomenonOpacity * p.opacity * 0.96, 0.06, 0.95);
+        const rPx = p.sizePx * 1.18 * fxProfile.particleSizeScale;
+        // Alternate warm maple tones: crimson, burnt orange, amber gold
+        const tone = k % 3;
+        const rA = tone === 0 ? 0.92 : tone === 1 ? 0.98 : 0.98;
+        const gA = tone === 0 ? 0.24 : tone === 1 ? 0.46 : 0.72;
+        const bA = tone === 0 ? 0.14 : tone === 1 ? 0.12 : 0.18;
+        const rB = tone === 0 ? 0.58 : tone === 1 ? 0.74 : 0.82;
+        const gB = tone === 0 ? 0.12 : tone === 1 ? 0.22 : 0.40;
+        const bB = tone === 0 ? 0.08 : tone === 1 ? 0.08 : 0.10;
+        this.pushSpriteInstance(
+          p.x + this.parallaxX * 0.018,
+          p.y + this.parallaxY * 0.014,
+          rPx,
+          rPx * pitchScale,
+          spin * 0.75,
+          SPRITE_CELL.AUTUMN_LEAF,
+          0,
+          0,
+          rA,
+          gA,
+          bA,
+          alpha,
+          rB,
+          gB,
+          bB,
+        );
+      } else if (phenomenon === "hail") {
+        const alpha = clamp(u.phenomenonOpacity * p.opacity * 1.05, 0.14, 0.96);
+        const rPx = (3.0 + (p.sizePx % 4.5)) * fxProfile.particleSizeScale;
+        this.pushSpriteInstance(
+          p.x + this.parallaxX * 0.014,
+          p.y + this.parallaxY * 0.01,
+          rPx,
+          rPx * 1.12,
+          this.elapsedSeconds * 5.2 + p.phase,
+          SPRITE_CELL.HAIL,
+          0,
+          0,
+          0.94,
+          0.98,
+          1.0,
+          alpha,
+          0.62,
+          0.78,
+          0.94,
+        );
       }
     }
   }
@@ -3854,12 +4197,25 @@ export class AtmosphereEngine {
     clientH: number,
     dt: number,
     fxProfile: ViewportFxProfile,
+    isVehicle = false,
   ): void {
     const activeCount = scaledPoolCount(this.windowDroplets.length, fxProfile.particleCountScale, 10);
+    const pxOff = this.parallaxX * 0.018;
+    const pyOff = this.parallaxY * 0.014;
     for (let k = 0; k < activeCount; k += 1) {
       const drop = this.windowDroplets[sampledPoolIndex(k, activeCount, this.windowDroplets.length)];
       if (dt > 0) {
-        if (drop.pauseTimer > 0) {
+        if (isVehicle) {
+          // Moving vehicle glass: raindrops streak rapidly backward & slightly downward
+          const speedX = 0.28 + drop.speed * 3.4;
+          const speedY = 0.04 + drop.speed * 0.45;
+          drop.x -= speedX * dt;
+          drop.y += speedY * dt;
+          if (drop.x < -0.06 || drop.y > 1.06) {
+            drop.x = 1.04 + Math.random() * 0.06;
+            drop.y = Math.random() * 0.92;
+          }
+        } else if (drop.pauseTimer > 0) {
           drop.pauseTimer -= dt;
         } else {
           drop.y += drop.speed * dt;
@@ -3877,35 +4233,38 @@ export class AtmosphereEngine {
       const alpha = clamp(u.windowDropletOpacity * drop.opacity, 0.04, 0.88);
       const dropRadiusPx = drop.radiusPx * fxProfile.particleSizeScale;
       const trailHalfLenPx =
-        drop.trailLengthPx * 0.5 * fxProfile.particleSizeScale * fxProfile.verticalSpanScale;
+        drop.trailLengthPx * (isVehicle ? 0.85 : 0.5) * fxProfile.particleSizeScale * fxProfile.verticalSpanScale;
       const trailHalfHNorm = trailHalfLenPx / Math.max(1, clientH);
 
-      // Flag bit 2 (`4`) activates higher center readability retention for indoor glass droplets
+      // Flag bit 2 (`4`) activates higher center readability retention for indoor/vehicle glass droplets
       const trailFlags = 4 | (k % 2);
+      const streakAngle = isVehicle ? Math.PI * 0.43 : 0;
+      const trailOffsetX = isVehicle ? trailHalfHNorm * 0.55 : 0;
+      const trailOffsetY = isVehicle ? -trailHalfHNorm * 0.14 : -trailHalfHNorm;
       this.pushSpriteInstance(
-        drop.x,
-        drop.y - trailHalfHNorm,
-        dropRadiusPx * 0.85,
+        drop.x + trailOffsetX + pxOff,
+        drop.y + trailOffsetY + pyOff,
+        dropRadiusPx * (isVehicle ? 0.65 : 0.85),
         trailHalfLenPx,
-        0,
+        streakAngle,
         SPRITE_CELL.WINDOW_TRAIL,
         trailFlags,
         0,
         0.84,
         0.93,
         1.0,
-        alpha * 0.48,
+        alpha * 0.5,
         0.68,
         0.82,
         0.96,
       );
 
       this.pushSpriteInstance(
-        drop.x,
-        drop.y,
-        dropRadiusPx * 1.25,
-        dropRadiusPx * 1.5,
-        0,
+        drop.x + pxOff,
+        drop.y + pyOff,
+        dropRadiusPx * (isVehicle ? 1.45 : 1.25),
+        dropRadiusPx * (isVehicle ? 1.1 : 1.5),
+        streakAngle,
         SPRITE_CELL.WINDOW_DROP,
         4,
         0,
@@ -3977,6 +4336,12 @@ export function updateAtmosphereEngine(
 
 export function triggerAtmosphereLightning(root: HTMLElement, boltPositionPercent: number): void {
   engines.get(root)?.triggerLightning(boltPositionPercent);
+}
+
+export function setAtmosphereParallax(x: number, y: number): void {
+  for (const engine of activeEngines) {
+    engine.setParallaxTarget(x, y);
+  }
 }
 
 export function destroyAtmosphereEngine(root: HTMLElement): void {

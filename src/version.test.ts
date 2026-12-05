@@ -37,6 +37,11 @@ describe("release metadata", () => {
     expect(LUMI_STATE_CAPABILITIES).toContain("phenomenon");
     expect(LUMI_STATE_CAPABILITIES).toContain("visual_tags");
     expect(LUMI_STATE_CAPABILITIES).toContain("ambient_audio");
+    expect(LUMI_STATE_CAPABILITIES).toContain("world_calendar");
+    expect(LUMI_STATE_CAPABILITIES).toContain("climate_rules");
+    expect(LUMI_STATE_CAPABILITIES).toContain("almanac");
+    expect(LUMI_STATE_CAPABILITIES).toContain("sensory_cues");
+    expect(LUMI_STATE_CAPABILITIES).toContain("granular_macros");
     // The original v1 capabilities must not be dropped from the contract.
     expect(LUMI_STATE_CAPABILITIES).toContain("scene_location");
     expect(LUMI_STATE_CAPABILITIES).toContain("calendar_time");

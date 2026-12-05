@@ -6,7 +6,9 @@ import {
   extractJsonObject,
   extractTextFromGenerationResult,
   parseSidecarExtractionResponse,
+  shouldRunSidecarExtraction,
 } from "./sidecar-extractor";
+import { normalizeWorldConfig } from "./world-config";
 import {
   buildMessageWeatherMetadata,
   extractMessageWeatherMetadata,
@@ -235,5 +237,106 @@ describe("sidecar weather extractor", () => {
     const secondPlan = planWeatherTagMigration(migrated);
     expect(secondPlan.patches).toHaveLength(0);
     expect(secondPlan.tagsRemoved).toBe(0);
+  });
+
+  test("evaluates smart, interval, and manual-only sidecar trigger modes cleanly", () => {
+    expect(
+      shouldRunSidecarExtraction({
+        mode: "manual-only",
+        intervalTurns: 2,
+        force: false,
+        hasExistingState: false,
+        assistantTurnsSinceLastSnapshot: 1,
+        latestAssistantContent: "Rain poured down.",
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldRunSidecarExtraction({
+        mode: "manual-only",
+        intervalTurns: 2,
+        force: true,
+        hasExistingState: true,
+        assistantTurnsSinceLastSnapshot: 1,
+        latestAssistantContent: "Hi.",
+      }),
+    ).toBe(true);
+
+    expect(
+      shouldRunSidecarExtraction({
+        mode: "every-n-turns",
+        intervalTurns: 3,
+        force: false,
+        hasExistingState: true,
+        assistantTurnsSinceLastSnapshot: 2,
+        latestAssistantContent: "We keep talking.",
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldRunSidecarExtraction({
+        mode: "every-n-turns",
+        intervalTurns: 3,
+        force: false,
+        hasExistingState: true,
+        assistantTurnsSinceLastSnapshot: 3,
+        latestAssistantContent: "We keep talking.",
+      }),
+    ).toBe(true);
+
+    // Smart mode skips short pure-dialogue turns without scene/time/weather cues
+    expect(
+      shouldRunSidecarExtraction({
+        mode: "smart",
+        intervalTurns: 2,
+        force: false,
+        hasExistingState: true,
+        assistantTurnsSinceLastSnapshot: 1,
+        latestAssistantContent: '"Are you sure about that?" she asked quietly.',
+        latestUserContent: '"Yes, completely."',
+      }),
+    ).toBe(false);
+
+    // Smart mode triggers when a weather, time, or exposure cue appears
+    expect(
+      shouldRunSidecarExtraction({
+        mode: "smart",
+        intervalTurns: 2,
+        force: false,
+        hasExistingState: true,
+        assistantTurnsSinceLastSnapshot: 1,
+        latestAssistantContent: "They stepped outside into the pouring rain.",
+      }),
+    ).toBe(true);
+  });
+
+  test("injects world climate rules, hemisphere, and remembered locations into sidecar prompts", () => {
+    const worldConfig = normalizeWorldConfig({
+      latitude: -35,
+      climateRule: "Perpetual volcanic ash winter; never above 32F",
+    });
+    const messages = buildSidecarExtractionMessages(
+      null,
+      [{ role: "assistant", content: "We reached the Ash Spire." }],
+      {
+        worldConfig,
+        locationMemory: [
+          {
+            location: "Ash Spire",
+            condition: "cloudy",
+            temperature: "22F",
+            palette: "dusk",
+            exposure: "outdoor",
+            phenomenon: "ashfall",
+            lastVisitedDate: "2026-01-14",
+            visits: 2,
+          },
+        ],
+      },
+    );
+    const userMsg = typeof messages[1]?.content === "string" ? messages[1].content : "";
+    expect(userMsg).toContain("Perpetual volcanic ash winter");
+    expect(userMsg).toContain("Southern Hemisphere");
+    expect(userMsg).toContain("Ash Spire (cloudy, 22F, outdoor, ashfall)");
   });
 });

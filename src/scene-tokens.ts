@@ -218,7 +218,7 @@ export function resolveSceneTokens(state: WeatherState, intensity: number): Scen
       break;
   }
 
-  if (phenomenon === "aurora" && exposure !== "underground") {
+  if (phenomenon === "aurora" && exposure !== "underground" && exposure !== "underwater") {
     values.auroraOpacity = 0.56;
     values.glowOpacity = Math.max(values.glowOpacity, 0.16);
   } else if (phenomenon === "sandstorm") {
@@ -227,6 +227,29 @@ export function resolveSceneTokens(state: WeatherState, intensity: number): Scen
     values.phenomenonOpacity = 0.78;
     fogColor = "rgba(214, 168, 112, 0.32)";
     mistColor = "rgba(204, 154, 98, 0.34)";
+  } else if (phenomenon === "eclipse" && exposure !== "underground" && exposure !== "underwater") {
+    values.skyOpacity = Math.max(values.skyOpacity, 0.34);
+    values.glowOpacity = Math.max(values.glowOpacity, 0.38);
+    values.starOpacity = Math.max(values.starOpacity, 0.36);
+    values.phenomenonOpacity = 0.85;
+  } else if (phenomenon === "blood-moon" && exposure !== "underground" && exposure !== "underwater") {
+    values.moonlightOpacity = Math.max(values.moonlightOpacity, 0.58);
+    values.starOpacity = Math.max(values.starOpacity, 0.55);
+    values.phenomenonOpacity = 0.78;
+  } else if (phenomenon === "rainbow" && exposure !== "underground" && exposure !== "underwater") {
+    values.glowOpacity = Math.max(values.glowOpacity, 0.18);
+    values.phenomenonOpacity = 0.72;
+  } else if (phenomenon === "heat-haze" && exposure !== "underground" && exposure !== "underwater") {
+    values.horizonOpacity = Math.max(values.horizonOpacity, 0.28);
+    values.glowOpacity = Math.max(values.glowOpacity, 0.24);
+    values.phenomenonOpacity = 0.74;
+  } else if (phenomenon === "meteor-shower" && exposure !== "underground" && exposure !== "underwater") {
+    values.starOpacity = Math.max(values.starOpacity, state.palette === "night" ? 0.72 : 0.24);
+    values.phenomenonOpacity = 0.82;
+  } else if (phenomenon === "hail") {
+    values.mistOpacity = Math.max(values.mistOpacity, 0.22);
+    values.cloudOpacity = Math.max(values.cloudOpacity, 0.62);
+    values.phenomenonOpacity = 0.86;
   } else if (phenomenon !== "none") {
     values.phenomenonOpacity = 0.68;
   }
@@ -237,12 +260,12 @@ export function resolveSceneTokens(state: WeatherState, intensity: number): Scen
     values.skyOpacity *= 0.86;
     values.beamOpacity *= 0.78;
     values.phenomenonOpacity *= 0.8;
-  } else if (exposure === "indoor") {
-    const rainLike = state.condition === "rain" || state.condition === "storm";
+  } else if (exposure === "indoor" || exposure === "vehicle") {
+    const rainLike = state.condition === "rain" || state.condition === "storm" || phenomenon === "hail";
     const frostLike = state.condition === "snow" || state.condition === "fog";
-    values.windowDropletOpacity = rainLike ? 0.68 : frostLike ? 0.28 : 0;
-    values.rainOpacity *= 0.22;
-    values.snowOpacity *= 0.26;
+    values.windowDropletOpacity = rainLike ? (exposure === "vehicle" ? 0.78 : 0.68) : frostLike ? 0.28 : 0;
+    values.rainOpacity *= exposure === "vehicle" ? 0.34 : 0.22;
+    values.snowOpacity *= exposure === "vehicle" ? 0.36 : 0.26;
     values.cloudOpacity *= 0.42;
     values.skyOpacity *= 0.52;
     values.fogOpacity *= 0.32;
@@ -251,7 +274,7 @@ export function resolveSceneTokens(state: WeatherState, intensity: number): Scen
     values.moonlightOpacity *= 0.62;
     values.flashOpacity *= 0.45;
     values.auroraOpacity *= 0.5;
-    values.phenomenonOpacity *= 0.32;
+    values.phenomenonOpacity *= exposure === "vehicle" ? 0.44 : 0.32;
   } else if (exposure === "underground") {
     values.skyOpacity = 0.04;
     values.glowOpacity = 0.04;
@@ -271,18 +294,58 @@ export function resolveSceneTokens(state: WeatherState, intensity: number): Scen
     values.phenomenonOpacity = phenomenon === "embers" || phenomenon === "fireflies" || phenomenon === "ashfall"
       ? values.phenomenonOpacity * 0.85
       : 0;
+  } else if (exposure === "underwater") {
+    values.skyOpacity = 0.26;
+    values.glowOpacity = 0.16;
+    values.beamOpacity = 0.18;
+    values.cloudOpacity = 0;
+    values.horizonOpacity = 0.14;
+    values.mistOpacity = 0.22;
+    values.fogOpacity = 0.14;
+    values.rainOpacity = 0;
+    values.snowOpacity = 0;
+    values.moteOpacity = 0.32;
+    values.starOpacity = 0;
+    values.moonlightOpacity = 0;
+    values.flashOpacity = 0;
+    values.auroraOpacity = 0;
+    values.windowDropletOpacity = 0;
+    values.phenomenonOpacity = phenomenon === "fireflies" ? values.phenomenonOpacity * 0.65 : 0;
+    fogColor = "rgba(22, 118, 146, 0.30)";
+    mistColor = "rgba(18, 92, 124, 0.34)";
   }
 
   const detailScale = clamp(0.82 + baseIntensity * 0.28, 0.75, 1.18);
   const atmosphereScale = clamp(0.92 + baseIntensity * 0.24, 0.84, 1.2);
 
+  const resolvedPalette =
+    exposure === "underwater"
+      ? {
+          start: "#062a3e",
+          mid: "#0a4c68",
+          end: "#14758c",
+          glow: "rgba(92, 224, 236, 0.62)",
+          beam: "rgba(118, 238, 245, 0.46)",
+          horizon: "rgba(12, 64, 90, 0.48)",
+        }
+      : phenomenon === "eclipse" && exposure !== "underground"
+        ? {
+            start: "#070b18",
+            mid: "#151d34",
+            end: "#422a38",
+            glow: "rgba(255, 206, 134, 0.82)",
+            beam: "rgba(255, 198, 138, 0.36)",
+            horizon: "rgba(182, 92, 64, 0.42)",
+          }
+        : palette;
+
   return {
-    bgStart: palette.start,
-    bgMid: palette.mid,
-    bgEnd: palette.end,
-    glow: palette.glow,
-    beamColor: palette.beam,
-    horizonColor: palette.horizon,
+    bgStart: resolvedPalette.start,
+    bgMid: resolvedPalette.mid,
+    bgEnd: resolvedPalette.end,
+    glow: resolvedPalette.glow,
+    beamColor: resolvedPalette.beam,
+    horizonColor: resolvedPalette.horizon,
     cloudCore,
     cloudEdge,
     fogColor,
@@ -297,7 +360,7 @@ export function resolveSceneTokens(state: WeatherState, intensity: number): Scen
     rainOpacity: values.rainOpacity * detailScale,
     snowOpacity: values.snowOpacity * detailScale,
     moteOpacity:
-      exposure === "underground"
+      exposure === "underground" || exposure === "underwater"
         ? values.moteOpacity * detailScale
         : state.condition === "clear" && baseIntensity > 0.48
           ? values.moteOpacity * detailScale

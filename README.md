@@ -14,11 +14,14 @@ It is built for story-driven use, not live forecast data. The model controls the
 - Story sync mode driven by hidden inline weather tags
 - Manual lock mode for overriding the current scene per chat
 - Optional multi-day forecast strip projected from the hidden weather tag
-- Indoor, sheltered, and underground **exposure awareness** with windowpane condensation & rain rivulets when indoors
-- Secondary **atmospheric phenomena** (`aurora`, `blossoms`, `embers`, `ashfall`, `fireflies`, `sandstorm`)
-- Astronomical **lunar phase model** calculated from the story calendar date (`new`, `waxing-crescent`, `first-quarter`, `waxing-gibbous`, `full`, `waning-gibbous`, `last-quarter`, `waning-crescent`) that modulates night starlight and moonbeams
-- Zero-asset **procedural WebAudio soundscape synthesizer** with living, never-looping layers: gusting wind with whistle and sand grit, swelling rain with individually synthesized droplets and window taps, ember pops, aurora/firefly chimes, crickets and birdsong, cave drips, distance-modelled thunder (crack, rolling rumble), convolution reverb, and automatic low-pass wall/shelter occlusion
-- Image-generation **visual prompt macro** (`{{weather_visual_tags}}`)
+- Indoor, sheltered, underground, underwater, and moving-vehicle **exposure awareness** with windowpane condensation/streaking rain, cozy indoor hearth glow, and ocean caustics
+- Secondary **atmospheric phenomena** (`aurora`, `blossoms`, `embers`, `ashfall`, `fireflies`, `sandstorm`, `autumn-leaves`, `meteor-shower`, `rainbow`, `eclipse`, `blood-moon`, `heat-haze`, `hail`)
+- Dynamic **solar & lunar sky arcs** sweeping across the sky from story time and latitude, with optional **twin fantasy moons**
+- Per-chat **world calendar & climate rules** (Gregorian, Day Counter, Fantasy Months, Stardate, hemisphere/latitude selection, climate constraints, and per-location climate memory)
+- Chronological **Weather Chronicle (Almanac)** timeline with elapsed days and one-click scene lock/restore
+- Quick **story time-stepper** (`+15m`, `+1h`, `+6h`, `Next dawn`, `+1d`) and clickable forecast day jumps
+- **Change-aware sensory cues**, configurable **smart sidecar trigger cadence**, and **granular prompt macros** (`{{weather_location}}`, `{{weather_date}}`, `{{weather_time}}`, `{{weather_temp}}`, `{{weather_condition}}`, `{{weather_moon}}`, `{{weather_sunrise}}`, `{{weather_sunset}}`, `{{weather_days_elapsed}}`, `{{weather_forecast}}`, `{{weather_visual_tags}}`)
+- Subtle pointer & scroll **depth parallax** (respects reduced motion)
 - Scene changes blend between palettes and effects instead of swapping instantly
 - Per-chat persistence for story state and manual overrides
 - Prompt macros for reliable prompt-side weather tag generation

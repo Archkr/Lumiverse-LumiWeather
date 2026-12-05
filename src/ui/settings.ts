@@ -16,9 +16,13 @@ import {
 } from "../shared";
 import type {
   ConnectionProfileSummary,
+  LocationClimateMemoryEntry,
+  SidecarTriggerMode,
   SoundVolumeChannel,
   SoundscapeBiomeOverride,
   SoundscapeHearthMode,
+  WeatherAlmanac,
+  WeatherCalendarMode,
   WeatherCondition,
   WeatherExposure,
   WeatherPalette,
@@ -26,9 +30,20 @@ import type {
   WeatherPrefs,
   WeatherSeason,
   WeatherState,
+  WeatherTimeStep,
   WeatherTrackingMode,
   WeatherWindDirection,
+  WeatherWorldConfig,
 } from "../types";
+import { formatSolarHour, resolveSolarArc } from "../time-utils";
+import { DEFAULT_WORLD_CONFIG, LATITUDE_PRESETS, formatWorldDate } from "../world-config";
+
+function formatLabelWords(raw: string): string {
+  return raw
+    .split("-")
+    .map((part) => (part ? `${part[0]!.toUpperCase()}${part.slice(1)}` : ""))
+    .join(" ");
+}
 
 const CONDITIONS: WeatherCondition[] = ["clear", "cloudy", "rain", "storm", "snow", "fog"];
 const PALETTES: WeatherPalette[] = ["dawn", "day", "dusk", "night", "storm", "mist", "snow"];
@@ -47,6 +62,9 @@ export interface SettingsUI {
       extractionDetail?: string;
       migrationStatus?: "idle" | "running" | "done" | "error";
       migrationDetail?: string;
+      worldConfig?: WeatherWorldConfig;
+      locationMemory?: LocationClimateMemoryEntry[];
+      almanac?: WeatherAlmanac;
     },
   ): void;
   reportError(message: string): void;
@@ -385,9 +403,52 @@ export function createSettingsUI(
   sidecarStatusCopy.className = "weather-settings-section-copy";
   sidecarStatusCopy.hidden = true;
 
+  const sidecarTriggerSelect = document.createElement("select");
+  sidecarTriggerSelect.className = "weather-settings-select";
+  sidecarTriggerSelect.innerHTML = `
+    <option value="every-turn">Every assistant turn</option>
+    <option value="smart">Smart skip (skip short pure dialogue)</option>
+    <option value="every-n-turns">Every N assistant turns</option>
+    <option value="manual-only">Manual only (Analyze button)</option>
+  `;
+  sidecarTriggerSelect.addEventListener("change", () => {
+    sendToBackend({
+      type: "save_prefs",
+      prefs: { sidecarTriggerMode: sidecarTriggerSelect.value as SidecarTriggerMode },
+    });
+  });
+  const sidecarTriggerLabel = createLabeledInput("Extraction cadence", sidecarTriggerSelect);
+
+  const sidecarIntervalInput = document.createElement("input");
+  sidecarIntervalInput.type = "number";
+  sidecarIntervalInput.className = "weather-settings-input";
+  sidecarIntervalInput.min = "2";
+  sidecarIntervalInput.max = "10";
+  sidecarIntervalInput.step = "1";
+  sidecarIntervalInput.value = "2";
+  sidecarIntervalInput.addEventListener("change", () => {
+    const val = Math.min(10, Math.max(2, Math.round(Number(sidecarIntervalInput.value) || 2)));
+    sidecarIntervalInput.value = String(val);
+    sendToBackend({ type: "save_prefs", prefs: { sidecarIntervalTurns: val } });
+  });
+  const sidecarIntervalLabel = createLabeledInput("Extract every N turns", sidecarIntervalInput);
+
+  const sensoryCuesLabel = document.createElement("label");
+  sensoryCuesLabel.className = "weather-settings-label";
+  sensoryCuesLabel.textContent = "Include sensory & shift cues in prompt";
+  const sensoryCuesToggle = document.createElement("input");
+  sensoryCuesToggle.type = "checkbox";
+  sensoryCuesToggle.className = "weather-settings-checkbox";
+  sensoryCuesToggle.addEventListener("change", () => {
+    sendToBackend({ type: "save_prefs", prefs: { includeSensoryCues: sensoryCuesToggle.checked } });
+  });
+  sensoryCuesLabel.appendChild(sensoryCuesToggle);
+
   sidecarGroup.appendChild(sidecarCopy);
   sidecarGroup.appendChild(sidecarConnectionLabel);
   sidecarGroup.appendChild(sidecarModelField);
+  sidecarGroup.appendChild(sidecarTriggerLabel);
+  sidecarGroup.appendChild(sidecarIntervalLabel);
   sidecarGroup.appendChild(sidecarActions);
   sidecarGroup.appendChild(migrateTagsButton);
   sidecarGroup.appendChild(sidecarStatusCopy);
@@ -420,9 +481,14 @@ export function createSettingsUI(
 
   promptOptional.appendChild(promptOptionalLabel);
   promptOptional.appendChild(promptOptionalCopy);
-  promptOptional.appendChild(createCodeBlock("{{weather_visual_tags}}\n{{weather_state}}\n{{weather_format}}"));
+  promptOptional.appendChild(
+    createCodeBlock(
+      "{{weather_visual_tags}}\n{{weather_location}} · {{weather_date}} · {{weather_time}} · {{weather_temp}}\n{{weather_condition}} · {{weather_summary}} · {{weather_season}} · {{weather_exposure}}\n{{weather_phenomenon}} · {{weather_moon}} · {{weather_sunrise}} · {{weather_sunset}}\n{{weather_days_elapsed}} · {{weather_forecast}}",
+    ),
+  );
 
   promptSection.body.appendChild(trackingModeLabel);
+  promptSection.body.appendChild(sensoryCuesLabel);
   promptSection.body.appendChild(sidecarGroup);
   promptSection.body.appendChild(promptRecommended);
   promptSection.body.appendChild(promptOptional);
@@ -450,6 +516,28 @@ export function createSettingsUI(
     sendToBackend({ type: "save_prefs", prefs: { lightningFlashEnabled: lightningToggle.checked } });
   });
   lightningLabel.appendChild(lightningToggle);
+
+  const indoorWarmthLabel = document.createElement("label");
+  indoorWarmthLabel.className = "weather-settings-label";
+  indoorWarmthLabel.textContent = "Indoor hearth glow";
+  const indoorWarmthToggle = document.createElement("input");
+  indoorWarmthToggle.type = "checkbox";
+  indoorWarmthToggle.className = "weather-settings-checkbox";
+  indoorWarmthToggle.addEventListener("change", () => {
+    sendToBackend({ type: "save_prefs", prefs: { indoorWarmthEnabled: indoorWarmthToggle.checked } });
+  });
+  indoorWarmthLabel.appendChild(indoorWarmthToggle);
+
+  const parallaxLabel = document.createElement("label");
+  parallaxLabel.className = "weather-settings-label";
+  parallaxLabel.textContent = "Subtle depth parallax";
+  const parallaxToggle = document.createElement("input");
+  parallaxToggle.type = "checkbox";
+  parallaxToggle.className = "weather-settings-checkbox";
+  parallaxToggle.addEventListener("change", () => {
+    sendToBackend({ type: "save_prefs", prefs: { parallaxEnabled: parallaxToggle.checked } });
+  });
+  parallaxLabel.appendChild(parallaxToggle);
 
   const soundLabel = document.createElement("label");
   soundLabel.className = "weather-settings-label";
@@ -734,6 +822,8 @@ export function createSettingsUI(
 
   effectsSection.body.appendChild(effectsLabel);
   effectsSection.body.appendChild(lightningLabel);
+  effectsSection.body.appendChild(indoorWarmthLabel);
+  effectsSection.body.appendChild(parallaxLabel);
   soundSection.body.appendChild(soundLabel);
   soundSection.body.appendChild(soundWarmthLabel);
   soundSection.body.appendChild(soundBiomeLabel);
@@ -851,13 +941,13 @@ export function createSettingsUI(
   const exposureSelect = document.createElement("select");
   exposureSelect.className = "weather-settings-select";
   exposureSelect.innerHTML = WEATHER_EXPOSURES.map(
-    (exposure) => `<option value="${exposure}">${exposure.charAt(0).toUpperCase()}${exposure.slice(1)}</option>`,
+    (exposure) => `<option value="${exposure}">${formatLabelWords(exposure)}</option>`,
   ).join("");
 
   const phenomenonSelect = document.createElement("select");
   phenomenonSelect.className = "weather-settings-select";
   phenomenonSelect.innerHTML = WEATHER_PHENOMENA.map(
-    (phenomenon) => `<option value="${phenomenon}">${phenomenon.charAt(0).toUpperCase()}${phenomenon.slice(1)}</option>`,
+    (phenomenon) => `<option value="${phenomenon}">${formatLabelWords(phenomenon)}</option>`,
   ).join("");
 
   const windControls = document.createElement("div");
@@ -1118,15 +1208,223 @@ export function createSettingsUI(
   manualActions.appendChild(applyButton);
   manualActions.appendChild(resumeButton);
 
+  const timeStepRow = document.createElement("div");
+  timeStepRow.className = "weather-settings-stepper-row";
+  const timeStepButtons: HTMLButtonElement[] = [];
+  const manualSteps: Array<{ step: WeatherTimeStep; label: string }> = [
+    { step: "+15m", label: "+15m" },
+    { step: "+1h", label: "+1h" },
+    { step: "+6h", label: "+6h" },
+    { step: "next-dawn", label: "Next dawn" },
+    { step: "next-day", label: "+1 day" },
+  ];
+  for (const item of manualSteps) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "weather-settings-button weather-settings-stepper-btn";
+    btn.textContent = item.label;
+    btn.addEventListener("click", () => {
+      manualDraftDirty = false;
+      sendToBackend({ type: "step_time", step: item.step });
+    });
+    timeStepButtons.push(btn);
+    timeStepRow.appendChild(btn);
+  }
+
   manualCard.appendChild(manualHeader);
   manualCard.appendChild(manualHint);
   manualCard.appendChild(manualError);
   manualCard.appendChild(manualToggleLabel);
+  manualCard.appendChild(timeStepRow);
   manualCard.appendChild(presetGrid);
   manualCard.appendChild(manualGrid);
   manualCard.appendChild(forecastFieldLabel);
   manualCard.appendChild(sceneIntensityLabel);
   manualCard.appendChild(manualActions);
+
+  // Per-chat World, Calendar & Climate section
+  const worldSection = createSection(
+    "World, calendar & climate",
+    "Configure hemisphere/latitude, fictional calendars, twin moons, and climate rules for this chat.",
+  );
+
+  let worldDraftDirty = false;
+  const markWorldDirty = () => {
+    worldDraftDirty = true;
+  };
+
+  const latitudePresetSelect = document.createElement("select");
+  latitudePresetSelect.className = "weather-settings-select";
+  latitudePresetSelect.innerHTML = [
+    ...LATITUDE_PRESETS.map((p) => `<option value="${p.latitude}">${p.label}</option>`),
+    `<option value="custom">Custom latitude…</option>`,
+  ].join("");
+
+  const latitudeInput = document.createElement("input");
+  latitudeInput.type = "number";
+  latitudeInput.className = "weather-settings-input";
+  latitudeInput.min = "-89";
+  latitudeInput.max = "89";
+  latitudeInput.step = "1";
+  latitudeInput.value = String(DEFAULT_WORLD_CONFIG.latitude);
+  latitudeInput.addEventListener("input", () => {
+    markWorldDirty();
+    const matched = LATITUDE_PRESETS.find((p) => Math.abs(p.latitude - Number(latitudeInput.value)) < 0.5);
+    latitudePresetSelect.value = matched ? String(matched.latitude) : "custom";
+  });
+  latitudePresetSelect.addEventListener("change", () => {
+    markWorldDirty();
+    if (latitudePresetSelect.value !== "custom") {
+      latitudeInput.value = latitudePresetSelect.value;
+    }
+  });
+
+  const calendarModeSelect = document.createElement("select");
+  calendarModeSelect.className = "weather-settings-select";
+  calendarModeSelect.innerHTML = `
+    <option value="gregorian">Gregorian (YYYY-MM-DD)</option>
+    <option value="day-counter">Day Counter (Day 1, Day 2…)</option>
+    <option value="fantasy">Fantasy Months (e.g. 15 Frostfall)</option>
+    <option value="stardate">Stardate (SD 2026.040)</option>
+  `;
+  calendarModeSelect.addEventListener("change", markWorldDirty);
+
+  const calendarEraInput = document.createElement("input");
+  calendarEraInput.type = "text";
+  calendarEraInput.className = "weather-settings-input";
+  calendarEraInput.placeholder = "Optional era / prefix (e.g. Age of Ash)";
+  calendarEraInput.maxLength = 48;
+  calendarEraInput.addEventListener("input", markWorldDirty);
+
+  const lunarCycleInput = document.createElement("input");
+  lunarCycleInput.type = "number";
+  lunarCycleInput.className = "weather-settings-input";
+  lunarCycleInput.min = "4";
+  lunarCycleInput.max = "120";
+  lunarCycleInput.step = "0.5";
+  lunarCycleInput.value = String(DEFAULT_WORLD_CONFIG.lunarCycleDays);
+  lunarCycleInput.addEventListener("input", markWorldDirty);
+
+  const secondMoonToggle = document.createElement("input");
+  secondMoonToggle.type = "checkbox";
+  secondMoonToggle.className = "weather-settings-checkbox";
+  secondMoonToggle.addEventListener("change", markWorldDirty);
+  const secondMoonLabel = createLabeledInput("Enable twin fantasy moon", secondMoonToggle);
+
+  const secondMoonCycleInput = document.createElement("input");
+  secondMoonCycleInput.type = "number";
+  secondMoonCycleInput.className = "weather-settings-input";
+  secondMoonCycleInput.min = "4";
+  secondMoonCycleInput.max = "120";
+  secondMoonCycleInput.step = "0.5";
+  secondMoonCycleInput.value = String(DEFAULT_WORLD_CONFIG.secondMoonCycleDays);
+  secondMoonCycleInput.addEventListener("input", markWorldDirty);
+  const secondMoonCycleLabel = createLabeledInput("Second moon cycle (days)", secondMoonCycleInput);
+
+  const climateRuleInput = document.createElement("textarea");
+  climateRuleInput.className = "weather-settings-textarea";
+  climateRuleInput.rows = 2;
+  climateRuleInput.maxLength = 240;
+  climateRuleInput.placeholder = "Optional world climate constraint (e.g. Perpetual volcanic winter; ashfall instead of snow; temperatures below 32F)";
+  climateRuleInput.addEventListener("input", markWorldDirty);
+
+  const worldGrid = document.createElement("div");
+  worldGrid.className = "weather-settings-manual-grid";
+  worldGrid.appendChild(createLabeledInput("Hemisphere / region", latitudePresetSelect));
+  worldGrid.appendChild(createLabeledInput("Latitude (°N / -°S)", latitudeInput));
+  worldGrid.appendChild(createLabeledInput("Calendar display", calendarModeSelect));
+  worldGrid.appendChild(createLabeledInput("Era / prefix label", calendarEraInput));
+  worldGrid.appendChild(createLabeledInput("Lunar cycle (days)", lunarCycleInput));
+  worldGrid.appendChild(secondMoonCycleLabel);
+
+  const worldActions = document.createElement("div");
+  worldActions.className = "weather-settings-actions";
+
+  const saveWorldButton = document.createElement("button");
+  saveWorldButton.type = "button";
+  saveWorldButton.className = "weather-settings-button weather-settings-button-primary";
+  saveWorldButton.textContent = "Save world settings";
+  saveWorldButton.addEventListener("click", () => {
+    worldDraftDirty = false;
+    sendToBackend({
+      type: "save_world_config",
+      config: {
+        latitude: Number(latitudeInput.value),
+        calendarMode: calendarModeSelect.value as WeatherCalendarMode,
+        calendarEraLabel: calendarEraInput.value,
+        lunarCycleDays: Number(lunarCycleInput.value),
+        secondMoonEnabled: secondMoonToggle.checked,
+        secondMoonCycleDays: Number(secondMoonCycleInput.value),
+        climateRule: climateRuleInput.value,
+      },
+    });
+  });
+  worldActions.appendChild(saveWorldButton);
+
+  const locationMemoryWrap = document.createElement("div");
+  locationMemoryWrap.className = "weather-settings-copy-group";
+  const locationMemoryHeader = document.createElement("div");
+  locationMemoryHeader.className = "weather-settings-model-header";
+  const locationMemoryTitle = document.createElement("span");
+  locationMemoryTitle.className = "weather-settings-label";
+  locationMemoryTitle.textContent = "Remembered locations in this chat";
+  const clearLocationsButton = document.createElement("button");
+  clearLocationsButton.type = "button";
+  clearLocationsButton.className = "weather-settings-link-btn";
+  clearLocationsButton.textContent = "Clear memory";
+  clearLocationsButton.addEventListener("click", () => {
+    sendToBackend({ type: "clear_location_memory" });
+  });
+  locationMemoryHeader.appendChild(locationMemoryTitle);
+  locationMemoryHeader.appendChild(clearLocationsButton);
+  const locationMemoryList = document.createElement("div");
+  locationMemoryList.className = "weather-settings-location-chips";
+  locationMemoryWrap.appendChild(locationMemoryHeader);
+  locationMemoryWrap.appendChild(locationMemoryList);
+
+  worldSection.body.appendChild(worldGrid);
+  worldSection.body.appendChild(secondMoonLabel);
+  worldSection.body.appendChild(createLabeledInput("World climate rule", climateRuleInput));
+  worldSection.body.appendChild(worldActions);
+  worldSection.body.appendChild(locationMemoryWrap);
+
+  // Per-chat Weather Chronicle / Almanac section
+  const almanacSection = createSection(
+    "Weather chronicle (Almanac)",
+    "Timeline of weather shifts, travel, and elapsed days across this chat. Click Lock to restore any past scene.",
+  );
+  const almanacMetaRow = document.createElement("div");
+  almanacMetaRow.className = "weather-settings-almanac-meta";
+  const almanacStats = document.createElement("span");
+  almanacStats.className = "weather-settings-section-copy";
+  const refreshAlmanacButton = document.createElement("button");
+  refreshAlmanacButton.type = "button";
+  refreshAlmanacButton.className = "weather-settings-link-btn";
+  refreshAlmanacButton.textContent = "Refresh";
+  refreshAlmanacButton.addEventListener("click", () => {
+    sendToBackend({ type: "request_almanac" });
+  });
+  almanacMetaRow.appendChild(almanacStats);
+  almanacMetaRow.appendChild(refreshAlmanacButton);
+
+  const almanacList = document.createElement("div");
+  almanacList.className = "weather-settings-almanac-list";
+  almanacSection.body.appendChild(almanacMetaRow);
+  almanacSection.body.appendChild(almanacList);
+
+  const worldFields: Array<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | HTMLButtonElement> = [
+    latitudePresetSelect,
+    latitudeInput,
+    calendarModeSelect,
+    calendarEraInput,
+    lunarCycleInput,
+    secondMoonToggle,
+    secondMoonCycleInput,
+    climateRuleInput,
+    saveWorldButton,
+    clearLocationsButton,
+    refreshAlmanacButton,
+  ];
 
   const resetButton = document.createElement("button");
   resetButton.type = "button";
@@ -1145,6 +1443,8 @@ export function createSettingsUI(
 
   body.appendChild(preview);
   body.appendChild(promptSection.section);
+  body.appendChild(worldSection.section);
+  body.appendChild(almanacSection.section);
   body.appendChild(controlDeck);
   body.appendChild(manualCard);
   body.appendChild(resetButton);
@@ -1153,12 +1453,15 @@ export function createSettingsUI(
   root.appendChild(body);
 
   let lastConnectionsSignature = "";
+  let lastLocationMemorySig = "";
+  let lastAlmanacSig = "";
 
   return {
     root,
     sync(prefs, state, statusOverride, chatId, options) {
       if (chatId !== currentChatId) {
         manualDraftDirty = false;
+        worldDraftDirty = false;
         clearManualError();
         currentChatId = chatId;
       }
@@ -1268,6 +1571,13 @@ export function createSettingsUI(
 
       effectsToggle.checked = prefs.effectsEnabled;
       lightningToggle.checked = prefs.lightningFlashEnabled;
+      indoorWarmthToggle.checked = prefs.indoorWarmthEnabled !== false;
+      parallaxToggle.checked = prefs.parallaxEnabled !== false;
+      sensoryCuesToggle.checked = prefs.includeSensoryCues !== false;
+      const triggerMode: SidecarTriggerMode = prefs.sidecarTriggerMode ?? "every-turn";
+      sidecarTriggerSelect.value = triggerMode;
+      sidecarIntervalInput.value = String(prefs.sidecarIntervalTurns ?? 2);
+      sidecarIntervalLabel.hidden = triggerMode !== "every-n-turns";
       soundToggle.checked = Boolean(prefs.soundEnabled);
       soundWarmthToggle.checked = prefs.soundWarmthEnabled !== false;
       soundBiomeSelect.value = prefs.soundBiomeOverride ?? "auto";
@@ -1307,7 +1617,87 @@ export function createSettingsUI(
       applyButton.disabled = !chatAvailable;
       resumeButton.disabled = !chatAvailable || !state || state.source === "story";
       for (const button of presetButtons.values()) button.disabled = !chatAvailable;
+      for (const button of timeStepButtons) button.disabled = !chatAvailable;
       for (const field of manualFields) field.disabled = !chatAvailable;
+      for (const field of worldFields) field.disabled = !chatAvailable;
+
+      const worldConfig = options?.worldConfig ?? DEFAULT_WORLD_CONFIG;
+      if (!worldDraftDirty) {
+        latitudeInput.value = String(worldConfig.latitude);
+        const matchedLat = LATITUDE_PRESETS.find((p) => Math.abs(p.latitude - worldConfig.latitude) < 0.5);
+        latitudePresetSelect.value = matchedLat ? String(matchedLat.latitude) : "custom";
+        calendarModeSelect.value = worldConfig.calendarMode;
+        calendarEraInput.value = worldConfig.calendarEraLabel;
+        lunarCycleInput.value = String(worldConfig.lunarCycleDays);
+        secondMoonToggle.checked = worldConfig.secondMoonEnabled;
+        secondMoonCycleInput.value = String(worldConfig.secondMoonCycleDays);
+        climateRuleInput.value = worldConfig.climateRule;
+      }
+      secondMoonCycleLabel.hidden = !secondMoonToggle.checked;
+
+      const locationMemory = options?.locationMemory ?? [];
+      const locSig = locationMemory.map((l) => `${l.location}:${l.condition}:${l.temperature}:${l.visits}`).join("|");
+      if (locSig !== lastLocationMemorySig) {
+        lastLocationMemorySig = locSig;
+        locationMemoryList.replaceChildren();
+        clearLocationsButton.hidden = locationMemory.length === 0;
+        if (locationMemory.length === 0) {
+          const empty = document.createElement("span");
+          empty.className = "weather-settings-section-copy";
+          empty.textContent = "Locations visited in this chat will be remembered automatically.";
+          locationMemoryList.appendChild(empty);
+        } else {
+          for (const entry of locationMemory) {
+            const chip = document.createElement("span");
+            chip.className = "weather-settings-location-chip";
+            chip.textContent = `${entry.location} · ${entry.condition} ${formatTemperatureForUnit(entry.temperature, prefs.temperatureUnit)}`;
+            chip.title = `Visited ${entry.visits} time${entry.visits === 1 ? "" : "s"}${entry.lastVisitedDate ? ` · Last: ${entry.lastVisitedDate}` : ""}`;
+            locationMemoryList.appendChild(chip);
+          }
+        }
+      }
+
+      const almanac = options?.almanac;
+      const almanacEntries = almanac?.entries ?? [];
+      const almanacSig = `${prefs.temperatureUnit}|${almanac?.daysElapsed ?? 0}|${almanacEntries
+        .map((e) => `${e.date}:${e.time}:${e.location}:${e.condition}:${e.temperature}:${e.deltaSummary}`)
+        .join("|")}`;
+      if (almanacSig !== lastAlmanacSig) {
+        lastAlmanacSig = almanacSig;
+        almanacStats.textContent = almanacEntries.length > 0
+          ? `${almanac?.daysElapsed ?? 0} day${(almanac?.daysElapsed ?? 0) === 1 ? "" : "s"} elapsed · ${almanac?.locationsVisited.length ?? 0} location${(almanac?.locationsVisited.length ?? 0) === 1 ? "" : "s"} · ${almanacEntries.length} shift${almanacEntries.length === 1 ? "" : "s"}`
+          : "No weather transitions recorded in this chat yet.";
+        almanacList.replaceChildren();
+        for (const entry of [...almanacEntries].reverse()) {
+          const row = document.createElement("div");
+          row.className = "weather-settings-almanac-row";
+
+          const main = document.createElement("div");
+          main.className = "weather-settings-almanac-main";
+          const top = document.createElement("div");
+          top.className = "weather-settings-almanac-top";
+          top.textContent = `${entry.displayDate} · ${entry.time} — ${entry.location}`;
+          const sub = document.createElement("div");
+          sub.className = "weather-settings-almanac-sub";
+          sub.textContent = `${entry.condition} ${formatTemperatureForUnit(entry.temperature, prefs.temperatureUnit)} · ${entry.deltaSummary}`;
+          main.appendChild(top);
+          main.appendChild(sub);
+
+          const lockBtn = document.createElement("button");
+          lockBtn.type = "button";
+          lockBtn.className = "weather-settings-link-btn";
+          lockBtn.textContent = "Lock";
+          lockBtn.title = "Lock this chat to this historical scene";
+          lockBtn.addEventListener("click", () => {
+            manualDraftDirty = false;
+            sendToBackend({ type: "set_manual_state", state: { ...entry.state, source: "manual" } });
+          });
+
+          row.appendChild(main);
+          row.appendChild(lockBtn);
+          almanacList.appendChild(row);
+        }
+      }
 
       const displayTemperature = state ? formatTemperatureForUnit(state.temperature, prefs.temperatureUnit) : "";
 
@@ -1322,10 +1712,12 @@ export function createSettingsUI(
         ? `${state.source === "manual" ? "manual" : "story"} / ${state.condition} ${displayTemperature} · synced ${formatRelativeTime(state.updatedAt)}`
         : "Waiting for LumiWeather");
 
-      const lunar = state ? resolveLunarPhase(state.date, state.time) : null;
+      const lunar = state ? resolveLunarPhase(state.date, state.time, worldConfig.lunarCycleDays) : null;
+      const solar = state ? resolveSolarArc(state.date, state.time, worldConfig.latitude) : null;
+      const displayDate = state ? formatWorldDate(state.date, worldConfig, almanac?.firstDate) : "";
       previewValue.textContent = state
         ? [
-            `${state.location} | ${state.date} at ${state.time} | ${displayTemperature} | ${state.summary} | ${state.wind}${state.windDirection === "none" ? "" : ` from ${state.windDirection}`} | ${state.exposure ?? "outdoor"}${state.phenomenon && state.phenomenon !== "none" ? ` · ${state.phenomenon}` : ""}${lunar ? ` | ${lunar.label}` : ""} | placement ${prefs.layerMode}`,
+            `${state.location} | ${displayDate} at ${state.time} | ${displayTemperature} | ${state.summary} | ${state.wind}${state.windDirection === "none" ? "" : ` from ${state.windDirection}`} | ${state.exposure ?? "outdoor"}${state.phenomenon && state.phenomenon !== "none" ? ` · ${formatLabelWords(state.phenomenon)}` : ""}${lunar ? ` | ${lunar.label}` : ""}${solar ? ` | ☀ ${formatSolarHour(solar.sunriseHour, solar.polar)}–${formatSolarHour(solar.sunsetHour, solar.polar)}` : ""} | placement ${prefs.layerMode}`,
             state.forecast.length > 0
               ? `Outlook: ${state.forecast.map((entry) => formatForecastEntry({ ...entry, temperature: formatTemperatureForUnit(entry.temperature, prefs.temperatureUnit) })).join(" | ")}`
               : "",

@@ -12,12 +12,61 @@ import {
 } from "./shared";
 import { stripWeatherStateTags } from "./tag-utils";
 import { seasonFromStoryDate } from "./time-utils";
-import type { WeatherState } from "./types";
+import type {
+  LocationClimateMemoryEntry,
+  SidecarTriggerMode,
+  WeatherState,
+  WeatherWorldConfig,
+} from "./types";
+import { DEFAULT_WORLD_CONFIG, formatLocationMemoryHint } from "./world-config";
 
 export interface SidecarTurn {
   role: "user" | "assistant";
   name?: string;
   content: string;
+}
+
+export interface SidecarExtractionContextOptions {
+  worldConfig?: WeatherWorldConfig;
+  locationMemory?: LocationClimateMemoryEntry[];
+}
+
+export interface SidecarTriggerDecisionInput {
+  mode: SidecarTriggerMode;
+  intervalTurns: number;
+  force: boolean;
+  hasExistingState: boolean;
+  assistantTurnsSinceLastSnapshot: number;
+  latestAssistantContent: string;
+  latestUserContent?: string;
+}
+
+const SMART_SCENE_CUE_REGEX =
+  /\b(morning|dawn|sunrise|noon|midday|afternoon|evening|dusk|sunset|night|midnight|tomorrow|yesterday|next day|hours? later|minutes? later|days? later|weeks? later|slept|woke|waking|rain|raining|storm|thunder|lightning|snow|snowing|fog|mist|wind|gale|breeze|hail|cloud|clouds|sunny|clear sky|sunlight|moonlight|moon|eclipse|aurora|blossom|petals|leaves|embers|ash|fireflies|sandstorm|meteor|rainbow|heat|cold|freezing|warm|chilly|outside|outdoors|inside|indoors|porch|balcony|canopy|cave|cavern|dungeon|underground|underwater|diving|submerged|train|carriage|car|ship|cabin|window|stepped out|stepped inside|walked into|arrived|reached|travel|departed|left the)\b/i;
+
+/**
+ * Decides whether post-turn sidecar extraction should execute for the current turn,
+ * respecting user trigger cadence (`every-turn`, `smart`, `every-n-turns`, `manual-only`).
+ */
+export function shouldRunSidecarExtraction(input: SidecarTriggerDecisionInput): boolean {
+  if (input.force) return true;
+  if (input.mode === "manual-only") return false;
+  if (!input.hasExistingState) return true;
+  if (input.mode === "every-turn") return true;
+
+  if (input.mode === "every-n-turns") {
+    const interval = Math.max(2, Math.floor(input.intervalTurns || 2));
+    return input.assistantTurnsSinceLastSnapshot >= interval;
+  }
+
+  // "smart" mode: skip ultra-short pure-dialogue turns that contain no scene/time/weather/location cues.
+  const assistantClean = stripWeatherStateTags(input.latestAssistantContent).trim();
+  const userClean = stripWeatherStateTags(input.latestUserContent ?? "").trim();
+  const combined = `${userClean}\n${assistantClean}`;
+  if (SMART_SCENE_CUE_REGEX.test(combined)) return true;
+  if (assistantClean.length >= 240) return true;
+  if (input.assistantTurnsSinceLastSnapshot >= 4) return true;
+  return false;
 }
 
 const MAX_TURN_CHARS = 2400;
@@ -43,7 +92,8 @@ export function buildSidecarSystemPrompt(): string {
     "- Treat date and time as story continuity, NOT real-world wall-clock time. Brief dialogue or quick actions keep the exact same time; only advance time for narrated waits, travel, sleep, or explicit time skips.",
     "- When no previous state exists, establish a plausible initial scene (location, date, time, condition, summary, temperature, intensity, wind, windDirection, palette, season, exposure, phenomenon, forecast) grounded in the narrative.",
     "- Always maintain a 3-day fictional forecast (up to 5 days) with real YYYY-MM-DD dates strictly after the current date, keeping existing future forecast entries unchanged unless the story alters them and rolling past days off when the date advances.",
-    "- Track exposure carefully: outdoor (open air), sheltered (porch/canopy/awning/veranda), indoor (inside a building/room/vehicle), underground (cave/dungeon/cellar/tunnel).",
+    "- When the story date advances into a date already listed in the previous forecast, honor that forecasted condition, temperature, and summary unless the narrative explicitly establishes different weather.",
+    "- Track exposure carefully: outdoor (open air), sheltered (porch/canopy/awning/veranda), indoor (inside a building/room), underground (cave/dungeon/cellar/tunnel), underwater (submerged/diving/reef), vehicle (inside a moving train/car/carriage/airship looking through windows).",
     "",
     "JSON schema (omit unchanged fields if returning a delta, or include all fields):",
     "{",
@@ -88,7 +138,10 @@ function serializePreviousState(state: WeatherState | null): string {
 export function buildSidecarExtractionMessages(
   previousState: WeatherState | null,
   recentTurns: SidecarTurn[],
+  options?: SidecarExtractionContextOptions,
 ): LlmMessageDTO[] {
+  const worldConfig = options?.worldConfig ?? DEFAULT_WORLD_CONFIG;
+  const locationMemory = options?.locationMemory ?? [];
   const formattedTurns = recentTurns
     .map((turn) => {
       const text = truncateTurnText(turn.content);
@@ -98,18 +151,36 @@ export function buildSidecarExtractionMessages(
     })
     .filter((entry): entry is string => entry !== null);
 
-  const userContent = [
-    `Previous scene state:\n${serializePreviousState(previousState)}`,
-    "",
-    "Latest story excerpt:",
-    formattedTurns.length > 0 ? formattedTurns.join("\n\n") : "(empty)",
-    "",
+  const worldContextLines: string[] = [];
+  if (worldConfig.climateRule) {
+    worldContextLines.push(`World climate rule (always obey): ${worldConfig.climateRule}`);
+  }
+  if (worldConfig.latitude < 0) {
+    worldContextLines.push(
+      `Hemisphere: Southern Hemisphere (${worldConfig.latitude}°); Dec-Feb is summer and Jun-Aug is winter.`,
+    );
+  } else if (Math.abs(worldConfig.latitude) >= 66) {
+    worldContextLines.push(
+      `Latitude: Polar region (${worldConfig.latitude}°); expect polar day/night extremes by season.`,
+    );
+  }
+  const memoryHint = formatLocationMemoryHint(locationMemory);
+  if (memoryHint) {
+    worldContextLines.push(`Remembered locations in this chat: ${memoryHint}`);
+  }
+
+  const sections = [`Previous scene state:\n${serializePreviousState(previousState)}`];
+  if (worldContextLines.length > 0) {
+    sections.push(`World context:\n${worldContextLines.join("\n")}`);
+  }
+  sections.push(
+    `Latest story excerpt:\n${formattedTurns.length > 0 ? formattedTurns.join("\n\n") : "(empty)"}`,
     "Return ONLY the JSON object.",
-  ].join("\n");
+  );
 
   return [
     { role: "system", content: buildSidecarSystemPrompt() },
-    { role: "user", content: userContent },
+    { role: "user", content: sections.join("\n\n") },
   ];
 }
 
@@ -225,6 +296,7 @@ export function parseSidecarExtractionResponse(
   rawResponse: unknown,
   previousState: WeatherState | null,
   updatedAt = Date.now(),
+  latitude?: number,
 ): WeatherState | null {
   const text = extractTextFromGenerationResult(rawResponse);
   if (!text) return null;
@@ -254,13 +326,16 @@ export function parseSidecarExtractionResponse(
   const normalized = normalizeWeatherState(
     { ...cleaned, updatedAt, source: "story" },
     previousState,
+    latitude,
   );
 
   // If the sidecar echoed the calendar-derived season without intending a fantasy
   // override, keep `seasonOverride: null` so future date jumps roll seasons naturally.
-  const derived = seasonFromStoryDate(normalized.date, normalized.time);
+  const derived = seasonFromStoryDate(normalized.date, normalized.time, latitude);
   if (normalized.seasonOverride && normalized.seasonOverride === derived && !previousState?.seasonOverride) {
     normalized.seasonOverride = null;
+  } else if (!normalized.seasonOverride && derived) {
+    normalized.season = derived;
   }
 
   return normalized;

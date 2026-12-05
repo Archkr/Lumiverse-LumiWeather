@@ -1,11 +1,11 @@
 {
   "identifier": "lumi_weather",
-  "version": "1.7.1",
+  "version": "1.8.0",
   "name": "LumiWeather",
   "author": "Archkr",
   "github": "https://github.com/Archkr/Lumiverse-StoryWeather",
   "homepage": "https://lumiverse.chat",
-  "description": "Narrative weather, date, and time HUD with layered ambient effects for chat scenes.",
+  "description": "Narrative weather, date, and time HUD with layered ambient effects, custom calendars, and story-driven world climate for chat scenes.",
   "permissions": ["interceptor", "generation", "ui_panels", "chats", "chat_mutation"],
   "entry_backend": "dist/backend.js",
   "entry_frontend": "dist/frontend.js",
@@ -19,5 +19,5 @@
     { "from": "assets/audio/rain_heavy.mp3", "to": "audio/rain_heavy.mp3", "overwrite": true },
     { "from": "assets/audio/rain_window.mp3", "to": "audio/rain_window.mp3", "overwrite": true }
   ],
-  "minimum_lumiverse_version": "1.0.6"
+  "minimum_lumiverse_version": "1.2.0"
 }

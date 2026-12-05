@@ -8,7 +8,16 @@ export type WeatherSourceMode = "story" | "manual";
 export type WeatherSeason = "spring" | "summer" | "autumn" | "winter";
 export type WeatherClockMode = "auto" | "live" | "story";
 export type WeatherTrackingMode = "sidecar" | "tags";
-export type WeatherExposure = "outdoor" | "sheltered" | "indoor" | "underground";
+export type SidecarTriggerMode = "every-turn" | "smart" | "every-n-turns" | "manual-only";
+export type WeatherCalendarMode = "gregorian" | "day-counter" | "fantasy" | "stardate";
+export type WeatherTimeStep = "+15m" | "+1h" | "+6h" | "next-dawn" | "next-day";
+export type WeatherExposure =
+  | "outdoor"
+  | "sheltered"
+  | "indoor"
+  | "underground"
+  | "underwater"
+  | "vehicle";
 export type WeatherPhenomenon =
   | "none"
   | "aurora"
@@ -16,7 +25,67 @@ export type WeatherPhenomenon =
   | "embers"
   | "ashfall"
   | "fireflies"
-  | "sandstorm";
+  | "sandstorm"
+  | "autumn-leaves"
+  | "meteor-shower"
+  | "rainbow"
+  | "eclipse"
+  | "blood-moon"
+  | "heat-haze"
+  | "hail";
+
+export interface WeatherWorldConfig {
+  /** Latitude in degrees [-89, 89]. Negative values represent the Southern Hemisphere. */
+  latitude: number;
+  calendarMode: WeatherCalendarMode;
+  calendarEraLabel: string;
+  /** Optional YYYY-MM-DD anchor date for Day Counter mode. */
+  dayCounterAnchorDate: string | null;
+  dayCounterStart: number;
+  /** Custom 12-month names used in Fantasy calendar mode. */
+  fantasyMonths: string[];
+  /** Primary synodic lunar cycle in days (default Earth: 29.530588853). */
+  lunarCycleDays: number;
+  secondMoonEnabled: boolean;
+  secondMoonCycleDays: number;
+  /** Per-chat climate constraint injected into sidecar & tag prompts. */
+  climateRule: string;
+}
+
+export interface LocationClimateMemoryEntry {
+  location: string;
+  condition: WeatherCondition;
+  temperature: string;
+  palette: WeatherPalette;
+  exposure: WeatherExposure;
+  phenomenon: WeatherPhenomenon;
+  lastVisitedDate: string;
+  visits: number;
+}
+
+export interface AlmanacEntry {
+  messageId: string | null;
+  messageIndex: number;
+  date: string;
+  displayDate: string;
+  time: string;
+  location: string;
+  condition: WeatherCondition;
+  summary: string;
+  temperature: string;
+  palette: WeatherPalette;
+  exposure: WeatherExposure;
+  phenomenon: WeatherPhenomenon;
+  deltaSummary: string;
+  state: WeatherState;
+}
+
+export interface WeatherAlmanac {
+  entries: AlmanacEntry[];
+  daysElapsed: number;
+  firstDate: string | null;
+  locationsVisited: string[];
+}
 
 /** Which scene layer a resolved token set is being computed for. */
 export type WeatherLayerKind = "back" | "front";
@@ -134,6 +203,11 @@ export interface WeatherPrefs {
   trackingMode?: WeatherTrackingMode;
   sidecarConnectionId?: string | null;
   sidecarModel?: string | null;
+  sidecarTriggerMode?: SidecarTriggerMode;
+  sidecarIntervalTurns?: number;
+  includeSensoryCues?: boolean;
+  indoorWarmthEnabled?: boolean;
+  parallaxEnabled?: boolean;
   soundEnabled?: boolean;
   soundWarmthEnabled?: boolean;
   soundBiomeOverride?: SoundscapeBiomeOverride;
@@ -166,7 +240,12 @@ export type FrontendToBackend =
   | { type: "extract_now"; chatId?: string | null }
   | { type: "migrate_chat_tags"; chatId?: string | null }
   | { type: "load_audio_sample"; key: SoundscapeSampleKey }
-  | { type: "reset_widget_position" };
+  | { type: "reset_widget_position" }
+  | { type: "save_world_config"; chatId?: string | null; config: Partial<WeatherWorldConfig> }
+  | { type: "step_time"; chatId?: string | null; step: WeatherTimeStep }
+  | { type: "apply_forecast_day"; chatId?: string | null; entry: ForecastEntry }
+  | { type: "request_almanac"; chatId?: string | null }
+  | { type: "clear_location_memory"; chatId?: string | null; location?: string };
 
 export type BackendToFrontend =
   | { type: "prefs"; prefs: WeatherPrefs }
@@ -183,4 +262,6 @@ export type BackendToFrontend =
     }
   | { type: "active_chat_state"; chatId: string | null; state: WeatherState | null; requestId?: number }
   | { type: "weather_state"; chatId: string | null; state: WeatherState }
+  | { type: "world_config"; chatId: string | null; config: WeatherWorldConfig; locationMemory: LocationClimateMemoryEntry[] }
+  | { type: "almanac"; chatId: string | null; almanac: WeatherAlmanac }
   | { type: "error"; message: string };

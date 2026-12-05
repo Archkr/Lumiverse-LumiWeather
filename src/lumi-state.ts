@@ -1,7 +1,8 @@
 import { serializeForecast } from "./forecast-utils";
-import { resolveLunarPhase } from "./time-utils";
-import type { WeatherState } from "./types";
+import { formatSolarHour, resolveLunarPhase, resolveSolarArc } from "./time-utils";
+import type { WeatherState, WeatherWorldConfig } from "./types";
 import { buildWeatherVisualTags } from "./visual-tags";
+import { DEFAULT_WORLD_CONFIG, formatWorldDate } from "./world-config";
 
 export const LUMI_STATE_PROTOCOL = "lumi_state.v1" as const;
 export const LUMI_STATE_SCHEMA_VERSION = 1 as const;
@@ -131,6 +132,9 @@ export function makeWeatherLumiStateSnapshot(
   revision: number,
   extensionVersion: string,
   generatedAt = Date.now(),
+  worldConfig: WeatherWorldConfig = DEFAULT_WORLD_CONFIG,
+  daysElapsed = 0,
+  firstStoryDate?: string | null,
 ): LumiStateSnapshotV1 {
   const normalizedRevision = Math.max(0, Math.round(Number.isFinite(revision) ? revision : 0));
   const scene = emptyLumiStateScene();
@@ -150,16 +154,18 @@ export function makeWeatherLumiStateSnapshot(
     scene.times.push({
       id: "story-calendar",
       subject: { kind: "scene" },
-      clock: "calendar",
+      clock: worldConfig.calendarMode === "gregorian" ? "calendar" : worldConfig.calendarMode,
       date: state.date,
       time: state.time,
-      day: null,
+      day: daysElapsed > 0 ? daysElapsed + 1 : null,
       hour: null,
       running: null,
       timezone: null,
       provenance,
     });
-    const lunar = resolveLunarPhase(state.date, state.time);
+    const lunar = resolveLunarPhase(state.date, state.time, worldConfig.lunarCycleDays);
+    const arc = resolveSolarArc(state.date, state.time, worldConfig.latitude);
+    const displayDate = formatWorldDate(state.date, worldConfig, firstStoryDate);
     scene.conditions.push({
       id: "scene-weather",
       subject: { kind: "scene" },
@@ -178,6 +184,12 @@ export function makeWeatherLumiStateSnapshot(
         lunarPhase: lunar.phase,
         moonIllumination: lunar.illumination,
         visualTags: buildWeatherVisualTags(state),
+        displayDate,
+        calendarMode: worldConfig.calendarMode,
+        latitude: worldConfig.latitude,
+        sunrise: formatSolarHour(arc.sunriseHour, arc.polar),
+        sunset: formatSolarHour(arc.sunsetHour, arc.polar),
+        daysElapsed,
         // Attribute values are primitives, so the projection is published in the
         // same serialized form the hidden tag uses.
         forecast: state.forecast.length > 0 ? serializeForecast(state.forecast) : null,

@@ -3,7 +3,7 @@ import type { InterceptorResultDTO, LlmMessageDTO } from "lumiverse-spindle-type
 import { extractLastWeatherTag } from "./tag-utils";
 import { normalizeWeatherTag } from "./shared";
 import { hasSameStoryScene } from "./story-history";
-import { buildReadOnlySceneInstruction, buildSceneInstruction } from "./weather-prompt";
+import { buildReadOnlySceneInstruction, buildSceneInstruction, type ScenePromptOptions } from "./weather-prompt";
 import type { WeatherState } from "./types";
 
 export const WEATHER_INSTRUCTIONS_BREAKDOWN_NAME = "LumiWeather — Instructions";
@@ -20,6 +20,7 @@ export const WEATHER_BREAKDOWN_NAME = "LumiWeather — Scene State";
 export function injectWeatherSceneState(
   messages: LlmMessageDTO[],
   state: WeatherState | null,
+  options?: ScenePromptOptions,
 ): InterceptorResultDTO {
   const nextMessages = [...messages];
   if (!state) {
@@ -34,7 +35,7 @@ export function injectWeatherSceneState(
 
   nextMessages.splice(insertIndex, 0, {
     role: "system",
-    content: buildReadOnlySceneInstruction(state),
+    content: buildReadOnlySceneInstruction(state, options),
   });
 
   return {
@@ -60,6 +61,7 @@ export function injectWeatherInstruction(
   messages: LlmMessageDTO[],
   instruction: string,
   state: WeatherState | null,
+  options?: ScenePromptOptions,
 ): InterceptorResultDTO {
   // Keep historical tags and source identity intact. The tags carry continuity
   // without rewriting earlier instructions on each turn.
@@ -75,7 +77,7 @@ export function injectWeatherInstruction(
   if (state && (state.source === "manual" || !tag ||
     !hasSameStoryScene(normalizeWeatherTag(tag.attrs, state), state))) {
     breakdown.push({ messageIndex: nextMessages.length, name: WEATHER_BREAKDOWN_NAME });
-    nextMessages.push({ role: "system", content: buildSceneInstruction(state) });
+    nextMessages.push({ role: "system", content: buildSceneInstruction(state, options) });
   }
 
   return { messages: nextMessages, breakdown };

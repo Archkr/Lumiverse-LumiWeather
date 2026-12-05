@@ -34,7 +34,11 @@ var PARTICLE_KIND = {
   WINDOW_DROP: 13,
   WINDOW_TRAIL: 14,
   LIGHTNING: 15,
-  FROST_CORNER: 16
+  FROST_CORNER: 16,
+  AUTUMN_LEAF: 17,
+  METEOR: 18,
+  HAIL: 19,
+  BUBBLE: 20
 };
 var SPRITE_CELL = {
   STAR_PLAIN: 0,
@@ -52,7 +56,11 @@ var SPRITE_CELL = {
   LIGHTNING: 12,
   FROST_CORNER_A: 13,
   FROST_CORNER_B: 14,
-  WINDOW_TRAIL: 15
+  WINDOW_TRAIL: 15,
+  AUTUMN_LEAF: 16,
+  METEOR: 17,
+  HAIL: 18,
+  BUBBLE: 19
 };
 var ATMOSPHERE_VERTEX_SHADER = `
   attribute vec2 a_pos;
@@ -95,9 +103,18 @@ var ATMOSPHERE_FRAGMENT_SHADER = `
   uniform float u_moonlightOpacity;
   uniform float u_moonIllumination;
   uniform vec2 u_moonPos;
+  uniform vec2 u_sunPos;
+  uniform vec2 u_parallax;
   uniform float u_windX;
   uniform float u_isSandstorm;
   uniform float u_isIndoor;
+  uniform float u_isUnderwater;
+  uniform float u_isVehicle;
+  uniform float u_indoorWarmth;
+  uniform float u_rainbowOpacity;
+  uniform float u_eclipseStrength;
+  uniform float u_bloodMoon;
+  uniform float u_heatHaze;
   uniform float u_lightningFlash;
   uniform float u_lightningX;
   uniform float u_backdropDarken;
@@ -157,6 +174,13 @@ var ATMOSPHERE_FRAGMENT_SHADER = `
   void main() {
     vec2 uv = v_uv; // (0,0) top-left, (1,1) bottom-right
     float aspect = u_resolution.x / max(1.0, u_resolution.y);
+    // Subtle lower-horizon UV heat shimmer wave when heat-haze phenomenon is active
+    if (u_heatHaze > 0.01 && uv.y > 0.35) {
+      float heatMask = smoothstep(0.35, 0.96, uv.y) * u_heatHaze;
+      vec2 shimmerN = sampleNoise2(vec2(uv.x * 5.5, uv.y * 4.0 - u_time * 0.65)) - 0.5;
+      uv += shimmerN * vec2(0.011, 0.008) * heatMask;
+    }
+    vec2 skyUv = uv + u_parallax * 0.006;
     vec3 outRgb = vec3(0.0);
     float outA = 0.0;
 
@@ -186,14 +210,17 @@ var ATMOSPHERE_FRAGMENT_SHADER = `
       composePremul(outRgb, outA, skyCol, clamp(u_skyOpacity, 0.0, 0.95), 0.0);
     }
 
-    // 2. Ambient moonlight atmospheric sky scatter
+    // 2. Ambient moonlight atmospheric sky scatter (or crimson blood-moon aura)
     if (u_moonlightOpacity > 0.004) {
-      vec2 m1 = vec2((uv.x - u_moonPos.x) * aspect, uv.y - u_moonPos.y);
+      vec2 moonCenter = u_moonPos + u_parallax * 0.008;
+      vec2 m1 = vec2((uv.x - moonCenter.x) * aspect, uv.y - moonCenter.y);
       vec2 m2 = vec2((uv.x - 0.14) * aspect, uv.y - 0.76);
       float g1 = exp(-length(m1) * 2.35) * (0.45 + 0.55 * u_moonIllumination);
       float g2 = exp(-length(m2) * 2.1) * 0.28;
-      vec3 moonScatter = mix(vec3(0.42, 0.58, 0.88), vec3(0.74, 0.85, 1.0), g1);
-      float mAlpha = clamp((g1 * 0.56 + g2 * 0.32) * u_moonlightOpacity, 0.0, 0.75);
+      vec3 coolMoon = mix(vec3(0.42, 0.58, 0.88), vec3(0.74, 0.85, 1.0), g1);
+      vec3 crimsonMoon = mix(vec3(0.58, 0.12, 0.14), vec3(0.95, 0.34, 0.24), g1);
+      vec3 moonScatter = mix(coolMoon, crimsonMoon, clamp(u_bloodMoon, 0.0, 1.0));
+      float mAlpha = clamp((g1 * 0.56 + g2 * 0.32) * u_moonlightOpacity, 0.0, 0.78);
       composePremul(outRgb, outA, moonScatter, mAlpha, 0.65);
     }
 
@@ -232,33 +259,47 @@ var ATMOSPHERE_FRAGMENT_SHADER = `
       }
     }
 
-    // 4. Dual-lobe solar / ambient corona glow
-    if (u_glowOpacity > 0.003) {
-      vec2 drift = vec2(sin(u_time * 0.18) * 0.018, cos(u_time * 0.15) * 0.012);
-      vec2 p1 = vec2((uv.x - (0.18 + drift.x)) * aspect, uv.y - (0.18 + drift.y));
-      vec2 p2 = vec2((uv.x - (0.82 - drift.x)) * aspect, uv.y - (0.22 - drift.y));
+    // 4. Dual-lobe dynamic solar arc corona glow (+ total solar eclipse occultation & diamond-ring corona)
+    if (u_glowOpacity > 0.003 || u_eclipseStrength > 0.01) {
+      vec2 drift = vec2(sin(u_time * 0.18) * 0.012, cos(u_time * 0.15) * 0.008);
+      vec2 sunCenter = u_sunPos + drift + u_parallax * 0.008;
+      vec2 p1 = vec2((skyUv.x - sunCenter.x) * aspect, skyUv.y - sunCenter.y);
+      vec2 p2 = vec2((skyUv.x - (1.0 - sunCenter.x)) * aspect, skyUv.y - (sunCenter.y + 0.06));
       float d1 = length(p1);
       float d2 = length(p2);
 
-      float core1 = exp(-d1 * 4.2) * 0.85 + exp(-d1 * 1.75) * 0.42;
-      float core2 = exp(-d2 * 3.8) * 0.48;
-      vec3 glowCol1 = mix(u_glow.rgb, vec3(1.0, 0.98, 0.92), exp(-d1 * 6.0) * 0.45);
-      vec3 glowCol2 = mix(u_glow.rgb, vec3(1.0), 0.18);
+      if (u_eclipseStrength > 0.01) {
+        float discR = 0.055;
+        float occMask = smoothstep(discR * 1.04, discR * 0.90, d1);
+        float coronaRing = exp(-abs(d1 - discR * 1.08) * 26.0) * 1.15 + exp(-max(0.0, d1 - discR) * 5.2) * 0.58;
+        float ang = atan(p1.y, p1.x);
+        float streamer = 0.72 + 0.28 * sin(ang * 4.0 + u_time * 0.22) * cos(ang * 7.0 - u_time * 0.14);
+        vec3 coronaCol = mix(vec3(1.0, 0.76, 0.42), vec3(0.95, 0.97, 1.0), smoothstep(0.08, 0.0, abs(d1 - discR)));
+        float cAlpha = clamp(coronaRing * streamer * u_eclipseStrength * 0.88, 0.0, 0.92);
+        composePremul(outRgb, outA, coronaCol, cAlpha, 0.78);
+        composePremul(outRgb, outA, vec3(0.02, 0.03, 0.06), occMask * u_eclipseStrength * 0.96, 0.0);
+      } else if (u_glowOpacity > 0.003) {
+        float core1 = exp(-d1 * 4.2) * 0.85 + exp(-d1 * 1.75) * 0.42;
+        float core2 = exp(-d2 * 3.8) * 0.36;
+        vec3 glowCol1 = mix(u_glow.rgb, vec3(1.0, 0.98, 0.92), exp(-d1 * 6.0) * 0.45);
+        vec3 glowCol2 = mix(u_glow.rgb, vec3(1.0), 0.18);
 
-      float gA1 = clamp(core1 * u_glowOpacity * u_glow.a * 1.25, 0.0, 0.85);
-      float gA2 = clamp(core2 * u_glowOpacity * u_glow.a * 0.9, 0.0, 0.65);
-      composePremul(outRgb, outA, glowCol1, gA1, 0.68);
-      composePremul(outRgb, outA, glowCol2, gA2, 0.68);
+        float gA1 = clamp(core1 * u_glowOpacity * u_glow.a * 1.25, 0.0, 0.85);
+        float gA2 = clamp(core2 * u_glowOpacity * u_glow.a * 0.82, 0.0, 0.62);
+        composePremul(outRgb, outA, glowCol1, gA1, 0.68);
+        composePremul(outRgb, outA, glowCol2, gA2, 0.68);
+      }
     }
 
-    // 5. Polar-fanning crepuscular god-rays (cathedral sunbeams)
+    // 5. Dynamic polar-fanning crepuscular god-rays (tracking solar arc position)
     if (u_beamOpacity > 0.003 && uv.y < 0.92) {
-      vec2 sunOrigin = vec2(0.16, -0.08);
+      vec2 sunOrigin = vec2(u_sunPos.x, min(u_sunPos.y - 0.12, 0.06)) + u_parallax * 0.009;
       vec2 rel = vec2((uv.x - sunOrigin.x) * aspect, uv.y - sunOrigin.y);
       float dist = length(rel);
       float angle = atan(rel.x, max(0.02, rel.y));
 
-      float beamTargetAngle = mix(0.28, 0.52, clamp((aspect - 0.45) / 0.65, 0.0, 1.0));
+      float towardCenter = (0.5 - sunOrigin.x) * aspect;
+      float beamTargetAngle = clamp(atan(towardCenter, 0.72), -0.62, 0.62);
       float corridor = exp(-sq((angle - beamTargetAngle) * 1.65));
       float shaft1 = sin(angle * 16.0 - u_time * 0.14) * 0.5 + 0.5;
       float shaft2 = sin(angle * 27.0 + u_time * 0.09 + 1.7) * 0.5 + 0.5;
@@ -269,6 +310,40 @@ var ATMOSPHERE_FRAGMENT_SHADER = `
       vec3 beamTint = mix(u_beamColor.rgb, vec3(1.0, 0.97, 0.90), 0.25);
       float bAlpha = clamp(beamVal * u_beamOpacity * (0.45 + u_beamColor.a * 0.85), 0.0, 0.72);
       composePremul(outRgb, outA, beamTint, bAlpha, 0.74);
+    }
+
+    // 5b. Prismatic Rainbow Arc (primary + faint secondary bow)
+    if (u_rainbowOpacity > 0.01 && uv.y < 0.85) {
+      vec2 bowCenter = vec2(0.56, 0.96) + u_parallax * 0.008;
+      vec2 bp = vec2((uv.x - bowCenter.x) * aspect, uv.y - bowCenter.y);
+      float br = length(bp);
+      float primaryBand = (br - 0.68) / 0.078;
+      if (abs(primaryBand) < 1.35) {
+        float env = exp(-primaryBand * primaryBand * 2.2) * smoothstep(0.84, 0.42, uv.y);
+        float t = clamp(primaryBand * 0.5 + 0.5, 0.0, 1.0);
+        // Smooth spectral gradient: violet -> blue -> cyan -> green -> yellow -> orange -> red
+        vec3 prism = 0.54 + 0.46 * cos(6.28318 * (vec3(0.0, 0.33, 0.67) + (1.0 - t) * 0.78));
+        composePremul(outRgb, outA, prism, clamp(env * u_rainbowOpacity * 0.34, 0.0, 0.38), 0.65);
+      }
+      float secondaryBand = (br - 0.84) / 0.065;
+      if (abs(secondaryBand) < 1.25) {
+        float env2 = exp(-secondaryBand * secondaryBand * 2.4) * smoothstep(0.76, 0.35, uv.y);
+        float t2 = clamp(1.0 - (secondaryBand * 0.5 + 0.5), 0.0, 1.0);
+        vec3 prism2 = 0.54 + 0.46 * cos(6.28318 * (vec3(0.0, 0.33, 0.67) + (1.0 - t2) * 0.78));
+        composePremul(outRgb, outA, prism2, clamp(env2 * u_rainbowOpacity * 0.14, 0.0, 0.16), 0.65);
+      }
+    }
+
+    // 5c. Underwater shimmering caustic light bands & depth rays
+    if (u_isUnderwater > 0.5) {
+      vec2 cp = vec2((uv.x - 0.5) * aspect * 2.4, uv.y * 1.8);
+      vec2 caust1 = sampleNoise2(cp * 1.8 + vec2(u_time * 0.14, -u_time * 0.11));
+      vec2 caust2 = sampleNoise2(cp * 2.9 - vec2(u_time * 0.10, u_time * 0.15) + caust1 * 0.85);
+      float ridge = pow(max(0.0001, 1.0 - abs(caust2.x - 0.5) * 2.0), 3.2);
+      float surfaceFade = smoothstep(0.92, 0.04, uv.y);
+      float causticAlpha = clamp(ridge * surfaceFade * 0.34, 0.0, 0.42);
+      vec3 causticCol = mix(vec3(0.18, 0.76, 0.88), vec3(0.68, 0.97, 1.0), ridge);
+      composePremul(outRgb, outA, causticCol, causticAlpha, 0.72);
     }
 
     // 6. Horizon Mie scattering & twilight glow gradient
@@ -324,12 +399,24 @@ var ATMOSPHERE_FRAGMENT_SHADER = `
       composePremul(outRgb, outA, baseMist, fAlpha, 0.08);
     }
 
-    // 8. Subtle indoor windowpane glass reflection sheen & cool edge vignette
-    if (u_isIndoor > 0.5) {
+    // 8. Indoor windowpane glass reflection sheen, moving vehicle cabin sheen & warm interior hearth glow
+    if (u_isIndoor > 0.5 || u_isVehicle > 0.5) {
       float edgeDist = length((uv - 0.5) * vec2(1.0, 1.0));
-      float edgeVignette = smoothstep(0.38, 0.78, edgeDist) * 0.085;
-      float diagSheen = exp(-sq((uv.x * 0.75 + uv.y * 0.65 - 0.58) * 5.5)) * 0.045;
+      float edgeVignette = smoothstep(0.38, 0.78, edgeDist) * (u_isVehicle > 0.5 ? 0.11 : 0.085);
+      float sheenSweep = u_isVehicle > 0.5 ? fract(u_time * 0.22) * 0.95 : 0.58;
+      float diagSheen = exp(-sq((uv.x * 0.75 + uv.y * 0.65 - sheenSweep) * 5.5)) * 0.045;
       composePremul(outRgb, outA, vec3(0.68, 0.80, 0.94), edgeVignette + diagSheen, 0.45);
+    }
+    if (u_indoorWarmth > 0.01) {
+      float hearthPulse = 0.86 + 0.14 * sin(u_time * 2.9) * cos(u_time * 1.7 + 0.8);
+      float bottomEdge = smoothstep(0.32, 0.98, uv.y) * (0.65 + 0.35 * smoothstep(0.28, 0.76, abs(uv.x - 0.5) * 2.0));
+      vec3 hearthAmber = mix(vec3(0.95, 0.52, 0.18), vec3(1.0, 0.76, 0.42), smoothstep(0.5, 1.0, uv.y));
+      composePremul(outRgb, outA, hearthAmber, clamp(bottomEdge * u_indoorWarmth * hearthPulse * 0.24, 0.0, 0.26), 0.68);
+    }
+    if (u_heatHaze > 0.01) {
+      float heatBand = smoothstep(0.45, 0.98, uv.y) * u_heatHaze;
+      vec3 heatTint = vec3(1.0, 0.78, 0.44);
+      composePremul(outRgb, outA, heatTint, clamp(heatBand * 0.18, 0.0, 0.22), 0.55);
     }
 
     // 9. Multi-zone lightning atmospheric flash & upper cloud-deck glow
@@ -585,12 +672,12 @@ var SPRITE_FRAGMENT_SHADER = `
 var ATLAS_CELL_UV_GLSL = `
   vec2 computeSpriteAtlasUv(float cellIdx, vec2 localUv, vec2 flipMask) {
     float c = floor(cellIdx + 0.5);
-    float col = mod(c, 4.0);
-    float row = floor(c * 0.25);
+    float col = mod(c, 8.0);
+    float row = floor(c * 0.125);
     vec2 uv = mix(localUv, 1.0 - localUv, flipMask);
-    float u0 = (col * 64.0 + 4.0) / 256.0;
-    float v0 = (row * 64.0 + 4.0) / 256.0;
-    float span = 56.0 / 256.0;
+    float u0 = (col * 64.0 + 4.0) / 512.0;
+    float v0 = (row * 64.0 + 4.0) / 512.0;
+    float span = 56.0 / 512.0;
     return vec2(u0 + uv.x * span, v0 + uv.y * span);
   }
 `;
@@ -1198,32 +1285,100 @@ function resolvePolarState(latitude, declination) {
     return "night";
   return null;
 }
-function resolveSeasonFromDayOfYear(dayOfYear) {
+function resolveSeasonFromDayOfYear(dayOfYear, latitude = DEFAULT_LATITUDE) {
+  let season;
   if (dayOfYear < 80 || dayOfYear >= 355)
-    return "winter";
-  if (dayOfYear < 172)
-    return "spring";
-  if (dayOfYear < 266)
-    return "summer";
-  return "autumn";
+    season = "winter";
+  else if (dayOfYear < 172)
+    season = "spring";
+  else if (dayOfYear < 266)
+    season = "summer";
+  else
+    season = "autumn";
+  if (latitude < 0) {
+    const inverted = {
+      winter: "summer",
+      spring: "autumn",
+      summer: "winter",
+      autumn: "spring"
+    };
+    return inverted[season];
+  }
+  return season;
+}
+function formatSolarHour(hour, polar) {
+  if (hour === null || !Number.isFinite(hour)) {
+    if (polar === "day")
+      return "Polar day";
+    if (polar === "night")
+      return "Polar night";
+    return "—";
+  }
+  const totalMinutes = (Math.round(hour * 60) % 1440 + 1440) % 1440;
+  const h24 = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  const suffix = h24 >= 12 ? "PM" : "AM";
+  const h12 = h24 % 12 || 12;
+  return `${h12}:${pad2(mins)} ${suffix}`;
+}
+function computeSkyArcPosition(progress01, peakAltitudeFactor) {
+  const t = Math.min(1, Math.max(0, progress01));
+  const x = 0.1 + t * 0.8;
+  const arch = Math.sin(t * Math.PI);
+  const zenithY = 0.44 - Math.min(0.32, Math.max(0.08, peakAltitudeFactor * 0.3));
+  const y = 0.46 - arch * (0.46 - zenithY);
+  return {
+    x: Number(x.toFixed(4)),
+    y: Number(y.toFixed(4))
+  };
 }
 function resolveSolarArc(dateValue, timeValue, latitude = DEFAULT_LATITUDE) {
+  const clampedLat = Math.min(89, Math.max(-89, Number.isFinite(latitude) ? latitude : DEFAULT_LATITUDE));
   const timestamp = parseStoryDateTime(dateValue, timeValue);
   if (timestamp === null) {
-    return { phase: "day", sunAltitude: 0, season: "spring" };
+    return {
+      phase: "day",
+      sunAltitude: 0,
+      season: "spring",
+      sunriseHour: 6,
+      sunsetHour: 18,
+      sunSkyPos: { x: 0.5, y: 0.18 },
+      moonSkyPos: { x: 0.78, y: 0.18 },
+      polar: null
+    };
   }
   const when = new Date(timestamp);
   const dayOfYear = resolveDayOfYear(timestamp) ?? 1;
   const declination = resolveSolarDeclination(dayOfYear);
-  const polar = resolvePolarState(latitude, declination);
-  const halfAngle = resolveDayHalfAngle(latitude, declination);
-  const hourFraction = (when.getUTCHours() + when.getUTCMinutes() / 60 + when.getUTCSeconds() / 3600) / 24;
+  const polar = resolvePolarState(clampedLat, declination);
+  const halfAngle = resolveDayHalfAngle(clampedLat, declination);
+  const hourDecimal = when.getUTCHours() + when.getUTCMinutes() / 60 + when.getUTCSeconds() / 3600;
+  const hourFraction = hourDecimal / 24;
   const sunAltitude = 90 * Math.cos(2 * Math.PI * (hourFraction - 0.5));
-  const season = resolveSeasonFromDayOfYear(dayOfYear);
+  const season = resolveSeasonFromDayOfYear(dayOfYear, clampedLat);
+  const maxNoonElevDeg = Math.max(8, 90 - Math.abs(clampedLat - declination));
+  const peakFactor = Math.min(1, Math.max(0.2, maxNoonElevDeg / 90));
+  const nightProgress = ((hourDecimal - 18) % 24 + 24) % 24 / 12;
+  const moonSkyPos = computeSkyArcPosition(Math.min(1, Math.max(0, nightProgress)), 0.78);
   if (polar === "day" || polar === "night") {
-    return { phase: polar, sunAltitude, season };
+    const sunSkyPos = computeSkyArcPosition(hourFraction, polar === "day" ? 0.32 : 0.05);
+    return {
+      phase: polar,
+      sunAltitude,
+      season,
+      sunriseHour: null,
+      sunsetHour: null,
+      sunSkyPos,
+      moonSkyPos,
+      polar
+    };
   }
   const halfDayFraction = (halfAngle ?? 0) / 360;
+  const sunriseHour = Number(((0.5 - halfDayFraction) * 24).toFixed(2));
+  const sunsetHour = Number(((0.5 + halfDayFraction) * 24).toFixed(2));
+  const daySpan = Math.max(1, sunsetHour - sunriseHour);
+  const sunProgress = (hourDecimal - sunriseHour) / daySpan;
+  const sunSkyPos = computeSkyArcPosition(sunProgress, peakFactor);
   const twilight = Math.min(0.02 + halfDayFraction * 0.16, 0.06);
   const dawnStart = 0.5 - halfDayFraction - twilight;
   const sunriseEnd = 0.5 - halfDayFraction + twilight;
@@ -1238,7 +1393,16 @@ function resolveSolarArc(dateValue, timeValue, latitude = DEFAULT_LATITUDE) {
     phase = "day";
   else
     phase = "dusk";
-  return { phase, sunAltitude, season };
+  return {
+    phase,
+    sunAltitude,
+    season,
+    sunriseHour,
+    sunsetHour,
+    sunSkyPos,
+    moonSkyPos,
+    polar
+  };
 }
 function phaseFromHour(hour) {
   if (hour === null)
@@ -1274,12 +1438,12 @@ function derivePalette(condition, dateValue, timeValue) {
   }
   return phaseToPalette(phaseFromHour(hour));
 }
-function seasonFromStoryDate(dateValue, timeValue) {
+function seasonFromStoryDate(dateValue, timeValue, latitude = DEFAULT_LATITUDE) {
   const timestamp = parseStoryDateTime(dateValue, timeValue);
   if (timestamp === null)
     return null;
   const dayOfYear = resolveDayOfYear(timestamp);
-  return dayOfYear === null ? null : resolveSeasonFromDayOfYear(dayOfYear);
+  return dayOfYear === null ? null : resolveSeasonFromDayOfYear(dayOfYear, latitude);
 }
 var SYNODIC_MONTH_DAYS = 29.530588853;
 var SYNODIC_MONTH_MS = SYNODIC_MONTH_DAYS * DAY_MS;
@@ -1312,20 +1476,22 @@ function lunarPhaseFromFraction(cycleFraction) {
     return "last-quarter";
   return "waning-crescent";
 }
-function resolveLunarPhase(dateValue, timeValue = "12:00 PM") {
+function resolveLunarPhase(dateValue, timeValue = "12:00 PM", cycleDays = SYNODIC_MONTH_DAYS, phaseOffsetDays = 0) {
+  const safeCycleDays = Number.isFinite(cycleDays) && cycleDays >= 2 ? cycleDays : SYNODIC_MONTH_DAYS;
+  const safeCycleMs = safeCycleDays * DAY_MS;
   const timestamp = parseStoryDateTime(dateValue, timeValue) ?? parseStoryDateTime(dateValue, "12:00 PM");
   if (timestamp === null) {
     return {
       phase: "full",
       label: LUNAR_PHASE_LABELS.full,
-      ageDays: 14.77,
+      ageDays: Number((safeCycleDays / 2).toFixed(2)),
       cycleFraction: 0.5,
       illumination: 1
     };
   }
-  const elapsedMs = timestamp - NEW_MOON_EPOCH_MS;
-  const cycleFraction = (elapsedMs / SYNODIC_MONTH_MS % 1 + 1) % 1;
-  const ageDays = Number((cycleFraction * SYNODIC_MONTH_DAYS).toFixed(2));
+  const elapsedMs = timestamp - NEW_MOON_EPOCH_MS + phaseOffsetDays * DAY_MS;
+  const cycleFraction = (elapsedMs / safeCycleMs % 1 + 1) % 1;
+  const ageDays = Number((cycleFraction * safeCycleDays).toFixed(2));
   const illumination = Number(((1 - Math.cos(2 * Math.PI * cycleFraction)) / 2).toFixed(3));
   const phase = lunarPhaseFromFraction(cycleFraction);
   return {
@@ -1437,7 +1603,14 @@ function formatForecastEntry(entry) {
 }
 // src/shared.ts
 var WEATHER_TAG_NAME = "weather-state";
-var WEATHER_EXPOSURES = ["outdoor", "sheltered", "indoor", "underground"];
+var WEATHER_EXPOSURES = [
+  "outdoor",
+  "sheltered",
+  "indoor",
+  "underground",
+  "underwater",
+  "vehicle"
+];
 var WEATHER_PHENOMENA = [
   "none",
   "aurora",
@@ -1445,7 +1618,14 @@ var WEATHER_PHENOMENA = [
   "embers",
   "ashfall",
   "fireflies",
-  "sandstorm"
+  "sandstorm",
+  "autumn-leaves",
+  "meteor-shower",
+  "rainbow",
+  "eclipse",
+  "blood-moon",
+  "heat-haze",
+  "hail"
 ];
 var WEATHER_WIND_DIRECTIONS = [
   "none",
@@ -1474,6 +1654,11 @@ var DEFAULT_PREFS = {
   trackingMode: "sidecar",
   sidecarConnectionId: null,
   sidecarModel: null,
+  sidecarTriggerMode: "every-turn",
+  sidecarIntervalTurns: 2,
+  includeSensoryCues: true,
+  indoorWarmthEnabled: true,
+  parallaxEnabled: true,
   soundEnabled: false,
   soundWarmthEnabled: true,
   soundBiomeOverride: "auto",
@@ -1533,11 +1718,12 @@ function formatTemperatureForUnit(value, unit) {
 
 // src/atmosphere-atlases.ts
 var NOISE_TEX_SIZE = 256;
-var SPRITE_ATLAS_SIZE = 256;
-var SPRITE_ATLAS_GRID = 4;
+var SPRITE_ATLAS_SIZE = 512;
+var SPRITE_ATLAS_GRID = 8;
 var SPRITE_CELL_SIZE = SPRITE_ATLAS_SIZE / SPRITE_ATLAS_GRID;
 var SPRITE_CELL_PAD = 4;
 var SPRITE_CELL_INNER = SPRITE_CELL_SIZE - SPRITE_CELL_PAD * 2;
+var SPRITE_CELL_COUNT = Object.keys(SPRITE_CELL).length;
 function smoothstep(edge0, edge1, x) {
   const denom = edge1 - edge0;
   const t = clamp(Math.abs(denom) < 0.000001 ? 0 : (x - edge0) / denom, 0, 1);
@@ -1819,6 +2005,74 @@ function evalSpriteCell(cell, uvX, uvY, out) {
       out.a = clamp(xProfile * vertFade, 0, 1);
       return;
     }
+    case SPRITE_CELL.AUTUMN_LEAF: {
+      const ly = -py;
+      const r = Math.sqrt(px * px + (ly - 0.08) * (ly - 0.08));
+      const ang = Math.atan2(ly - 0.08, px);
+      const lobeWave = 0.58 + 0.24 * Math.pow(Math.max(0, Math.sin(ang * 2.5 - 0.35)), 2) + 0.16 * Math.cos(ang * 5 - 1.57) * smoothstep(-0.35, 0.3, ly);
+      const leafBody = smoothstep(lobeWave, lobeWave - 0.14, r) * smoothstep(-0.62, -0.3, ly);
+      const stem = smoothstep(0.075, 0.02, Math.abs(px)) * smoothstep(-0.92, -0.78, ly) * smoothstep(-0.22, -0.45, ly);
+      const shape = clamp(Math.max(leafBody, stem), 0, 1);
+      if (shape <= 0.005)
+        return;
+      const vein = Math.exp(-Math.abs(px) * 14) * smoothstep(-0.5, 0.55, ly) * 0.4;
+      const gradT = clamp((ly + 0.55) / 1.35, 0, 1);
+      out.r = clamp(gradT * (1 - vein * 0.45), 0, 1);
+      out.g = 0.5 + clamp((1 - r) * 0.35, 0, 0.35);
+      out.b = 0.14;
+      out.a = shape;
+      return;
+    }
+    case SPRITE_CELL.METEOR: {
+      const headX = (uvX - 0.88) * 9.5;
+      const headY = py * 2.4;
+      const headCore = Math.exp(-(headX * headX + headY * headY) * 2.6);
+      const tailWidth = 0.14 + 0.38 * smoothstep(0.05, 0.9, uvX);
+      const tailLat = Math.exp(-(py * py) / Math.max(0.004, tailWidth * tailWidth * 0.42));
+      const tailLon = smoothstep(0, 0.78, uvX) * Math.pow(Math.max(0.0001, uvX), 1.45) * smoothstep(1, 0.88, uvX);
+      const alpha = clamp(headCore + tailLat * tailLon * 0.92, 0, 1);
+      if (alpha <= 0.004)
+        return;
+      out.r = clamp(uvX * 0.65 + headCore * 0.55, 0, 1);
+      out.g = 0.5 + clamp(headCore * 0.95, 0, 1) * 0.5;
+      out.b = 0.84;
+      out.a = alpha;
+      return;
+    }
+    case SPRITE_CELL.HAIL: {
+      if (r2 >= 1)
+        return;
+      const hex = Math.max(Math.abs(px) * 0.866 + Math.abs(py) * 0.5, Math.abs(py));
+      const pellet = smoothstep(0.76, 0.56, hex);
+      if (pellet <= 0.004)
+        return;
+      const facet = smoothstep(-0.35, 0.45, -px * 0.6 - py * 0.8);
+      const glint = Math.exp(-((px + 0.22) * (px + 0.22) + (py + 0.24) * (py + 0.24)) * 24);
+      out.r = clamp(facet * 0.75 + glint * 0.35, 0, 1);
+      out.g = 0.5 + clamp(glint * 0.9, 0, 1) * 0.5;
+      out.b = 0.36;
+      out.a = clamp(pellet, 0, 1);
+      return;
+    }
+    case SPRITE_CELL.BUBBLE: {
+      if (r2 >= 1)
+        return;
+      const r = Math.sqrt(r2);
+      const outerMask = smoothstep(0.92, 0.78, r);
+      const rim = smoothstep(0.42, 0.84, r) * outerMask;
+      const innerFill = smoothstep(0.84, 0.1, r) * 0.26;
+      const specDx = px + 0.32;
+      const specDy = py + 0.34;
+      const spec = Math.exp(-(specDx * specDx + specDy * specDy) * 28);
+      const alpha = clamp(rim * 0.85 + innerFill + spec * 0.9, 0, 1) * outerMask;
+      if (alpha <= 0.004)
+        return;
+      out.r = clamp(rim * 0.7 + spec * 0.4, 0, 1);
+      out.g = 0.5 + clamp(spec * 0.95, 0, 1) * 0.5;
+      out.b = 0.48;
+      out.a = alpha;
+      return;
+    }
   }
 }
 function bakeParticleAtlasPixels(size = SPRITE_ATLAS_SIZE) {
@@ -1833,7 +2087,7 @@ function bakeParticleAtlasPixels(size = SPRITE_ATLAS_SIZE) {
   const pad = Math.max(1, Math.round(SPRITE_CELL_PAD / SPRITE_CELL_SIZE * cellSize));
   const inner = Math.max(1, cellSize - pad * 2);
   const sample = { r: 0.5, g: 0.5, b: 0, a: 0 };
-  for (let cell = 0;cell < 16; cell += 1) {
+  for (let cell = 0;cell < SPRITE_CELL_COUNT; cell += 1) {
     const col = cell % SPRITE_ATLAS_GRID;
     const row = Math.floor(cell / SPRITE_ATLAS_GRID);
     const originX = col * cellSize + pad;
@@ -1963,6 +2217,87 @@ function resolveRainVector(wind, windDirection) {
     driftDirection
   };
 }
+
+// src/world-config.ts
+var DAY_MS2 = 86400000;
+var DEFAULT_FANTASY_MONTHS = [
+  "Frostfall",
+  "Snowmelt",
+  "Rainseed",
+  "Blossomtide",
+  "Suncrest",
+  "Highsummer",
+  "Goldleaf",
+  "Harvestmoon",
+  "Emberfall",
+  "Duskveil",
+  "Deepchill",
+  "Starrest"
+];
+var LATITUDE_PRESETS = [
+  { id: "northern", label: "Northern Mid-Lat (45°N)", latitude: 45 },
+  { id: "southern", label: "Southern Mid-Lat (35°S)", latitude: -35 },
+  { id: "equatorial", label: "Equatorial (0°)", latitude: 0 },
+  { id: "arctic", label: "Arctic / Polar (70°N)", latitude: 70 },
+  { id: "antarctic", label: "Antarctic (70°S)", latitude: -70 }
+];
+var DEFAULT_WORLD_CONFIG = {
+  latitude: DEFAULT_LATITUDE,
+  calendarMode: "gregorian",
+  calendarEraLabel: "",
+  dayCounterAnchorDate: null,
+  dayCounterStart: 1,
+  fantasyMonths: [...DEFAULT_FANTASY_MONTHS],
+  lunarCycleDays: Number(SYNODIC_MONTH_DAYS.toFixed(4)),
+  secondMoonEnabled: false,
+  secondMoonCycleDays: 13.5,
+  climateRule: ""
+};
+function diffCalendarDays(startDate, endDate) {
+  const startMs = parseStoryDateTime(startDate, "12:00 PM");
+  const endMs = parseStoryDateTime(endDate, "12:00 PM");
+  if (startMs === null || endMs === null)
+    return null;
+  return Math.round((endMs - startMs) / DAY_MS2);
+}
+function formatWorldDate(dateValue, config = DEFAULT_WORLD_CONFIG, fallbackAnchorDate) {
+  if (!isRealCalendarDate(dateValue))
+    return dateValue;
+  const match = dateValue.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match)
+    return dateValue;
+  const year = Number.parseInt(match[1], 10);
+  const monthIdx = Number.parseInt(match[2], 10) - 1;
+  const day = Number.parseInt(match[3], 10);
+  switch (config.calendarMode) {
+    case "day-counter": {
+      const anchor = config.dayCounterAnchorDate ?? (fallbackAnchorDate && isRealCalendarDate(fallbackAnchorDate) ? fallbackAnchorDate : dateValue);
+      const delta = diffCalendarDays(anchor, dateValue) ?? 0;
+      const dayNumber = Math.max(1, config.dayCounterStart + delta);
+      const prefix = config.calendarEraLabel ? `${config.calendarEraLabel} · ` : "";
+      return `${prefix}Day ${dayNumber}`;
+    }
+    case "fantasy": {
+      const monthName = config.fantasyMonths[monthIdx] ?? DEFAULT_FANTASY_MONTHS[monthIdx] ?? `Month ${monthIdx + 1}`;
+      const era = config.calendarEraLabel ? `, ${config.calendarEraLabel}` : "";
+      return `${day} ${monthName}${era}`;
+    }
+    case "stardate": {
+      const ts = parseStoryDateTime(dateValue, "12:00 PM");
+      const startOfYear = Date.UTC(year, 0, 1, 12, 0, 0);
+      const dayOfYear = ts !== null ? Math.max(0, Math.round((ts - startOfYear) / DAY_MS2)) : 0;
+      const frac = Math.floor(dayOfYear / 365 * 1000);
+      const prefix = config.calendarEraLabel || "SD";
+      return `${prefix} ${year}.${String(frac).padStart(3, "0")}`;
+    }
+    case "gregorian":
+    default: {
+      return config.calendarEraLabel ? `${dateValue} (${config.calendarEraLabel})` : dateValue;
+    }
+  }
+}
+var VALID_CONDITIONS = new Set(["clear", "cloudy", "rain", "storm", "snow", "fog"]);
+var VALID_PALETTES = new Set(["dawn", "day", "dusk", "night", "storm", "mist", "snow"]);
 
 // src/atmosphere-engine.ts
 var CLOUD_SOURCES = [cloud_1_default, cloud_2_default, cloud_3_default, cloud_4_default, cloud_5_default, cloud_6_default];
@@ -2158,21 +2493,22 @@ function measureHostBackgroundOpacity(root) {
   }
   return maxOpacity;
 }
-function resolveAtmosphereUniformTarget(state, tokens, prefs, kind, backdropBoost = 0) {
+function resolveAtmosphereUniformTarget(state, tokens, prefs, kind, backdropBoost = 0, worldConfig = DEFAULT_WORLD_CONFIG) {
   const safeBackdropBoost = clamp(Number.isFinite(backdropBoost) ? backdropBoost : 0, 0, 1);
   const effectiveIntensity = clamp(state.intensity * prefs.intensity, 0, 1.5);
   const rainProfile = resolveRainProfile(effectiveIntensity, state.condition);
   const effectiveWindDirection = state.windDirection === "none" && !/\b(still|calm|hushed|none)\b/i.test(state.wind) ? undefined : state.windDirection;
   const rainVector = resolveRainVector(state.wind, effectiveWindDirection);
-  const solar = resolveSolarArc(state.date, state.time);
-  const lunar = resolveLunarPhase(state.date, state.time);
+  const solar = resolveSolarArc(state.date, state.time, worldConfig.latitude);
+  const lunar = resolveLunarPhase(state.date, state.time, worldConfig.lunarCycleDays);
+  const secondLunar = worldConfig.secondMoonEnabled ? resolveLunarPhase(state.date, state.time, worldConfig.secondMoonCycleDays, 4.2) : null;
   const exposure = state.exposure ?? "outdoor";
   const phenomenon = state.phenomenon ?? "none";
   const isFront = kind === "front";
   const isBoth = prefs.layerMode === "both";
   const windSpeed = resolveWindSpeedScalar(state.wind);
   const windDirSign = rainVector.driftDirection === 0 ? 0.35 : rainVector.driftDirection;
-  const windVelocityX = windSpeed * windDirSign * (exposure === "indoor" ? 0.35 : exposure === "underground" ? 0.15 : 1);
+  const windVelocityX = windSpeed * windDirSign * (exposure === "indoor" ? 0.35 : exposure === "underground" || exposure === "underwater" ? 0.15 : exposure === "vehicle" ? 1.65 : 1);
   const renderAtmosphereShader = !isFront || !isBoth;
   const bgStart = parseCssColorToRgba(tokens.bgStart);
   const bgMid = parseCssColorToRgba(tokens.bgMid);
@@ -2185,7 +2521,7 @@ function resolveAtmosphereUniformTarget(state, tokens, prefs, kind, backdropBoos
   const fogColor = parseCssColorToRgba(tokens.fogColor);
   const mistColor = parseCssColorToRgba(tokens.mistColor);
   const cloudPalette = resolveCloudLightingPalette(state.palette, state.condition, bgStart, bgEnd, glow, rawCloudCore, rawCloudEdge);
-  const exposureLiftScale = exposure === "underground" ? 0.35 : exposure === "indoor" ? 0.78 : 1;
+  const exposureLiftScale = exposure === "underground" ? 0.35 : exposure === "indoor" || exposure === "vehicle" ? 0.78 : exposure === "underwater" ? 0.85 : 1;
   const bgLift = safeBackdropBoost * exposureLiftScale;
   let backdropDarken = 0;
   let skyOpacityLift = 0;
@@ -2242,6 +2578,12 @@ function resolveAtmosphereUniformTarget(state, tokens, prefs, kind, backdropBoos
   }
   const boostedCloudOpacity = tokens.cloudOpacity >= 0.05 ? clamp(tokens.cloudOpacity + 0.14 * bgLift, 0, 1.15) : tokens.cloudOpacity;
   const particleBoost = 1 + 0.22 * safeBackdropBoost;
+  const isCozyIndoorScene = exposure === "indoor" && prefs.indoorWarmthEnabled !== false && (state.palette === "night" || state.palette === "dusk" || state.condition === "rain" || state.condition === "storm" || state.condition === "snow");
+  const isOpenSky = exposure !== "underground" && exposure !== "underwater";
+  const rainbowStrength = isOpenSky && !isFront && phenomenon === "rainbow" ? clamp(0.65 + effectiveIntensity * 0.35, 0.45, 1) : 0;
+  const eclipseStrength = isOpenSky && !isFront && phenomenon === "eclipse" ? 1 : 0;
+  const bloodMoon = isOpenSky && phenomenon === "blood-moon" ? 1 : 0;
+  const heatHaze = isOpenSky && !isFront && phenomenon === "heat-haze" ? clamp(0.45 + effectiveIntensity * 0.55, 0.35, 1) : 0;
   return {
     bgStart,
     bgMid,
@@ -2275,8 +2617,15 @@ function resolveAtmosphereUniformTarget(state, tokens, prefs, kind, backdropBoos
     phenomenonOpacity: clamp(tokens.phenomenonOpacity * particleBoost, 0, 1.25),
     flashOpacity: tokens.flashOpacity,
     sunAltitude: solar.sunAltitude,
+    sunPosX: solar.sunSkyPos.x,
+    sunPosY: solar.sunSkyPos.y,
+    moonPosX: solar.moonSkyPos.x,
+    moonPosY: solar.moonSkyPos.y,
     moonIllumination: lunar.illumination,
     moonPhaseFraction: lunar.cycleFraction,
+    secondMoonEnabled: secondLunar ? 1 : 0,
+    secondMoonIllumination: secondLunar ? secondLunar.illumination : 0,
+    secondMoonPhaseFraction: secondLunar ? secondLunar.cycleFraction : 0,
     windVelocityX,
     windAngleDeg: rainVector.angle,
     rainDensity: rainProfile.density,
@@ -2284,6 +2633,13 @@ function resolveAtmosphereUniformTarget(state, tokens, prefs, kind, backdropBoos
     isSandstorm: phenomenon === "sandstorm" ? 1 : 0,
     isIndoor: exposure === "indoor" ? 1 : 0,
     isUnderground: exposure === "underground" ? 1 : 0,
+    isUnderwater: exposure === "underwater" ? 1 : 0,
+    isVehicle: exposure === "vehicle" ? 1 : 0,
+    indoorWarmth: isFront && isBoth ? 0 : isCozyIndoorScene ? 1 : 0,
+    rainbowOpacity: isFront && isBoth ? 0 : rainbowStrength,
+    eclipseStrength: isFront && isBoth ? 0 : eclipseStrength,
+    bloodMoon,
+    heatHaze: isFront && isBoth ? 0 : heatHaze,
     backdropBoost: safeBackdropBoost,
     backdropDarken: isFront && isBoth ? 0 : clamp(backdropDarken, 0, 0.72),
     renderAtmosphereShader
@@ -2338,8 +2694,15 @@ function createMutableUniformScratch() {
     phenomenonOpacity: 0,
     flashOpacity: 0,
     sunAltitude: 0,
+    sunPosX: 0.5,
+    sunPosY: 0.18,
+    moonPosX: 0.78,
+    moonPosY: 0.18,
     moonIllumination: 0,
     moonPhaseFraction: 0,
+    secondMoonEnabled: 0,
+    secondMoonIllumination: 0,
+    secondMoonPhaseFraction: 0,
     windVelocityX: 0,
     windAngleDeg: 0,
     rainDensity: 0,
@@ -2347,6 +2710,13 @@ function createMutableUniformScratch() {
     isSandstorm: 0,
     isIndoor: 0,
     isUnderground: 0,
+    isUnderwater: 0,
+    isVehicle: 0,
+    indoorWarmth: 0,
+    rainbowOpacity: 0,
+    eclipseStrength: 0,
+    bloodMoon: 0,
+    heatHaze: 0,
     backdropBoost: 0,
     backdropDarken: 0,
     renderAtmosphereShader: false
@@ -2386,8 +2756,15 @@ function cloneUniforms(src) {
   dst.phenomenonOpacity = src.phenomenonOpacity;
   dst.flashOpacity = src.flashOpacity;
   dst.sunAltitude = src.sunAltitude;
+  dst.sunPosX = src.sunPosX;
+  dst.sunPosY = src.sunPosY;
+  dst.moonPosX = src.moonPosX;
+  dst.moonPosY = src.moonPosY;
   dst.moonIllumination = src.moonIllumination;
   dst.moonPhaseFraction = src.moonPhaseFraction;
+  dst.secondMoonEnabled = src.secondMoonEnabled;
+  dst.secondMoonIllumination = src.secondMoonIllumination;
+  dst.secondMoonPhaseFraction = src.secondMoonPhaseFraction;
   dst.windVelocityX = src.windVelocityX;
   dst.windAngleDeg = src.windAngleDeg;
   dst.rainDensity = src.rainDensity;
@@ -2395,6 +2772,13 @@ function cloneUniforms(src) {
   dst.isSandstorm = src.isSandstorm;
   dst.isIndoor = src.isIndoor;
   dst.isUnderground = src.isUnderground;
+  dst.isUnderwater = src.isUnderwater;
+  dst.isVehicle = src.isVehicle;
+  dst.indoorWarmth = src.indoorWarmth;
+  dst.rainbowOpacity = src.rainbowOpacity;
+  dst.eclipseStrength = src.eclipseStrength;
+  dst.bloodMoon = src.bloodMoon;
+  dst.heatHaze = src.heatHaze;
   dst.backdropBoost = src.backdropBoost;
   dst.backdropDarken = src.backdropDarken;
   dst.renderAtmosphereShader = src.renderAtmosphereShader;
@@ -2438,8 +2822,15 @@ function interpolateUniformsInto(dst, from, to, t) {
   dst.phenomenonOpacity = lerp(from.phenomenonOpacity, to.phenomenonOpacity, ease);
   dst.flashOpacity = lerp(from.flashOpacity, to.flashOpacity, ease);
   dst.sunAltitude = lerp(from.sunAltitude, to.sunAltitude, ease);
+  dst.sunPosX = lerp(from.sunPosX, to.sunPosX, ease);
+  dst.sunPosY = lerp(from.sunPosY, to.sunPosY, ease);
+  dst.moonPosX = lerp(from.moonPosX, to.moonPosX, ease);
+  dst.moonPosY = lerp(from.moonPosY, to.moonPosY, ease);
   dst.moonIllumination = lerp(from.moonIllumination, to.moonIllumination, ease);
   dst.moonPhaseFraction = to.moonPhaseFraction;
+  dst.secondMoonEnabled = lerp(from.secondMoonEnabled, to.secondMoonEnabled, ease);
+  dst.secondMoonIllumination = lerp(from.secondMoonIllumination, to.secondMoonIllumination, ease);
+  dst.secondMoonPhaseFraction = to.secondMoonPhaseFraction;
   dst.windVelocityX = lerp(from.windVelocityX, to.windVelocityX, ease);
   dst.windAngleDeg = lerp(from.windAngleDeg, to.windAngleDeg, ease);
   dst.rainDensity = lerp(from.rainDensity, to.rainDensity, ease);
@@ -2447,6 +2838,13 @@ function interpolateUniformsInto(dst, from, to, t) {
   dst.isSandstorm = lerp(from.isSandstorm, to.isSandstorm, ease);
   dst.isIndoor = lerp(from.isIndoor, to.isIndoor, ease);
   dst.isUnderground = lerp(from.isUnderground, to.isUnderground, ease);
+  dst.isUnderwater = lerp(from.isUnderwater, to.isUnderwater, ease);
+  dst.isVehicle = lerp(from.isVehicle, to.isVehicle, ease);
+  dst.indoorWarmth = lerp(from.indoorWarmth, to.indoorWarmth, ease);
+  dst.rainbowOpacity = lerp(from.rainbowOpacity, to.rainbowOpacity, ease);
+  dst.eclipseStrength = lerp(from.eclipseStrength, to.eclipseStrength, ease);
+  dst.bloodMoon = lerp(from.bloodMoon, to.bloodMoon, ease);
+  dst.heatHaze = lerp(from.heatHaze, to.heatHaze, ease);
   dst.backdropBoost = lerp(from.backdropBoost, to.backdropBoost, ease);
   dst.backdropDarken = lerp(from.backdropDarken, to.backdropDarken, ease);
   dst.renderAtmosphereShader = to.renderAtmosphereShader;
@@ -2519,29 +2917,39 @@ function bakeCloudAtlasPixels(src, width, height, cols = ATLAS_COLS, rows = ATLA
   }
   return out;
 }
+var SHADER_ONLY_PHENOMENA = new Set([
+  "none",
+  "aurora",
+  "rainbow",
+  "eclipse",
+  "blood-moon",
+  "heat-haze"
+]);
 function hasAtmosphereLayerContent(u, state, lightningActive) {
   if (u.renderAtmosphereShader)
     return true;
   if (lightningActive)
     return true;
-  if (u.cloudOpacity > 0.005 && u.isUnderground < 0.5)
+  if (u.cloudOpacity > 0.005 && u.isUnderground < 0.5 && u.isUnderwater < 0.5)
     return true;
   if (u.starOpacity > 0.005 || u.moonlightOpacity > 0.005)
     return true;
-  if (u.rainOpacity > 0.01 && u.rainDensity > 0.01 && u.isUnderground < 0.5)
+  if (u.rainOpacity > 0.01 && u.rainDensity > 0.01 && u.isUnderground < 0.5 && u.isUnderwater < 0.5)
     return true;
-  if (u.snowOpacity > 0.01 && u.isUnderground < 0.5)
+  if (u.snowOpacity > 0.01 && u.isUnderground < 0.5 && u.isUnderwater < 0.5)
     return true;
   const phenomenon = state.phenomenon ?? "none";
   const exposure = state.exposure ?? "outdoor";
+  if (exposure === "underwater")
+    return true;
   if (u.moteOpacity > 0.008 && phenomenon === "none")
     return true;
-  if (u.phenomenonOpacity > 0.01 && phenomenon !== "none" && phenomenon !== "aurora")
+  if (u.phenomenonOpacity > 0.01 && !SHADER_ONLY_PHENOMENA.has(phenomenon))
     return true;
-  if (u.windowDropletOpacity > 0.01 && exposure === "indoor")
+  if (u.windowDropletOpacity > 0.01 && (exposure === "indoor" || exposure === "vehicle"))
     return true;
   const condition = state.condition;
-  if (exposure !== "underground" && exposure !== "indoor" && (condition === "storm" || phenomenon === "sandstorm" || Math.abs(u.windVelocityX) >= 0.95)) {
+  if (exposure !== "underground" && exposure !== "indoor" && exposure !== "vehicle" && (condition === "storm" || phenomenon === "sandstorm" || Math.abs(u.windVelocityX) >= 0.95)) {
     return true;
   }
   return false;
@@ -3004,6 +3412,11 @@ class AtmosphereEngine {
   snowFlakes = [];
   phenomenonParticles = [];
   windowDroplets = [];
+  worldConfig = DEFAULT_WORLD_CONFIG;
+  targetParallaxX = 0;
+  targetParallaxY = 0;
+  parallaxX = 0;
+  parallaxY = 0;
   constructor(root, kind) {
     this.root = root;
     this.kind = kind;
@@ -3077,13 +3490,19 @@ class AtmosphereEngine {
       this.syncLoopState();
     }
   }
+  setParallaxTarget(x, y) {
+    if (this.destroyed)
+      return;
+    this.targetParallaxX = clamp(Number.isFinite(x) ? x : 0, -1, 1);
+    this.targetParallaxY = clamp(Number.isFinite(y) ? y : 0, -1, 1);
+  }
   applyBackdropBoostFromProbe(nextBoost, nowMs) {
     if (this.destroyed || !this.visible || !this.state || !this.tokens || !this.prefs)
       return;
     if (Math.abs(nextBoost - this.backdropBoost) <= 0.03)
       return;
     this.backdropBoost = nextBoost;
-    const retarget = resolveAtmosphereUniformTarget(this.state, this.tokens, this.prefs, this.kind, nextBoost);
+    const retarget = resolveAtmosphereUniformTarget(this.state, this.tokens, this.prefs, this.kind, nextBoost, this.worldConfig);
     if (this.currentUniforms) {
       this.fromUniforms = cloneUniforms(this.currentUniforms);
       this.targetUniforms = retarget;
@@ -3110,7 +3529,8 @@ class AtmosphereEngine {
       return;
     const nowMs = performance.now();
     this.backdropBoost = resolveBackdropContrastBoost(measureHostBackgroundOpacity(this.root));
-    const nextTarget = resolveAtmosphereUniformTarget(options.state, options.tokens, options.prefs, options.kind, this.backdropBoost);
+    this.worldConfig = options.worldConfig ?? this.worldConfig ?? DEFAULT_WORLD_CONFIG;
+    const nextTarget = resolveAtmosphereUniformTarget(options.state, options.tokens, options.prefs, options.kind, this.backdropBoost, this.worldConfig);
     const shouldTransition = options.prefs.transitionsEnabled && !options.reducedMotion && !options.paused && options.visible && this.currentUniforms !== null;
     if (shouldTransition && this.currentUniforms) {
       this.fromUniforms = cloneUniforms(this.currentUniforms);
@@ -3517,9 +3937,18 @@ class AtmosphereEngine {
         "u_moonlightOpacity",
         "u_moonIllumination",
         "u_moonPos",
+        "u_sunPos",
+        "u_parallax",
         "u_windX",
         "u_isSandstorm",
         "u_isIndoor",
+        "u_isUnderwater",
+        "u_isVehicle",
+        "u_indoorWarmth",
+        "u_rainbowOpacity",
+        "u_eclipseStrength",
+        "u_bloodMoon",
+        "u_heatHaze",
         "u_lightningFlash",
         "u_lightningX",
         "u_backdropDarken"
@@ -4251,12 +4680,24 @@ class AtmosphereEngine {
     }
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.noiseTex);
+    const allowParallax = Boolean(this.prefs?.parallaxEnabled !== false && !this.reducedMotion && !this.paused);
+    if (allowParallax) {
+      this.parallaxX += (this.targetParallaxX - this.parallaxX) * 0.08;
+      this.parallaxY += (this.targetParallaxY - this.parallaxY) * 0.08;
+    } else {
+      this.parallaxX *= 0.8;
+      this.parallaxY *= 0.8;
+    }
+    const moonX = clamp(u.moonPosX, 0.14, 0.86);
+    const moonY = clamp(u.moonPosY, 0.1, fxProfile.moonY + 0.14);
     const loc = this.atmoLocs;
     gl.uniform2f(loc.u_resolution ?? null, w, h);
     gl.uniform1f(loc.u_time ?? null, this.elapsedSeconds);
     gl.uniform1f(loc.u_lightningFlash ?? null, lightningFlicker * (0.45 + u.flashOpacity));
     gl.uniform1f(loc.u_lightningX ?? null, this.lightningX);
-    gl.uniform2f(loc.u_moonPos ?? null, fxProfile.moonX, fxProfile.moonY);
+    gl.uniform2f(loc.u_moonPos ?? null, moonX, moonY);
+    gl.uniform2f(loc.u_sunPos ?? null, u.sunPosX, u.sunPosY);
+    gl.uniform2f(loc.u_parallax ?? null, this.parallaxX, this.parallaxY);
     if (this.atmoPaletteDirty || this.atmoFboDirty) {
       gl.uniform4fv(loc.u_bgStart ?? null, u.bgStart);
       gl.uniform4fv(loc.u_bgMid ?? null, u.bgMid);
@@ -4278,6 +4719,13 @@ class AtmosphereEngine {
       gl.uniform1f(loc.u_windX ?? null, u.windVelocityX);
       gl.uniform1f(loc.u_isSandstorm ?? null, u.isSandstorm);
       gl.uniform1f(loc.u_isIndoor ?? null, u.isIndoor);
+      gl.uniform1f(loc.u_isUnderwater ?? null, u.isUnderwater);
+      gl.uniform1f(loc.u_isVehicle ?? null, u.isVehicle);
+      gl.uniform1f(loc.u_indoorWarmth ?? null, u.indoorWarmth);
+      gl.uniform1f(loc.u_rainbowOpacity ?? null, u.rainbowOpacity);
+      gl.uniform1f(loc.u_eclipseStrength ?? null, u.eclipseStrength);
+      gl.uniform1f(loc.u_bloodMoon ?? null, u.bloodMoon);
+      gl.uniform1f(loc.u_heatHaze ?? null, u.heatHaze);
       gl.uniform1f(loc.u_backdropDarken ?? null, u.backdropDarken);
       this.atmoPaletteDirty = false;
     }
@@ -4551,10 +4999,27 @@ class AtmosphereEngine {
   }
   emitMoon(u, fxProfile) {
     const discAlpha = clamp(u.moonlightOpacity * 1.65, 0, 0.96);
-    const coronaAlpha = clamp(u.moonlightOpacity * (0.42 + 0.58 * u.moonIllumination), 0, 0.72);
+    const coronaAlpha = clamp(u.moonlightOpacity * (0.42 + 0.58 * u.moonIllumination), 0, 0.76);
     if (discAlpha < 0.01)
       return;
-    this.pushDynamicInstance(fxProfile.moonX, fxProfile.moonY, fxProfile.moonHalfSizePx, fxProfile.moonHalfSizePx, 0, PARTICLE_KIND.MOON, u.moonPhaseFraction, 0.93, 0.96, 1, discAlpha, 0.66, 0.8, 1, coronaAlpha);
+    const pxOff = this.parallaxX * 0.008;
+    const pyOff = this.parallaxY * 0.006;
+    const moonX = clamp(u.moonPosX, 0.14, 0.86) + pxOff;
+    const moonY = clamp(u.moonPosY, 0.1, fxProfile.moonY + 0.14) + pyOff;
+    const blood = clamp(u.bloodMoon, 0, 1);
+    const discR = lerp(0.93, 0.96, blood);
+    const discG = lerp(0.96, 0.34, blood);
+    const discB = lerp(1, 0.24, blood);
+    const corR = lerp(0.66, 0.86, blood);
+    const corG = lerp(0.8, 0.18, blood);
+    const corB = lerp(1, 0.16, blood);
+    this.pushDynamicInstance(moonX, moonY, fxProfile.moonHalfSizePx, fxProfile.moonHalfSizePx, 0, PARTICLE_KIND.MOON, blood > 0.5 ? 0.5 : u.moonPhaseFraction, discR, discG, discB, discAlpha, corR, corG, corB, coronaAlpha);
+    if (u.secondMoonEnabled > 0.5) {
+      const m2X = clamp(moonX > 0.5 ? moonX - 0.18 : moonX + 0.18, 0.12, 0.88);
+      const m2Y = clamp(moonY + 0.08, 0.12, 0.44);
+      const m2Half = fxProfile.moonHalfSizePx * 0.58;
+      this.pushDynamicInstance(m2X, m2Y, m2Half, m2Half, 0, PARTICLE_KIND.MOON, u.secondMoonPhaseFraction, lerp(0.88, 0.94, blood), lerp(0.82, 0.42, blood), lerp(0.98, 0.34, blood), discAlpha * 0.88, lerp(0.72, 0.84, blood), lerp(0.58, 0.24, blood), lerp(0.96, 0.22, blood), coronaAlpha * 0.72);
+    }
   }
   renderWeatherParticles(gl, glInst, u, clientW, clientH, dt, lightningFlicker, frontMaskFlag, fxProfile) {
     if (!this.state)
@@ -4679,11 +5144,31 @@ class AtmosphereEngine {
         this.pushSpriteInstance(m.x, m.y, rPx, rPx, 0, SPRITE_CELL.MOTE, 0, 0, isCavern ? 0.72 : 1, isCavern ? 0.96 : 0.97, isCavern ? 1 : 0.86, mAlpha, isCavern ? 0.28 : 1, isCavern ? 0.76 : 0.84, isCavern ? 0.88 : 0.54);
       }
     }
-    if (u.phenomenonOpacity > 0.01 && phenomenon !== "none" && phenomenon !== "aurora") {
+    if (exposure === "underwater") {
+      const bubbleCount = scaledPoolCount(34, fxProfile.particleCountScale, 12);
+      const pxOff = this.parallaxX * 0.015;
+      const pyOff = this.parallaxY * 0.012;
+      for (let k = 0;k < bubbleCount; k += 1) {
+        const b = this.phenomenonParticles[sampledPoolIndex(k, bubbleCount, this.phenomenonParticles.length)];
+        if (dt > 0) {
+          b.y -= (0.045 + b.speedY * 0.85) * dt;
+          b.x += Math.sin(this.elapsedSeconds * 1.9 + b.phase) * 0.018 * dt;
+          if (b.y < -0.06) {
+            b.y = 1.06;
+            b.x = Math.random();
+          }
+          b.x = (b.x % 1 + 1) % 1;
+        }
+        const rPx = (3.5 + b.sizePx % 7) * fxProfile.particleSizeScale;
+        const alpha = clamp(0.28 + b.opacity * 0.48, 0.16, 0.76);
+        this.pushSpriteInstance(b.x + pxOff, b.y + pyOff, rPx, rPx, 0, SPRITE_CELL.BUBBLE, 0, 0, 0.74, 0.97, 1, alpha, 0.24, 0.78, 0.92);
+      }
+    }
+    if (u.phenomenonOpacity > 0.01 && !SHADER_ONLY_PHENOMENA.has(phenomenon)) {
       this.emitPhenomena(u, phenomenon, clientW, clientH, dt, fxProfile);
     }
-    if (u.windowDropletOpacity > 0.01 && exposure === "indoor") {
-      this.emitWindowpane(u, clientH, dt, fxProfile);
+    if (u.windowDropletOpacity > 0.01 && (exposure === "indoor" || exposure === "vehicle")) {
+      this.emitWindowpane(u, clientH, dt, fxProfile, exposure === "vehicle");
     }
     if (lightningFlicker > 0.015 && this.lightningSegments.length > 0) {
       for (let i = 0;i < this.lightningSegments.length; i += 1) {
@@ -4733,6 +5218,47 @@ class AtmosphereEngine {
           p.x += vx * dt;
           p.y = ((p.y + vy * dt) % 1 + 1) % 1;
         }
+      } else if (phenomenon === "autumn-leaves") {
+        vx = u.windVelocityX * 0.062 + Math.sin(this.elapsedSeconds * 1.45 + p.phase) * 0.048;
+        vy = p.speedY * 0.88 + Math.cos(this.elapsedSeconds * 1.9 + p.phase) * 0.014;
+        if (dt > 0) {
+          p.x += vx * dt;
+          p.y += vy * dt;
+          if (p.y > 1.08) {
+            p.y = -0.08;
+            p.x = Math.random();
+          }
+        }
+      } else if (phenomenon === "meteor-shower") {
+        const slotPeriod = 4.5 + k % 7 * 1.15;
+        const localCycle = (this.elapsedSeconds + p.phase * 1.7) % slotPeriod;
+        const streakDur = 0.72;
+        if (k >= 12 || localCycle > streakDur)
+          continue;
+        const prog = localCycle / streakDur;
+        const env = Math.sin(prog * Math.PI);
+        const startX = 0.14 + p.phase * 0.37 % 0.76;
+        const startY = 0.04 + p.phase * 0.19 % 0.28;
+        const dirX = (k % 2 === 0 ? 1 : -1) * 0.24;
+        const dirY = 0.16;
+        const cx = startX + dirX * prog + this.parallaxX * 0.008;
+        const cy = startY + dirY * prog + this.parallaxY * 0.006;
+        const angle = Math.atan2(dirY * clientH, dirX * clientW);
+        const lenPx = (52 + k % 4 * 20) * fxProfile.particleSizeScale;
+        const alpha = clamp(u.phenomenonOpacity * env * 1.1, 0, 0.98);
+        this.pushSpriteInstance(cx, cy, lenPx * 0.5, 3.4 * fxProfile.particleSizeScale, angle, SPRITE_CELL.METEOR, 0, 0, 0.95, 0.97, 1, alpha, 0.62, 0.84, 1);
+        continue;
+      } else if (phenomenon === "hail") {
+        vx = u.windVelocityX * 0.14;
+        vy = 0.72 + p.speedY * 3.8;
+        if (dt > 0) {
+          p.x += vx * dt;
+          p.y += vy * dt;
+          if (p.y > 1.06) {
+            p.y = -0.06;
+            p.x = Math.random();
+          }
+        }
       } else {
         vx = u.windVelocityX * 0.048 + Math.sin(this.elapsedSeconds * 1.65 + p.phase) * 0.028;
         vy = p.speedY * (phenomenon === "blossoms" ? 0.95 : 0.72);
@@ -4771,16 +5297,44 @@ class AtmosphereEngine {
         this.pushSpriteInstance(p.x, p.y, rPx, rPx * (0.55 + 0.45 * Math.abs(Math.sin(this.elapsedSeconds * 1.4 + p.phase))), this.elapsedSeconds * 0.8 + p.phase, SPRITE_CELL.ASH, 0, 0, 0.84, 0.87, 0.92, alpha, 0.44, 0.47, 0.53);
       } else if (phenomenon === "sandstorm") {
         const alpha = clamp(u.phenomenonOpacity * p.opacity * 0.55, 0.03, 0.62);
-        this.pushSpriteInstance(p.x, p.y, p.sizePx * 5.2 * fxProfile.streakWidthScale, p.sizePx * 0.42 * fxProfile.particleSizeScale, 0.04, SPRITE_CELL.SAND_STREAK, 0, 0, 0.95, 0.79, 0.55, alpha, 0.78, 0.56, 0.33);
+        this.pushSpriteInstance(p.x + this.parallaxX * 0.016, p.y + this.parallaxY * 0.012, p.sizePx * 5.2 * fxProfile.streakWidthScale, p.sizePx * 0.42 * fxProfile.particleSizeScale, 0.04, SPRITE_CELL.SAND_STREAK, 0, 0, 0.95, 0.79, 0.55, alpha, 0.78, 0.56, 0.33);
+      } else if (phenomenon === "autumn-leaves") {
+        const spin = this.elapsedSeconds * p.spinSpeed * 1.15 + p.phase;
+        const pitchScale = 0.34 + 0.66 * Math.abs(Math.cos(spin * 0.78));
+        const alpha = clamp(u.phenomenonOpacity * p.opacity * 0.96, 0.06, 0.95);
+        const rPx = p.sizePx * 1.18 * fxProfile.particleSizeScale;
+        const tone = k % 3;
+        const rA = tone === 0 ? 0.92 : tone === 1 ? 0.98 : 0.98;
+        const gA = tone === 0 ? 0.24 : tone === 1 ? 0.46 : 0.72;
+        const bA = tone === 0 ? 0.14 : tone === 1 ? 0.12 : 0.18;
+        const rB = tone === 0 ? 0.58 : tone === 1 ? 0.74 : 0.82;
+        const gB = tone === 0 ? 0.12 : tone === 1 ? 0.22 : 0.4;
+        const bB = tone === 0 ? 0.08 : tone === 1 ? 0.08 : 0.1;
+        this.pushSpriteInstance(p.x + this.parallaxX * 0.018, p.y + this.parallaxY * 0.014, rPx, rPx * pitchScale, spin * 0.75, SPRITE_CELL.AUTUMN_LEAF, 0, 0, rA, gA, bA, alpha, rB, gB, bB);
+      } else if (phenomenon === "hail") {
+        const alpha = clamp(u.phenomenonOpacity * p.opacity * 1.05, 0.14, 0.96);
+        const rPx = (3 + p.sizePx % 4.5) * fxProfile.particleSizeScale;
+        this.pushSpriteInstance(p.x + this.parallaxX * 0.014, p.y + this.parallaxY * 0.01, rPx, rPx * 1.12, this.elapsedSeconds * 5.2 + p.phase, SPRITE_CELL.HAIL, 0, 0, 0.94, 0.98, 1, alpha, 0.62, 0.78, 0.94);
       }
     }
   }
-  emitWindowpane(u, clientH, dt, fxProfile) {
+  emitWindowpane(u, clientH, dt, fxProfile, isVehicle = false) {
     const activeCount = scaledPoolCount(this.windowDroplets.length, fxProfile.particleCountScale, 10);
+    const pxOff = this.parallaxX * 0.018;
+    const pyOff = this.parallaxY * 0.014;
     for (let k = 0;k < activeCount; k += 1) {
       const drop = this.windowDroplets[sampledPoolIndex(k, activeCount, this.windowDroplets.length)];
       if (dt > 0) {
-        if (drop.pauseTimer > 0) {
+        if (isVehicle) {
+          const speedX = 0.28 + drop.speed * 3.4;
+          const speedY = 0.04 + drop.speed * 0.45;
+          drop.x -= speedX * dt;
+          drop.y += speedY * dt;
+          if (drop.x < -0.06 || drop.y > 1.06) {
+            drop.x = 1.04 + Math.random() * 0.06;
+            drop.y = Math.random() * 0.92;
+          }
+        } else if (drop.pauseTimer > 0) {
           drop.pauseTimer -= dt;
         } else {
           drop.y += drop.speed * dt;
@@ -4796,11 +5350,14 @@ class AtmosphereEngine {
       }
       const alpha = clamp(u.windowDropletOpacity * drop.opacity, 0.04, 0.88);
       const dropRadiusPx = drop.radiusPx * fxProfile.particleSizeScale;
-      const trailHalfLenPx = drop.trailLengthPx * 0.5 * fxProfile.particleSizeScale * fxProfile.verticalSpanScale;
+      const trailHalfLenPx = drop.trailLengthPx * (isVehicle ? 0.85 : 0.5) * fxProfile.particleSizeScale * fxProfile.verticalSpanScale;
       const trailHalfHNorm = trailHalfLenPx / Math.max(1, clientH);
       const trailFlags = 4 | k % 2;
-      this.pushSpriteInstance(drop.x, drop.y - trailHalfHNorm, dropRadiusPx * 0.85, trailHalfLenPx, 0, SPRITE_CELL.WINDOW_TRAIL, trailFlags, 0, 0.84, 0.93, 1, alpha * 0.48, 0.68, 0.82, 0.96);
-      this.pushSpriteInstance(drop.x, drop.y, dropRadiusPx * 1.25, dropRadiusPx * 1.5, 0, SPRITE_CELL.WINDOW_DROP, 4, 0, 0.86, 0.95, 1, alpha, 0.48, 0.64, 0.82);
+      const streakAngle = isVehicle ? Math.PI * 0.43 : 0;
+      const trailOffsetX = isVehicle ? trailHalfHNorm * 0.55 : 0;
+      const trailOffsetY = isVehicle ? -trailHalfHNorm * 0.14 : -trailHalfHNorm;
+      this.pushSpriteInstance(drop.x + trailOffsetX + pxOff, drop.y + trailOffsetY + pyOff, dropRadiusPx * (isVehicle ? 0.65 : 0.85), trailHalfLenPx, streakAngle, SPRITE_CELL.WINDOW_TRAIL, trailFlags, 0, 0.84, 0.93, 1, alpha * 0.5, 0.68, 0.82, 0.96);
+      this.pushSpriteInstance(drop.x + pxOff, drop.y + pyOff, dropRadiusPx * (isVehicle ? 1.45 : 1.25), dropRadiusPx * (isVehicle ? 1.1 : 1.5), streakAngle, SPRITE_CELL.WINDOW_DROP, 4, 0, 0.86, 0.95, 1, alpha, 0.48, 0.64, 0.82);
     }
   }
   renderHeadlessFallback(u, clientW, clientH) {
@@ -4845,6 +5402,11 @@ function updateAtmosphereEngine(root, kind, options) {
 }
 function triggerAtmosphereLightning(root, boltPositionPercent) {
   engines.get(root)?.triggerLightning(boltPositionPercent);
+}
+function setAtmosphereParallax(x, y) {
+  for (const engine of activeEngines) {
+    engine.setParallaxTarget(x, y);
+  }
 }
 function destroyAtmosphereEngine(root) {
   const engine = engines.get(root);
@@ -5027,6 +5589,91 @@ var WEATHER_SCENE_PRESETS = [
       intensity: 0.78,
       exposure: "outdoor",
       phenomenon: "embers"
+    }
+  },
+  {
+    id: "autumn-leaves",
+    label: "Autumn drift",
+    shortLabel: "Autumn",
+    description: "Crisp crimson and gold maple leaves tumbling in an afternoon breeze.",
+    state: {
+      time: "4:15 PM",
+      condition: "clear",
+      summary: "Autumn leaves drifting on cool wind",
+      temperature: "56F",
+      wind: "brisk autumn breeze",
+      palette: "dusk",
+      intensity: 0.68,
+      exposure: "outdoor",
+      phenomenon: "autumn-leaves"
+    }
+  },
+  {
+    id: "meteor-night",
+    label: "Meteor shower",
+    shortLabel: "Meteors",
+    description: "Shooting stars streaking brightly across a clear midnight sky.",
+    state: {
+      time: "11:45 PM",
+      condition: "clear",
+      summary: "Meteor shower overhead",
+      temperature: "51F",
+      wind: "calm night air",
+      palette: "night",
+      intensity: 0.72,
+      exposure: "outdoor",
+      phenomenon: "meteor-shower"
+    }
+  },
+  {
+    id: "blood-moon",
+    label: "Blood moon",
+    shortLabel: "Blood Moon",
+    description: "An eerie crimson lunar eclipse bathing the night in scarlet mist.",
+    state: {
+      time: "10:50 PM",
+      condition: "clear",
+      summary: "Crimson blood moon rising",
+      temperature: "53F",
+      wind: "hushed chill",
+      palette: "night",
+      intensity: 0.78,
+      exposure: "outdoor",
+      phenomenon: "blood-moon"
+    }
+  },
+  {
+    id: "underwater-reef",
+    label: "Underwater",
+    shortLabel: "Underwater",
+    description: "Shimmering ocean caustics and rising air bubbles beneath the surface.",
+    state: {
+      time: "12:30 PM",
+      condition: "clear",
+      summary: "Sunlit underwater currents",
+      temperature: "64F",
+      wind: "gentle current",
+      palette: "day",
+      intensity: 0.66,
+      exposure: "underwater",
+      phenomenon: "none"
+    }
+  },
+  {
+    id: "rainy-train",
+    label: "Rainy train",
+    shortLabel: "Vehicle",
+    description: "Rain streaking horizontally across a moving cabin window at dusk.",
+    state: {
+      time: "6:40 PM",
+      condition: "rain",
+      summary: "Rain streaking past the cabin window",
+      temperature: "55F",
+      wind: "rushing crosswind",
+      palette: "dusk",
+      intensity: 0.78,
+      exposure: "vehicle",
+      phenomenon: "none"
     }
   }
 ];
@@ -5275,7 +5922,7 @@ function resolveSceneTokens(state, intensity) {
       }
       break;
   }
-  if (phenomenon === "aurora" && exposure !== "underground") {
+  if (phenomenon === "aurora" && exposure !== "underground" && exposure !== "underwater") {
     values.auroraOpacity = 0.56;
     values.glowOpacity = Math.max(values.glowOpacity, 0.16);
   } else if (phenomenon === "sandstorm") {
@@ -5284,6 +5931,29 @@ function resolveSceneTokens(state, intensity) {
     values.phenomenonOpacity = 0.78;
     fogColor = "rgba(214, 168, 112, 0.32)";
     mistColor = "rgba(204, 154, 98, 0.34)";
+  } else if (phenomenon === "eclipse" && exposure !== "underground" && exposure !== "underwater") {
+    values.skyOpacity = Math.max(values.skyOpacity, 0.34);
+    values.glowOpacity = Math.max(values.glowOpacity, 0.38);
+    values.starOpacity = Math.max(values.starOpacity, 0.36);
+    values.phenomenonOpacity = 0.85;
+  } else if (phenomenon === "blood-moon" && exposure !== "underground" && exposure !== "underwater") {
+    values.moonlightOpacity = Math.max(values.moonlightOpacity, 0.58);
+    values.starOpacity = Math.max(values.starOpacity, 0.55);
+    values.phenomenonOpacity = 0.78;
+  } else if (phenomenon === "rainbow" && exposure !== "underground" && exposure !== "underwater") {
+    values.glowOpacity = Math.max(values.glowOpacity, 0.18);
+    values.phenomenonOpacity = 0.72;
+  } else if (phenomenon === "heat-haze" && exposure !== "underground" && exposure !== "underwater") {
+    values.horizonOpacity = Math.max(values.horizonOpacity, 0.28);
+    values.glowOpacity = Math.max(values.glowOpacity, 0.24);
+    values.phenomenonOpacity = 0.74;
+  } else if (phenomenon === "meteor-shower" && exposure !== "underground" && exposure !== "underwater") {
+    values.starOpacity = Math.max(values.starOpacity, state.palette === "night" ? 0.72 : 0.24);
+    values.phenomenonOpacity = 0.82;
+  } else if (phenomenon === "hail") {
+    values.mistOpacity = Math.max(values.mistOpacity, 0.22);
+    values.cloudOpacity = Math.max(values.cloudOpacity, 0.62);
+    values.phenomenonOpacity = 0.86;
   } else if (phenomenon !== "none") {
     values.phenomenonOpacity = 0.68;
   }
@@ -5293,12 +5963,12 @@ function resolveSceneTokens(state, intensity) {
     values.skyOpacity *= 0.86;
     values.beamOpacity *= 0.78;
     values.phenomenonOpacity *= 0.8;
-  } else if (exposure === "indoor") {
-    const rainLike = state.condition === "rain" || state.condition === "storm";
+  } else if (exposure === "indoor" || exposure === "vehicle") {
+    const rainLike = state.condition === "rain" || state.condition === "storm" || phenomenon === "hail";
     const frostLike = state.condition === "snow" || state.condition === "fog";
-    values.windowDropletOpacity = rainLike ? 0.68 : frostLike ? 0.28 : 0;
-    values.rainOpacity *= 0.22;
-    values.snowOpacity *= 0.26;
+    values.windowDropletOpacity = rainLike ? exposure === "vehicle" ? 0.78 : 0.68 : frostLike ? 0.28 : 0;
+    values.rainOpacity *= exposure === "vehicle" ? 0.34 : 0.22;
+    values.snowOpacity *= exposure === "vehicle" ? 0.36 : 0.26;
     values.cloudOpacity *= 0.42;
     values.skyOpacity *= 0.52;
     values.fogOpacity *= 0.32;
@@ -5307,7 +5977,7 @@ function resolveSceneTokens(state, intensity) {
     values.moonlightOpacity *= 0.62;
     values.flashOpacity *= 0.45;
     values.auroraOpacity *= 0.5;
-    values.phenomenonOpacity *= 0.32;
+    values.phenomenonOpacity *= exposure === "vehicle" ? 0.44 : 0.32;
   } else if (exposure === "underground") {
     values.skyOpacity = 0.04;
     values.glowOpacity = 0.04;
@@ -5325,16 +5995,50 @@ function resolveSceneTokens(state, intensity) {
     values.auroraOpacity = 0;
     values.windowDropletOpacity = 0;
     values.phenomenonOpacity = phenomenon === "embers" || phenomenon === "fireflies" || phenomenon === "ashfall" ? values.phenomenonOpacity * 0.85 : 0;
+  } else if (exposure === "underwater") {
+    values.skyOpacity = 0.26;
+    values.glowOpacity = 0.16;
+    values.beamOpacity = 0.18;
+    values.cloudOpacity = 0;
+    values.horizonOpacity = 0.14;
+    values.mistOpacity = 0.22;
+    values.fogOpacity = 0.14;
+    values.rainOpacity = 0;
+    values.snowOpacity = 0;
+    values.moteOpacity = 0.32;
+    values.starOpacity = 0;
+    values.moonlightOpacity = 0;
+    values.flashOpacity = 0;
+    values.auroraOpacity = 0;
+    values.windowDropletOpacity = 0;
+    values.phenomenonOpacity = phenomenon === "fireflies" ? values.phenomenonOpacity * 0.65 : 0;
+    fogColor = "rgba(22, 118, 146, 0.30)";
+    mistColor = "rgba(18, 92, 124, 0.34)";
   }
   const detailScale = clamp(0.82 + baseIntensity * 0.28, 0.75, 1.18);
   const atmosphereScale = clamp(0.92 + baseIntensity * 0.24, 0.84, 1.2);
+  const resolvedPalette = exposure === "underwater" ? {
+    start: "#062a3e",
+    mid: "#0a4c68",
+    end: "#14758c",
+    glow: "rgba(92, 224, 236, 0.62)",
+    beam: "rgba(118, 238, 245, 0.46)",
+    horizon: "rgba(12, 64, 90, 0.48)"
+  } : phenomenon === "eclipse" && exposure !== "underground" ? {
+    start: "#070b18",
+    mid: "#151d34",
+    end: "#422a38",
+    glow: "rgba(255, 206, 134, 0.82)",
+    beam: "rgba(255, 198, 138, 0.36)",
+    horizon: "rgba(182, 92, 64, 0.42)"
+  } : palette;
   return {
-    bgStart: palette.start,
-    bgMid: palette.mid,
-    bgEnd: palette.end,
-    glow: palette.glow,
-    beamColor: palette.beam,
-    horizonColor: palette.horizon,
+    bgStart: resolvedPalette.start,
+    bgMid: resolvedPalette.mid,
+    bgEnd: resolvedPalette.end,
+    glow: resolvedPalette.glow,
+    beamColor: resolvedPalette.beam,
+    horizonColor: resolvedPalette.horizon,
     cloudCore,
     cloudEdge,
     fogColor,
@@ -5348,7 +6052,7 @@ function resolveSceneTokens(state, intensity) {
     fogOpacity: values.fogOpacity * detailScale,
     rainOpacity: values.rainOpacity * detailScale,
     snowOpacity: values.snowOpacity * detailScale,
-    moteOpacity: exposure === "underground" ? values.moteOpacity * detailScale : state.condition === "clear" && baseIntensity > 0.48 ? values.moteOpacity * detailScale : values.moteOpacity * 0.4,
+    moteOpacity: exposure === "underground" || exposure === "underwater" ? values.moteOpacity * detailScale : state.condition === "clear" && baseIntensity > 0.48 ? values.moteOpacity * detailScale : values.moteOpacity * 0.4,
     starOpacity: values.starOpacity * detailScale,
     moonlightOpacity: values.moonlightOpacity * atmosphereScale,
     flashOpacity: values.flashOpacity,
@@ -5393,21 +6097,27 @@ var EXPOSURE_LOWPASS_HZ = {
   outdoor: 16000,
   sheltered: 4200,
   indoor: 420,
-  underground: 240
+  underground: 240,
+  underwater: 280,
+  vehicle: 480
 };
 var EXPOSURE_REVERB_WET = {
   outdoor: 0.12,
   sheltered: 0.2,
   indoor: 0.24,
-  underground: 0.5
+  underground: 0.5,
+  underwater: 0.45,
+  vehicle: 0.18
 };
 function byExposure(exposure, outdoor, sheltered, indoor, underground) {
   switch (exposure) {
     case "sheltered":
       return sheltered;
     case "indoor":
+    case "vehicle":
       return indoor;
     case "underground":
+    case "underwater":
       return underground;
     default:
       return outdoor;
@@ -7875,6 +8585,9 @@ function forecastTextHint() {
 }
 
 // src/ui/settings.ts
+function formatLabelWords(raw) {
+  return raw.split("-").map((part) => part ? `${part[0].toUpperCase()}${part.slice(1)}` : "").join(" ");
+}
 var CONDITIONS = ["clear", "cloudy", "rain", "storm", "snow", "fog"];
 var PALETTES = ["dawn", "day", "dusk", "night", "storm", "mist", "snow"];
 var settingsInstanceCount = 0;
@@ -8151,9 +8864,49 @@ function createSettingsUI(sendToBackend, options) {
   const sidecarStatusCopy = document.createElement("p");
   sidecarStatusCopy.className = "weather-settings-section-copy";
   sidecarStatusCopy.hidden = true;
+  const sidecarTriggerSelect = document.createElement("select");
+  sidecarTriggerSelect.className = "weather-settings-select";
+  sidecarTriggerSelect.innerHTML = `
+    <option value="every-turn">Every assistant turn</option>
+    <option value="smart">Smart skip (skip short pure dialogue)</option>
+    <option value="every-n-turns">Every N assistant turns</option>
+    <option value="manual-only">Manual only (Analyze button)</option>
+  `;
+  sidecarTriggerSelect.addEventListener("change", () => {
+    sendToBackend({
+      type: "save_prefs",
+      prefs: { sidecarTriggerMode: sidecarTriggerSelect.value }
+    });
+  });
+  const sidecarTriggerLabel = createLabeledInput("Extraction cadence", sidecarTriggerSelect);
+  const sidecarIntervalInput = document.createElement("input");
+  sidecarIntervalInput.type = "number";
+  sidecarIntervalInput.className = "weather-settings-input";
+  sidecarIntervalInput.min = "2";
+  sidecarIntervalInput.max = "10";
+  sidecarIntervalInput.step = "1";
+  sidecarIntervalInput.value = "2";
+  sidecarIntervalInput.addEventListener("change", () => {
+    const val = Math.min(10, Math.max(2, Math.round(Number(sidecarIntervalInput.value) || 2)));
+    sidecarIntervalInput.value = String(val);
+    sendToBackend({ type: "save_prefs", prefs: { sidecarIntervalTurns: val } });
+  });
+  const sidecarIntervalLabel = createLabeledInput("Extract every N turns", sidecarIntervalInput);
+  const sensoryCuesLabel = document.createElement("label");
+  sensoryCuesLabel.className = "weather-settings-label";
+  sensoryCuesLabel.textContent = "Include sensory & shift cues in prompt";
+  const sensoryCuesToggle = document.createElement("input");
+  sensoryCuesToggle.type = "checkbox";
+  sensoryCuesToggle.className = "weather-settings-checkbox";
+  sensoryCuesToggle.addEventListener("change", () => {
+    sendToBackend({ type: "save_prefs", prefs: { includeSensoryCues: sensoryCuesToggle.checked } });
+  });
+  sensoryCuesLabel.appendChild(sensoryCuesToggle);
   sidecarGroup.appendChild(sidecarCopy);
   sidecarGroup.appendChild(sidecarConnectionLabel);
   sidecarGroup.appendChild(sidecarModelField);
+  sidecarGroup.appendChild(sidecarTriggerLabel);
+  sidecarGroup.appendChild(sidecarIntervalLabel);
   sidecarGroup.appendChild(sidecarActions);
   sidecarGroup.appendChild(migrateTagsButton);
   sidecarGroup.appendChild(sidecarStatusCopy);
@@ -8179,9 +8932,12 @@ function createSettingsUI(sendToBackend, options) {
   promptOptional.appendChild(promptOptionalLabel);
   promptOptional.appendChild(promptOptionalCopy);
   promptOptional.appendChild(createCodeBlock(`{{weather_visual_tags}}
-{{weather_state}}
-{{weather_format}}`));
+{{weather_location}} · {{weather_date}} · {{weather_time}} · {{weather_temp}}
+{{weather_condition}} · {{weather_summary}} · {{weather_season}} · {{weather_exposure}}
+{{weather_phenomenon}} · {{weather_moon}} · {{weather_sunrise}} · {{weather_sunset}}
+{{weather_days_elapsed}} · {{weather_forecast}}`));
   promptSection.body.appendChild(trackingModeLabel);
+  promptSection.body.appendChild(sensoryCuesLabel);
   promptSection.body.appendChild(sidecarGroup);
   promptSection.body.appendChild(promptRecommended);
   promptSection.body.appendChild(promptOptional);
@@ -8205,6 +8961,26 @@ function createSettingsUI(sendToBackend, options) {
     sendToBackend({ type: "save_prefs", prefs: { lightningFlashEnabled: lightningToggle.checked } });
   });
   lightningLabel.appendChild(lightningToggle);
+  const indoorWarmthLabel = document.createElement("label");
+  indoorWarmthLabel.className = "weather-settings-label";
+  indoorWarmthLabel.textContent = "Indoor hearth glow";
+  const indoorWarmthToggle = document.createElement("input");
+  indoorWarmthToggle.type = "checkbox";
+  indoorWarmthToggle.className = "weather-settings-checkbox";
+  indoorWarmthToggle.addEventListener("change", () => {
+    sendToBackend({ type: "save_prefs", prefs: { indoorWarmthEnabled: indoorWarmthToggle.checked } });
+  });
+  indoorWarmthLabel.appendChild(indoorWarmthToggle);
+  const parallaxLabel = document.createElement("label");
+  parallaxLabel.className = "weather-settings-label";
+  parallaxLabel.textContent = "Subtle depth parallax";
+  const parallaxToggle = document.createElement("input");
+  parallaxToggle.type = "checkbox";
+  parallaxToggle.className = "weather-settings-checkbox";
+  parallaxToggle.addEventListener("change", () => {
+    sendToBackend({ type: "save_prefs", prefs: { parallaxEnabled: parallaxToggle.checked } });
+  });
+  parallaxLabel.appendChild(parallaxToggle);
   const soundLabel = document.createElement("label");
   soundLabel.className = "weather-settings-label";
   soundLabel.textContent = "Ambient soundscape";
@@ -8446,6 +9222,8 @@ function createSettingsUI(sendToBackend, options) {
   transitionsLabel.appendChild(transitionsToggle);
   effectsSection.body.appendChild(effectsLabel);
   effectsSection.body.appendChild(lightningLabel);
+  effectsSection.body.appendChild(indoorWarmthLabel);
+  effectsSection.body.appendChild(parallaxLabel);
   soundSection.body.appendChild(soundLabel);
   soundSection.body.appendChild(soundWarmthLabel);
   soundSection.body.appendChild(soundBiomeLabel);
@@ -8536,10 +9314,10 @@ function createSettingsUI(sendToBackend, options) {
   ].join("");
   const exposureSelect = document.createElement("select");
   exposureSelect.className = "weather-settings-select";
-  exposureSelect.innerHTML = WEATHER_EXPOSURES.map((exposure) => `<option value="${exposure}">${exposure.charAt(0).toUpperCase()}${exposure.slice(1)}</option>`).join("");
+  exposureSelect.innerHTML = WEATHER_EXPOSURES.map((exposure) => `<option value="${exposure}">${formatLabelWords(exposure)}</option>`).join("");
   const phenomenonSelect = document.createElement("select");
   phenomenonSelect.className = "weather-settings-select";
-  phenomenonSelect.innerHTML = WEATHER_PHENOMENA.map((phenomenon) => `<option value="${phenomenon}">${phenomenon.charAt(0).toUpperCase()}${phenomenon.slice(1)}</option>`).join("");
+  phenomenonSelect.innerHTML = WEATHER_PHENOMENA.map((phenomenon) => `<option value="${phenomenon}">${formatLabelWords(phenomenon)}</option>`).join("");
   const windControls = document.createElement("div");
   windControls.className = "weather-settings-wind-controls";
   windControls.appendChild(windInput);
@@ -8773,15 +9551,196 @@ function createSettingsUI(sendToBackend, options) {
   });
   manualActions.appendChild(applyButton);
   manualActions.appendChild(resumeButton);
+  const timeStepRow = document.createElement("div");
+  timeStepRow.className = "weather-settings-stepper-row";
+  const timeStepButtons = [];
+  const manualSteps = [
+    { step: "+15m", label: "+15m" },
+    { step: "+1h", label: "+1h" },
+    { step: "+6h", label: "+6h" },
+    { step: "next-dawn", label: "Next dawn" },
+    { step: "next-day", label: "+1 day" }
+  ];
+  for (const item of manualSteps) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "weather-settings-button weather-settings-stepper-btn";
+    btn.textContent = item.label;
+    btn.addEventListener("click", () => {
+      manualDraftDirty = false;
+      sendToBackend({ type: "step_time", step: item.step });
+    });
+    timeStepButtons.push(btn);
+    timeStepRow.appendChild(btn);
+  }
   manualCard.appendChild(manualHeader);
   manualCard.appendChild(manualHint);
   manualCard.appendChild(manualError);
   manualCard.appendChild(manualToggleLabel);
+  manualCard.appendChild(timeStepRow);
   manualCard.appendChild(presetGrid);
   manualCard.appendChild(manualGrid);
   manualCard.appendChild(forecastFieldLabel);
   manualCard.appendChild(sceneIntensityLabel);
   manualCard.appendChild(manualActions);
+  const worldSection = createSection("World, calendar & climate", "Configure hemisphere/latitude, fictional calendars, twin moons, and climate rules for this chat.");
+  let worldDraftDirty = false;
+  const markWorldDirty = () => {
+    worldDraftDirty = true;
+  };
+  const latitudePresetSelect = document.createElement("select");
+  latitudePresetSelect.className = "weather-settings-select";
+  latitudePresetSelect.innerHTML = [
+    ...LATITUDE_PRESETS.map((p) => `<option value="${p.latitude}">${p.label}</option>`),
+    `<option value="custom">Custom latitude…</option>`
+  ].join("");
+  const latitudeInput = document.createElement("input");
+  latitudeInput.type = "number";
+  latitudeInput.className = "weather-settings-input";
+  latitudeInput.min = "-89";
+  latitudeInput.max = "89";
+  latitudeInput.step = "1";
+  latitudeInput.value = String(DEFAULT_WORLD_CONFIG.latitude);
+  latitudeInput.addEventListener("input", () => {
+    markWorldDirty();
+    const matched = LATITUDE_PRESETS.find((p) => Math.abs(p.latitude - Number(latitudeInput.value)) < 0.5);
+    latitudePresetSelect.value = matched ? String(matched.latitude) : "custom";
+  });
+  latitudePresetSelect.addEventListener("change", () => {
+    markWorldDirty();
+    if (latitudePresetSelect.value !== "custom") {
+      latitudeInput.value = latitudePresetSelect.value;
+    }
+  });
+  const calendarModeSelect = document.createElement("select");
+  calendarModeSelect.className = "weather-settings-select";
+  calendarModeSelect.innerHTML = `
+    <option value="gregorian">Gregorian (YYYY-MM-DD)</option>
+    <option value="day-counter">Day Counter (Day 1, Day 2…)</option>
+    <option value="fantasy">Fantasy Months (e.g. 15 Frostfall)</option>
+    <option value="stardate">Stardate (SD 2026.040)</option>
+  `;
+  calendarModeSelect.addEventListener("change", markWorldDirty);
+  const calendarEraInput = document.createElement("input");
+  calendarEraInput.type = "text";
+  calendarEraInput.className = "weather-settings-input";
+  calendarEraInput.placeholder = "Optional era / prefix (e.g. Age of Ash)";
+  calendarEraInput.maxLength = 48;
+  calendarEraInput.addEventListener("input", markWorldDirty);
+  const lunarCycleInput = document.createElement("input");
+  lunarCycleInput.type = "number";
+  lunarCycleInput.className = "weather-settings-input";
+  lunarCycleInput.min = "4";
+  lunarCycleInput.max = "120";
+  lunarCycleInput.step = "0.5";
+  lunarCycleInput.value = String(DEFAULT_WORLD_CONFIG.lunarCycleDays);
+  lunarCycleInput.addEventListener("input", markWorldDirty);
+  const secondMoonToggle = document.createElement("input");
+  secondMoonToggle.type = "checkbox";
+  secondMoonToggle.className = "weather-settings-checkbox";
+  secondMoonToggle.addEventListener("change", markWorldDirty);
+  const secondMoonLabel = createLabeledInput("Enable twin fantasy moon", secondMoonToggle);
+  const secondMoonCycleInput = document.createElement("input");
+  secondMoonCycleInput.type = "number";
+  secondMoonCycleInput.className = "weather-settings-input";
+  secondMoonCycleInput.min = "4";
+  secondMoonCycleInput.max = "120";
+  secondMoonCycleInput.step = "0.5";
+  secondMoonCycleInput.value = String(DEFAULT_WORLD_CONFIG.secondMoonCycleDays);
+  secondMoonCycleInput.addEventListener("input", markWorldDirty);
+  const secondMoonCycleLabel = createLabeledInput("Second moon cycle (days)", secondMoonCycleInput);
+  const climateRuleInput = document.createElement("textarea");
+  climateRuleInput.className = "weather-settings-textarea";
+  climateRuleInput.rows = 2;
+  climateRuleInput.maxLength = 240;
+  climateRuleInput.placeholder = "Optional world climate constraint (e.g. Perpetual volcanic winter; ashfall instead of snow; temperatures below 32F)";
+  climateRuleInput.addEventListener("input", markWorldDirty);
+  const worldGrid = document.createElement("div");
+  worldGrid.className = "weather-settings-manual-grid";
+  worldGrid.appendChild(createLabeledInput("Hemisphere / region", latitudePresetSelect));
+  worldGrid.appendChild(createLabeledInput("Latitude (°N / -°S)", latitudeInput));
+  worldGrid.appendChild(createLabeledInput("Calendar display", calendarModeSelect));
+  worldGrid.appendChild(createLabeledInput("Era / prefix label", calendarEraInput));
+  worldGrid.appendChild(createLabeledInput("Lunar cycle (days)", lunarCycleInput));
+  worldGrid.appendChild(secondMoonCycleLabel);
+  const worldActions = document.createElement("div");
+  worldActions.className = "weather-settings-actions";
+  const saveWorldButton = document.createElement("button");
+  saveWorldButton.type = "button";
+  saveWorldButton.className = "weather-settings-button weather-settings-button-primary";
+  saveWorldButton.textContent = "Save world settings";
+  saveWorldButton.addEventListener("click", () => {
+    worldDraftDirty = false;
+    sendToBackend({
+      type: "save_world_config",
+      config: {
+        latitude: Number(latitudeInput.value),
+        calendarMode: calendarModeSelect.value,
+        calendarEraLabel: calendarEraInput.value,
+        lunarCycleDays: Number(lunarCycleInput.value),
+        secondMoonEnabled: secondMoonToggle.checked,
+        secondMoonCycleDays: Number(secondMoonCycleInput.value),
+        climateRule: climateRuleInput.value
+      }
+    });
+  });
+  worldActions.appendChild(saveWorldButton);
+  const locationMemoryWrap = document.createElement("div");
+  locationMemoryWrap.className = "weather-settings-copy-group";
+  const locationMemoryHeader = document.createElement("div");
+  locationMemoryHeader.className = "weather-settings-model-header";
+  const locationMemoryTitle = document.createElement("span");
+  locationMemoryTitle.className = "weather-settings-label";
+  locationMemoryTitle.textContent = "Remembered locations in this chat";
+  const clearLocationsButton = document.createElement("button");
+  clearLocationsButton.type = "button";
+  clearLocationsButton.className = "weather-settings-link-btn";
+  clearLocationsButton.textContent = "Clear memory";
+  clearLocationsButton.addEventListener("click", () => {
+    sendToBackend({ type: "clear_location_memory" });
+  });
+  locationMemoryHeader.appendChild(locationMemoryTitle);
+  locationMemoryHeader.appendChild(clearLocationsButton);
+  const locationMemoryList = document.createElement("div");
+  locationMemoryList.className = "weather-settings-location-chips";
+  locationMemoryWrap.appendChild(locationMemoryHeader);
+  locationMemoryWrap.appendChild(locationMemoryList);
+  worldSection.body.appendChild(worldGrid);
+  worldSection.body.appendChild(secondMoonLabel);
+  worldSection.body.appendChild(createLabeledInput("World climate rule", climateRuleInput));
+  worldSection.body.appendChild(worldActions);
+  worldSection.body.appendChild(locationMemoryWrap);
+  const almanacSection = createSection("Weather chronicle (Almanac)", "Timeline of weather shifts, travel, and elapsed days across this chat. Click Lock to restore any past scene.");
+  const almanacMetaRow = document.createElement("div");
+  almanacMetaRow.className = "weather-settings-almanac-meta";
+  const almanacStats = document.createElement("span");
+  almanacStats.className = "weather-settings-section-copy";
+  const refreshAlmanacButton = document.createElement("button");
+  refreshAlmanacButton.type = "button";
+  refreshAlmanacButton.className = "weather-settings-link-btn";
+  refreshAlmanacButton.textContent = "Refresh";
+  refreshAlmanacButton.addEventListener("click", () => {
+    sendToBackend({ type: "request_almanac" });
+  });
+  almanacMetaRow.appendChild(almanacStats);
+  almanacMetaRow.appendChild(refreshAlmanacButton);
+  const almanacList = document.createElement("div");
+  almanacList.className = "weather-settings-almanac-list";
+  almanacSection.body.appendChild(almanacMetaRow);
+  almanacSection.body.appendChild(almanacList);
+  const worldFields = [
+    latitudePresetSelect,
+    latitudeInput,
+    calendarModeSelect,
+    calendarEraInput,
+    lunarCycleInput,
+    secondMoonToggle,
+    secondMoonCycleInput,
+    climateRuleInput,
+    saveWorldButton,
+    clearLocationsButton,
+    refreshAlmanacButton
+  ];
   const resetButton = document.createElement("button");
   resetButton.type = "button";
   resetButton.className = "weather-settings-button";
@@ -8797,17 +9756,22 @@ function createSettingsUI(sendToBackend, options) {
   controlDeck.appendChild(soundSection.section);
   body.appendChild(preview);
   body.appendChild(promptSection.section);
+  body.appendChild(worldSection.section);
+  body.appendChild(almanacSection.section);
   body.appendChild(controlDeck);
   body.appendChild(manualCard);
   body.appendChild(resetButton);
   root.appendChild(header);
   root.appendChild(body);
   let lastConnectionsSignature = "";
+  let lastLocationMemorySig = "";
+  let lastAlmanacSig = "";
   return {
     root,
     sync(prefs, state, statusOverride, chatId, options) {
       if (chatId !== currentChatId) {
         manualDraftDirty = false;
+        worldDraftDirty = false;
         clearManualError();
         currentChatId = chatId;
       }
@@ -8901,6 +9865,13 @@ function createSettingsUI(sendToBackend, options) {
       }
       effectsToggle.checked = prefs.effectsEnabled;
       lightningToggle.checked = prefs.lightningFlashEnabled;
+      indoorWarmthToggle.checked = prefs.indoorWarmthEnabled !== false;
+      parallaxToggle.checked = prefs.parallaxEnabled !== false;
+      sensoryCuesToggle.checked = prefs.includeSensoryCues !== false;
+      const triggerMode = prefs.sidecarTriggerMode ?? "every-turn";
+      sidecarTriggerSelect.value = triggerMode;
+      sidecarIntervalInput.value = String(prefs.sidecarIntervalTurns ?? 2);
+      sidecarIntervalLabel.hidden = triggerMode !== "every-n-turns";
       soundToggle.checked = Boolean(prefs.soundEnabled);
       soundWarmthToggle.checked = prefs.soundWarmthEnabled !== false;
       soundBiomeSelect.value = prefs.soundBiomeOverride ?? "auto";
@@ -8941,8 +9912,80 @@ function createSettingsUI(sendToBackend, options) {
       resumeButton.disabled = !chatAvailable || !state || state.source === "story";
       for (const button of presetButtons.values())
         button.disabled = !chatAvailable;
+      for (const button of timeStepButtons)
+        button.disabled = !chatAvailable;
       for (const field of manualFields)
         field.disabled = !chatAvailable;
+      for (const field of worldFields)
+        field.disabled = !chatAvailable;
+      const worldConfig = options?.worldConfig ?? DEFAULT_WORLD_CONFIG;
+      if (!worldDraftDirty) {
+        latitudeInput.value = String(worldConfig.latitude);
+        const matchedLat = LATITUDE_PRESETS.find((p) => Math.abs(p.latitude - worldConfig.latitude) < 0.5);
+        latitudePresetSelect.value = matchedLat ? String(matchedLat.latitude) : "custom";
+        calendarModeSelect.value = worldConfig.calendarMode;
+        calendarEraInput.value = worldConfig.calendarEraLabel;
+        lunarCycleInput.value = String(worldConfig.lunarCycleDays);
+        secondMoonToggle.checked = worldConfig.secondMoonEnabled;
+        secondMoonCycleInput.value = String(worldConfig.secondMoonCycleDays);
+        climateRuleInput.value = worldConfig.climateRule;
+      }
+      secondMoonCycleLabel.hidden = !secondMoonToggle.checked;
+      const locationMemory = options?.locationMemory ?? [];
+      const locSig = locationMemory.map((l) => `${l.location}:${l.condition}:${l.temperature}:${l.visits}`).join("|");
+      if (locSig !== lastLocationMemorySig) {
+        lastLocationMemorySig = locSig;
+        locationMemoryList.replaceChildren();
+        clearLocationsButton.hidden = locationMemory.length === 0;
+        if (locationMemory.length === 0) {
+          const empty = document.createElement("span");
+          empty.className = "weather-settings-section-copy";
+          empty.textContent = "Locations visited in this chat will be remembered automatically.";
+          locationMemoryList.appendChild(empty);
+        } else {
+          for (const entry of locationMemory) {
+            const chip = document.createElement("span");
+            chip.className = "weather-settings-location-chip";
+            chip.textContent = `${entry.location} · ${entry.condition} ${formatTemperatureForUnit(entry.temperature, prefs.temperatureUnit)}`;
+            chip.title = `Visited ${entry.visits} time${entry.visits === 1 ? "" : "s"}${entry.lastVisitedDate ? ` · Last: ${entry.lastVisitedDate}` : ""}`;
+            locationMemoryList.appendChild(chip);
+          }
+        }
+      }
+      const almanac = options?.almanac;
+      const almanacEntries = almanac?.entries ?? [];
+      const almanacSig = `${prefs.temperatureUnit}|${almanac?.daysElapsed ?? 0}|${almanacEntries.map((e) => `${e.date}:${e.time}:${e.location}:${e.condition}:${e.temperature}:${e.deltaSummary}`).join("|")}`;
+      if (almanacSig !== lastAlmanacSig) {
+        lastAlmanacSig = almanacSig;
+        almanacStats.textContent = almanacEntries.length > 0 ? `${almanac?.daysElapsed ?? 0} day${(almanac?.daysElapsed ?? 0) === 1 ? "" : "s"} elapsed · ${almanac?.locationsVisited.length ?? 0} location${(almanac?.locationsVisited.length ?? 0) === 1 ? "" : "s"} · ${almanacEntries.length} shift${almanacEntries.length === 1 ? "" : "s"}` : "No weather transitions recorded in this chat yet.";
+        almanacList.replaceChildren();
+        for (const entry of [...almanacEntries].reverse()) {
+          const row = document.createElement("div");
+          row.className = "weather-settings-almanac-row";
+          const main = document.createElement("div");
+          main.className = "weather-settings-almanac-main";
+          const top = document.createElement("div");
+          top.className = "weather-settings-almanac-top";
+          top.textContent = `${entry.displayDate} · ${entry.time} — ${entry.location}`;
+          const sub = document.createElement("div");
+          sub.className = "weather-settings-almanac-sub";
+          sub.textContent = `${entry.condition} ${formatTemperatureForUnit(entry.temperature, prefs.temperatureUnit)} · ${entry.deltaSummary}`;
+          main.appendChild(top);
+          main.appendChild(sub);
+          const lockBtn = document.createElement("button");
+          lockBtn.type = "button";
+          lockBtn.className = "weather-settings-link-btn";
+          lockBtn.textContent = "Lock";
+          lockBtn.title = "Lock this chat to this historical scene";
+          lockBtn.addEventListener("click", () => {
+            manualDraftDirty = false;
+            sendToBackend({ type: "set_manual_state", state: { ...entry.state, source: "manual" } });
+          });
+          row.appendChild(main);
+          row.appendChild(lockBtn);
+          almanacList.appendChild(row);
+        }
+      }
       const displayTemperature = state ? formatTemperatureForUnit(state.temperature, prefs.temperatureUnit) : "";
       const stateMode = statusOverride ? "notice" : state?.source ?? "waiting";
       status.dataset.mode = stateMode;
@@ -8951,9 +9994,11 @@ function createSettingsUI(sendToBackend, options) {
       preview.dataset.phenomenon = state?.phenomenon ?? "none";
       root.dataset.phenomenon = state?.phenomenon ?? "none";
       status.textContent = statusOverride ?? (state ? `${state.source === "manual" ? "manual" : "story"} / ${state.condition} ${displayTemperature} · synced ${formatRelativeTime(state.updatedAt)}` : "Waiting for LumiWeather");
-      const lunar = state ? resolveLunarPhase(state.date, state.time) : null;
+      const lunar = state ? resolveLunarPhase(state.date, state.time, worldConfig.lunarCycleDays) : null;
+      const solar = state ? resolveSolarArc(state.date, state.time, worldConfig.latitude) : null;
+      const displayDate = state ? formatWorldDate(state.date, worldConfig, almanac?.firstDate) : "";
       previewValue.textContent = state ? [
-        `${state.location} | ${state.date} at ${state.time} | ${displayTemperature} | ${state.summary} | ${state.wind}${state.windDirection === "none" ? "" : ` from ${state.windDirection}`} | ${state.exposure ?? "outdoor"}${state.phenomenon && state.phenomenon !== "none" ? ` · ${state.phenomenon}` : ""}${lunar ? ` | ${lunar.label}` : ""} | placement ${prefs.layerMode}`,
+        `${state.location} | ${displayDate} at ${state.time} | ${displayTemperature} | ${state.summary} | ${state.wind}${state.windDirection === "none" ? "" : ` from ${state.windDirection}`} | ${state.exposure ?? "outdoor"}${state.phenomenon && state.phenomenon !== "none" ? ` · ${formatLabelWords(state.phenomenon)}` : ""}${lunar ? ` | ${lunar.label}` : ""}${solar ? ` | ☀ ${formatSolarHour(solar.sunriseHour, solar.polar)}–${formatSolarHour(solar.sunsetHour, solar.polar)}` : ""} | placement ${prefs.layerMode}`,
         state.forecast.length > 0 ? `Outlook: ${state.forecast.map((entry) => formatForecastEntry({ ...entry, temperature: formatTemperatureForUnit(entry.temperature, prefs.temperatureUnit) })).join(" | ")}` : ""
       ].filter(Boolean).join(" · ") : isSidecar ? "The background sidecar will automatically read the story after the next reply (or click Analyze scene now)." : "Add {{weather_tracker}} to the active prompt, then the HUD will wake up as soon as the model emits its first weather-state tag.";
       previewHint.textContent = !chatAvailable ? "Open a chat to view or customize its weather scene." : state?.source === "manual" ? "This chat stays locked to your scene until you resume story sync." : isSidecar ? "Background sidecar AI keeps this chat's weather and time synced automatically." : "This chat's weather tag keeps the scene in sync with the story.";
@@ -11092,6 +12137,178 @@ var WEATHER_HUD_CSS = `
 .weather-settings-link-btn:hover {
   text-decoration: underline;
 }
+
+/* Interactive forecast slots & rows */
+.weather-hud-botw-slot-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease;
+}
+
+.weather-hud-botw-slot-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: color-mix(in srgb, var(--weather-hud-accent) 42%, transparent);
+  transform: translateY(-1px);
+}
+
+.weather-hud-forecast-row-btn {
+  appearance: none;
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.weather-hud-forecast-row-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: color-mix(in srgb, var(--weather-hud-accent) 44%, transparent);
+}
+
+/* Quick story time-stepper rows */
+.weather-hud-stepper-row {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.weather-hud-stepper-btn {
+  appearance: none;
+  min-height: 28px;
+  padding: 4px 6px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--weather-hud-line) 75%, transparent);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--weather-hud-text);
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.weather-hud-stepper-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--weather-hud-accent) 22%, rgba(255, 255, 255, 0.08));
+  border-color: color-mix(in srgb, var(--weather-hud-accent) 55%, transparent);
+}
+
+.weather-hud-stepper-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.weather-settings-stepper-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.weather-settings-stepper-btn {
+  flex: 1 1 auto;
+  min-width: 54px;
+  padding: 6px 8px;
+  font-size: 11px;
+}
+
+/* Location climate memory chips */
+.weather-settings-location-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.weather-settings-location-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: inherit;
+}
+
+/* Weather Chronicle / Almanac timeline */
+.weather-settings-almanac-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.weather-settings-almanac-list {
+  display: grid;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.weather-settings-almanac-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.weather-settings-almanac-main {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.weather-settings-almanac-top {
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.weather-settings-almanac-sub {
+  font-size: 10.5px;
+  opacity: 0.78;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Phenomenon HUD accents for v1.8 phenomena */
+.weather-hud-widget[data-phenomenon="autumn-leaves"] {
+  --weather-hud-accent: #f39a4b;
+}
+
+.weather-hud-widget[data-phenomenon="meteor-shower"] {
+  --weather-hud-accent: #9dd8ff;
+}
+
+.weather-hud-widget[data-phenomenon="rainbow"] {
+  --weather-hud-accent: #8ee5c6;
+}
+
+.weather-hud-widget[data-phenomenon="eclipse"] {
+  --weather-hud-accent: #ffbf69;
+}
+
+.weather-hud-widget[data-phenomenon="blood-moon"] {
+  --weather-hud-accent: #ef5b5b;
+}
+
+.weather-hud-widget[data-phenomenon="heat-haze"] {
+  --weather-hud-accent: #ffb35c;
+}
+
+.weather-hud-widget[data-phenomenon="hail"] {
+  --weather-hud-accent: #c4e4ff;
+}
 `;
 
 // src/tag-utils.ts
@@ -11108,6 +12325,9 @@ var WEATHER_DRAWER_ICON_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="curr
 var LIGHTNING_BOLT_POSITIONS = [23, 51, 75];
 var DEFAULT_WIDGET_POSITION = { x: 24, y: 96 };
 var SCENE_TRANSITION_MS = 1300;
+function formatOptionLabel(raw) {
+  return raw.split("-").map((part) => part ? `${part[0].toUpperCase()}${part.slice(1)}` : "").join(" ");
+}
 function resolveHudTimePhase2(state, liveDate) {
   const hour = liveDate?.getHours() ?? parseHourFromTimeString(state.time);
   return resolveHudTimePhase(state.palette, hour);
@@ -11355,6 +12575,7 @@ function createHudWidget(ctx, initialPosition, expanded, mobile, keyboardState, 
     root.appendChild(desktopForecast);
   }
   const presetButtons = new Map;
+  const timeStepButtons = [];
   const volumeControls = {};
   let storyButton;
   let manualButton;
@@ -11490,12 +12711,7 @@ function createHudWidget(ctx, initialPosition, expanded, mobile, keyboardState, 
     exposureText.textContent = "Exposure";
     exposureSelect = document.createElement("select");
     exposureSelect.className = "weather-hud-select";
-    exposureSelect.innerHTML = `
-      <option value="outdoor">Outdoor</option>
-      <option value="sheltered">Sheltered</option>
-      <option value="indoor">Indoor</option>
-      <option value="underground">Underground</option>
-    `;
+    exposureSelect.innerHTML = WEATHER_EXPOSURES.map((entry) => `<option value="${entry}">${formatOptionLabel(entry)}</option>`).join("");
     protectInteractive(exposureSelect);
     exposureSelect.addEventListener("change", (event) => {
       event.stopPropagation();
@@ -11509,15 +12725,7 @@ function createHudWidget(ctx, initialPosition, expanded, mobile, keyboardState, 
     phenomenonText.textContent = "Phenomenon";
     phenomenonSelect = document.createElement("select");
     phenomenonSelect.className = "weather-hud-select";
-    phenomenonSelect.innerHTML = `
-      <option value="none">None</option>
-      <option value="aurora">Aurora</option>
-      <option value="blossoms">Blossoms</option>
-      <option value="embers">Embers</option>
-      <option value="ashfall">Ashfall</option>
-      <option value="fireflies">Fireflies</option>
-      <option value="sandstorm">Sandstorm</option>
-    `;
+    phenomenonSelect.innerHTML = WEATHER_PHENOMENA.map((entry) => `<option value="${entry}">${formatOptionLabel(entry)}</option>`).join("");
     protectInteractive(phenomenonSelect);
     phenomenonSelect.addEventListener("change", (event) => {
       event.stopPropagation();
@@ -11529,6 +12737,37 @@ function createHudWidget(ctx, initialPosition, expanded, mobile, keyboardState, 
     controlGrid.appendChild(phenomenonWrap);
     controlsSection.appendChild(controlsLabel);
     controlsSection.appendChild(controlGrid);
+    const timeStepSection = document.createElement("div");
+    timeStepSection.className = "weather-hud-drawer-section";
+    const timeStepLabel = document.createElement("span");
+    timeStepLabel.className = "weather-hud-section-label";
+    timeStepLabel.textContent = "Advance story time";
+    const timeStepRow = document.createElement("div");
+    timeStepRow.className = "weather-hud-stepper-row";
+    const steps = [
+      { step: "+15m", label: "+15m" },
+      { step: "+1h", label: "+1h" },
+      { step: "+6h", label: "+6h" },
+      { step: "next-dawn", label: "Dawn" },
+      { step: "next-day", label: "+1d" }
+    ];
+    for (const item of steps) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "weather-hud-stepper-btn";
+      btn.textContent = item.label;
+      btn.title = `Advance story clock (${item.label})`;
+      protectInteractive(btn);
+      btn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        callbacks.onStepTime(item.step);
+      });
+      timeStepButtons.push(btn);
+      timeStepRow.appendChild(btn);
+    }
+    timeStepSection.appendChild(timeStepLabel);
+    timeStepSection.appendChild(timeStepRow);
+    controlsSection.appendChild(timeStepSection);
     const soundSection = document.createElement("div");
     soundSection.className = "weather-hud-drawer-section";
     const soundLabel = document.createElement("span");
@@ -11638,6 +12877,7 @@ function createHudWidget(ctx, initialPosition, expanded, mobile, keyboardState, 
     storyButton,
     manualButton,
     presetButtons,
+    timeStepButtons,
     layerSelect,
     exposureSelect,
     phenomenonSelect,
@@ -11649,14 +12889,15 @@ function createHudWidget(ctx, initialPosition, expanded, mobile, keyboardState, 
     resumeButton,
     forecastSection,
     forecastLabel,
-    forecastList
+    forecastList,
+    onApplyForecastDay: callbacks.onApplyForecastDay
   };
 }
 function formatCompactForecastTemp(value, unit) {
   const formatted = formatTemperatureForUnit(value, unit);
   return formatted.replace(/[FC]$/i, "°");
 }
-function renderDesktopForecastTimeline(track, displayState, hasState, phase, entries, unit) {
+function renderDesktopForecastTimeline(track, displayState, hasState, phase, entries, unit, onSelectEntry) {
   track.replaceChildren();
   const nowSlot = document.createElement("div");
   nowSlot.className = "weather-hud-botw-slot weather-hud-botw-slot-now";
@@ -11696,13 +12937,21 @@ function renderDesktopForecastTimeline(track, displayState, hasState, phase, ent
     chevron.setAttribute("aria-hidden", "true");
     chevron.textContent = "›";
     track.appendChild(chevron);
-    const slot = document.createElement("div");
-    slot.className = "weather-hud-botw-slot";
+    const slot = document.createElement("button");
+    slot.type = "button";
+    slot.className = "weather-hud-botw-slot weather-hud-botw-slot-btn";
     slot.dataset.condition = entry.condition;
     slot.dataset.forecastDate = entry.date;
     slot.dataset.step = String(index + 1);
     const formattedTemp = entry.temperature ? formatTemperatureForUnit(entry.temperature, unit) : "";
-    slot.title = [entry.date, entry.condition, formattedTemp, entry.summary].filter(Boolean).join(" · ");
+    slot.title = [entry.date, entry.condition, formattedTemp, entry.summary, "Click to jump to this day"].filter(Boolean).join(" · ");
+    protectInteractive(slot);
+    if (onSelectEntry) {
+      slot.addEventListener("click", (event) => {
+        event.stopPropagation();
+        onSelectEntry(entry);
+      });
+    }
     const slotIcon = document.createElement("span");
     slotIcon.className = "weather-hud-botw-icon";
     slotIcon.innerHTML = conditionIcon(entry.condition);
@@ -11724,12 +12973,20 @@ function renderDesktopForecastTimeline(track, displayState, hasState, phase, ent
     track.appendChild(slot);
   });
 }
-function renderForecastStrip(list, entries, unit) {
+function renderForecastStrip(list, entries, unit, onSelectEntry) {
   list.replaceChildren();
   for (const entry of entries) {
-    const row = document.createElement("div");
-    row.className = "weather-hud-forecast-row";
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "weather-hud-forecast-row weather-hud-forecast-row-btn";
     row.dataset.forecastDate = entry.date;
+    protectInteractive(row);
+    if (onSelectEntry) {
+      row.addEventListener("click", (event) => {
+        event.stopPropagation();
+        onSelectEntry(entry);
+      });
+    }
     const day = document.createElement("span");
     day.className = "weather-hud-forecast-day";
     day.textContent = formatForecastDayLabel(entry.date);
@@ -11806,13 +13063,15 @@ function measureSummaryOverflow(viewport, summary, textSpan) {
   }
   return true;
 }
-function syncHudClock(hud, displayState, hasState, liveDate) {
+function syncHudClock(hud, displayState, hasState, liveDate, worldConfig = DEFAULT_WORLD_CONFIG, firstStoryDate) {
   const locale = document.documentElement.lang || navigator.language || "en-US";
-  const nextDate = liveDate ? getDateFormatter(locale).format(liveDate) : hasState ? displayState.date : "No tag yet";
+  const storyDateText = hasState ? formatWorldDate(displayState.date, worldConfig, firstStoryDate) : "No tag yet";
+  const nextDate = liveDate ? getDateFormatter(locale).format(liveDate) : storyDateText;
   const nextTime = liveDate ? getTimeFormatter(locale).format(liveDate) : hasState ? displayState.time : "—";
   if (hud.root.dataset.clockDate !== nextDate) {
     hud.root.dataset.clockDate = nextDate;
     hud.date.textContent = nextDate;
+    hud.date.title = hasState && storyDateText !== displayState.date ? `${storyDateText} (${displayState.date})` : nextDate;
   }
   if (hud.root.dataset.clockTime !== nextTime) {
     hud.root.dataset.clockTime = nextTime;
@@ -11820,7 +13079,7 @@ function syncHudClock(hud, displayState, hasState, liveDate) {
   }
   hud.root.dataset.clockSource = liveDate ? "live" : "story";
 }
-function syncHudState(hud, prefs, state, expanded, hasActiveChat) {
+function syncHudState(hud, prefs, state, expanded, hasActiveChat, worldConfig = DEFAULT_WORLD_CONFIG, almanac) {
   const displayState = state ?? makeDefaultWeatherState();
   const liveDate = resolveClockDate(displayState, prefs.clockMode);
   const phase = resolveHudTimePhase2(displayState, liveDate);
@@ -11835,8 +13094,8 @@ function syncHudState(hud, prefs, state, expanded, hasActiveChat) {
   hud.root.dataset.paused = prefs.pauseEffects ? "true" : "false";
   hud.root.dataset.effects = prefs.effectsEnabled ? "true" : "false";
   hud.root.style.setProperty("--weather-hud-scene-intensity", sceneIntensity.toFixed(2));
-  const solar = resolveSolarArc(displayState.date, displayState.time);
-  const lunar = resolveLunarPhase(displayState.date, displayState.time);
+  const solar = resolveSolarArc(displayState.date, displayState.time, worldConfig.latitude);
+  const lunar = resolveLunarPhase(displayState.date, displayState.time, worldConfig.lunarCycleDays);
   const exposure = displayState.exposure ?? "outdoor";
   const phenomenon = displayState.phenomenon ?? "none";
   hud.root.style.setProperty("--weather-sun-altitude", solar.sunAltitude.toFixed(1));
@@ -11847,7 +13106,7 @@ function syncHudState(hud, prefs, state, expanded, hasActiveChat) {
   const hasPhenomenon = Boolean(state && phenomenon !== "none");
   hud.phenomenonBadge.hidden = !hasPhenomenon;
   if (hasPhenomenon) {
-    hud.phenomenonBadge.textContent = phenomenon;
+    hud.phenomenonBadge.textContent = formatOptionLabel(phenomenon);
     hud.phenomenonBadge.dataset.phenomenon = phenomenon;
   } else {
     hud.phenomenonBadge.textContent = "";
@@ -11892,7 +13151,7 @@ function syncHudState(hud, prefs, state, expanded, hasActiveChat) {
   hud.wind.textContent = state ? [windBase, ...windExtras].join(" · ") : isSidecar ? "Sidecar syncs after next reply" : "Add {{weather_tracker}} to the prompt";
   hud.location.textContent = state ? displayState.location : "Waiting for LumiWeather";
   hud.location.title = hud.location.textContent;
-  hud.wind.title = state ? `${hud.wind.textContent} · ${lunar.label} (${Math.round(lunar.illumination * 100)}% moon)` : hud.wind.textContent;
+  hud.wind.title = state ? `${hud.wind.textContent} · ${lunar.label} (${Math.round(lunar.illumination * 100)}% moon) · Sunrise ${formatSolarHour(solar.sunriseHour, solar.polar)} / Sunset ${formatSolarHour(solar.sunsetHour, solar.polar)}` : hud.wind.textContent;
   const permissionLimited = hud.root.dataset.permission === "limited";
   if (hud.source) {
     hud.source.textContent = hud.root.dataset.error === "true" ? "Update failed" : permissionLimited ? "Permission needed" : state ? displayState.source === "manual" ? "Scene lock" : "Story sync" : "Waiting";
@@ -11917,7 +13176,7 @@ function syncHudState(hud, prefs, state, expanded, hasActiveChat) {
     hud.launcherButton.setAttribute("aria-label", launcherLabel);
     hud.launcherButton.title = launcherLabel;
   }
-  syncHudClock(hud, displayState, state !== null, liveDate);
+  syncHudClock(hud, displayState, state !== null, liveDate, worldConfig, almanac?.firstDate);
   if (hud.storyButton && hud.manualButton) {
     hud.storyButton.classList.toggle("weather-hud-chip-active", state?.source === "story");
     hud.manualButton.classList.toggle("weather-hud-chip-active", state?.source === "manual");
@@ -11931,6 +13190,9 @@ function syncHudState(hud, prefs, state, expanded, hasActiveChat) {
     button.classList.toggle("weather-hud-preset-active", presetId === activePresetId);
     button.setAttribute("aria-pressed", String(presetId === activePresetId));
     button.disabled = !hasActiveChat;
+  }
+  for (const stepBtn of hud.timeStepButtons) {
+    stepBtn.disabled = !hasActiveChat;
   }
   if (hud.layerSelect) {
     hud.layerSelect.value = prefs.layerMode;
@@ -11986,7 +13248,7 @@ function syncHudState(hud, prefs, state, expanded, hasActiveChat) {
       const desktopForecastKey = `${state !== null}|${displayState.condition}|${phase}|${displayState.temperature}|${displayState.summary}|${prefs.temperatureUnit}|${entries.slice(0, 4).map((entry) => `${entry.date}:${entry.condition}:${entry.temperature}:${entry.summary}`).join("|")}`;
       if (hud.desktopForecastTrack.dataset.forecastKey !== desktopForecastKey) {
         hud.desktopForecastTrack.dataset.forecastKey = desktopForecastKey;
-        renderDesktopForecastTimeline(hud.desktopForecastTrack, displayState, state !== null, phase, entries, prefs.temperatureUnit);
+        renderDesktopForecastTimeline(hud.desktopForecastTrack, displayState, state !== null, phase, entries, prefs.temperatureUnit, hud.onApplyForecastDay);
       }
     }
   }
@@ -11998,7 +13260,7 @@ function syncHudState(hud, prefs, state, expanded, hasActiveChat) {
       const forecastKey = `${prefs.temperatureUnit}|${entries.map((entry) => `${entry.date}:${entry.condition}:${entry.temperature}:${entry.summary}`).join("|")}`;
       if (hud.forecastList.dataset.forecastKey !== forecastKey) {
         hud.forecastList.dataset.forecastKey = forecastKey;
-        renderForecastStrip(hud.forecastList, entries, prefs.temperatureUnit);
+        renderForecastStrip(hud.forecastList, entries, prefs.temperatureUnit, hud.onApplyForecastDay);
       }
     } else if (hud.forecastList.dataset.forecastKey) {
       hud.forecastList.dataset.forecastKey = "";
@@ -12035,7 +13297,7 @@ function clearSceneBlend(root) {
     root.blendTimer = null;
   }
 }
-function applySceneState(root, state, prefs, reducedMotion, visible, onBlendComplete) {
+function applySceneState(root, state, prefs, reducedMotion, visible, onBlendComplete, worldConfig = DEFAULT_WORLD_CONFIG) {
   const effectiveIntensity = clamp(state.intensity * prefs.intensity, 0, 1.5);
   const tokens = resolveSceneTokens(state, effectiveIntensity);
   const rainProfile = resolveRainProfile(effectiveIntensity, state.condition);
@@ -12084,7 +13346,8 @@ function applySceneState(root, state, prefs, reducedMotion, visible, onBlendComp
     kind: root.kind,
     visible,
     reducedMotion,
-    paused
+    paused,
+    worldConfig
   });
 }
 function setup(ctx) {
@@ -12093,6 +13356,17 @@ function setup(ctx) {
   cleanups.push(removeStyle);
   let currentPrefs = DEFAULT_PREFS;
   let currentState = null;
+  let currentWorldConfig = {
+    ...DEFAULT_WORLD_CONFIG,
+    fantasyMonths: [...DEFAULT_WORLD_CONFIG.fantasyMonths]
+  };
+  let currentLocationMemory = [];
+  let currentAlmanac = {
+    entries: [],
+    daysElapsed: 0,
+    firstDate: null,
+    locationsVisited: []
+  };
   let activeChatId = null;
   let activeChatRequestId = 0;
   let hudExpanded = false;
@@ -12346,6 +13620,16 @@ function setup(ctx) {
       onApplyPreset: (presetId) => {
         applyPreset(presetId);
       },
+      onStepTime: (step) => {
+        if (!activeChatId)
+          return;
+        sendToBackend(ctx, { type: "step_time", chatId: activeChatId, step });
+      },
+      onApplyForecastDay: (entry) => {
+        if (!activeChatId)
+          return;
+        sendToBackend(ctx, { type: "apply_forecast_day", chatId: activeChatId, entry });
+      },
       onChangeLayerMode: (mode) => {
         sendToBackend(ctx, { type: "save_prefs", prefs: { layerMode: mode } });
       },
@@ -12366,7 +13650,7 @@ function setup(ctx) {
         const clamped = clamp(volume, 0, 1);
         currentPrefs = { ...currentPrefs, [channel]: clamped };
         if (hud) {
-          syncHudState(hud, currentPrefs, currentState, hudExpanded, !!activeChatId);
+          syncHudState(hud, currentPrefs, currentState, hudExpanded, !!activeChatId, currentWorldConfig, currentAlmanac);
         }
         const showEffects = currentPrefs.effectsEnabled && document.visibilityState !== "hidden" && !!activeChatId && !!currentState;
         soundscape.sync(currentState, currentPrefs, showEffects);
@@ -12384,7 +13668,7 @@ function setup(ctx) {
       windowedHudPosition = nextPositionFromDrag;
       sendToBackend(ctx, { type: "save_prefs", prefs: { widgetPosition: nextPositionFromDrag } });
     });
-    syncHudState(hud, currentPrefs, currentState, hudExpanded, !!activeChatId);
+    syncHudState(hud, currentPrefs, currentState, hudExpanded, !!activeChatId, currentWorldConfig, currentAlmanac);
   };
   buildHud(currentPrefs.widgetPosition);
   cleanups.push(() => destroyHud());
@@ -12470,7 +13754,7 @@ function setup(ctx) {
       if (hud.source)
         hud.source.title = backendWarning ?? permissionWarning ?? "";
       hud.root.dataset.reducedMotion = String(reducedMotion);
-      syncHudState(hud, currentPrefs, currentState, hudExpanded, !!activeChatId);
+      syncHudState(hud, currentPrefs, currentState, hudExpanded, !!activeChatId, currentWorldConfig, currentAlmanac);
     }
     refreshPermissionWarning();
     settingsUI.sync(currentPrefs, currentState, !activeChatId ? "No active chat" : backendWarning ?? permissionWarning ?? undefined, activeChatId, {
@@ -12478,12 +13762,15 @@ function setup(ctx) {
       extractionStatus,
       extractionDetail,
       migrationStatus,
-      migrationDetail
+      migrationDetail,
+      worldConfig: currentWorldConfig,
+      locationMemory: currentLocationMemory,
+      almanac: currentAlmanac
     });
     setFxVisibility(backFx, showBack);
     setFxVisibility(frontFx, showFront);
-    applySceneState(backFx, sceneState, currentPrefs, reducedMotion, showBack, scheduleStormFlash);
-    applySceneState(frontFx, sceneState, currentPrefs, reducedMotion, showFront, scheduleStormFlash);
+    applySceneState(backFx, sceneState, currentPrefs, reducedMotion, showBack, scheduleStormFlash, currentWorldConfig);
+    applySceneState(frontFx, sceneState, currentPrefs, reducedMotion, showFront, scheduleStormFlash, currentWorldConfig);
     soundscape.sync(currentState, currentPrefs, showEffects);
     scheduleStormFlash();
     ensureHostObserver();
@@ -12500,12 +13787,51 @@ function setup(ctx) {
     const liveDate = resolveClockDate(displayState, clockMode);
     const nextPhase = resolveHudTimePhase2(displayState, liveDate);
     if (hud.root.dataset.timePhase !== nextPhase) {
-      syncHudState(hud, currentPrefs, currentState, hudExpanded, !!activeChatId);
+      syncHudState(hud, currentPrefs, currentState, hudExpanded, !!activeChatId, currentWorldConfig, currentAlmanac);
       return;
     }
-    syncHudClock(hud, displayState, currentState !== null, liveDate);
+    syncHudClock(hud, displayState, currentState !== null, liveDate, currentWorldConfig, currentAlmanac.firstDate);
   }, 1000);
   cleanups.push(() => window.clearInterval(clockTimer));
+  let pointerNormX = 0;
+  let pointerNormY = 0;
+  let scrollNormY = 0;
+  const pushParallax = () => {
+    if (currentPrefs.parallaxEnabled === false || getReducedMotion() || currentPrefs.pauseEffects) {
+      setAtmosphereParallax(0, 0);
+      return;
+    }
+    setAtmosphereParallax(pointerNormX, clamp(pointerNormY * 0.65 + scrollNormY * 0.35, -1, 1));
+  };
+  const onPointerMove = (event) => {
+    if (event.pointerType === "touch")
+      return;
+    const w = Math.max(1, window.innerWidth);
+    const h = Math.max(1, window.innerHeight);
+    pointerNormX = clamp((event.clientX / w - 0.5) * 2, -1, 1);
+    pointerNormY = clamp((event.clientY / h - 0.5) * 2, -1, 1);
+    pushParallax();
+  };
+  const onScrollParallax = (event) => {
+    const target = event.target;
+    if (!target || target === document)
+      return;
+    const el = target;
+    if (typeof el.scrollTop !== "number" || typeof el.scrollHeight !== "number")
+      return;
+    const maxScroll = Math.max(1, el.scrollHeight - el.clientHeight);
+    if (maxScroll < 80)
+      return;
+    scrollNormY = clamp((el.scrollTop / maxScroll - 0.5) * 2, -1, 1);
+    pushParallax();
+  };
+  window.addEventListener("pointermove", onPointerMove, { passive: true });
+  document.addEventListener("scroll", onScrollParallax, { passive: true, capture: true });
+  cleanups.push(() => {
+    window.removeEventListener("pointermove", onPointerMove);
+    document.removeEventListener("scroll", onScrollParallax, true);
+    setAtmosphereParallax(0, 0);
+  });
   const onMotionChange = () => updateScene();
   motionMedia.addEventListener("change", onMotionChange);
   cleanups.push(() => motionMedia.removeEventListener("change", onMotionChange));
@@ -12592,6 +13918,19 @@ function setup(ctx) {
           break;
         backendWarning = null;
         currentState = message.state;
+        updateScene();
+        break;
+      case "world_config":
+        if (message.chatId !== activeChatId && message.chatId !== null)
+          break;
+        currentWorldConfig = message.config;
+        currentLocationMemory = message.locationMemory;
+        updateScene();
+        break;
+      case "almanac":
+        if (message.chatId !== activeChatId && message.chatId !== null)
+          break;
+        currentAlmanac = message.almanac;
         updateScene();
         break;
       case "error":

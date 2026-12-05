@@ -2,7 +2,14 @@ import { describe, expect, test } from "bun:test";
 
 import { makeDefaultWeatherState, normalizeWeatherTag } from "./shared";
 import { extractLastWeatherTag } from "./tag-utils";
-import { buildPromptInstruction, buildSceneInstruction, buildTrackerMacro, buildWeatherTagExample } from "./weather-prompt";
+import {
+  buildPromptInstruction,
+  buildReadOnlySceneInstruction,
+  buildSceneInstruction,
+  buildSensoryCues,
+  buildTrackerMacro,
+  buildWeatherTagExample,
+} from "./weather-prompt";
 
 describe("weather prompt guidance", () => {
   test("keeps conversational turns on the current story time", () => {
@@ -74,5 +81,36 @@ describe("weather prompt guidance", () => {
       expect(entry.temperature).toMatch(/^-?\d+F$/);
       expect(entry.summary.length).toBeGreaterThan(0);
     }
+  });
+
+  test("generates change-aware transition diffs and sensory cues for prompt injection", () => {
+    const prev = {
+      ...makeDefaultWeatherState(0),
+      location: "Harbor Pier",
+      condition: "clear" as const,
+      palette: "dusk" as const,
+      exposure: "outdoor" as const,
+      phenomenon: "none" as const,
+    };
+    const next = {
+      ...prev,
+      location: "Harbor Tavern",
+      condition: "storm" as const,
+      palette: "storm" as const,
+      exposure: "indoor" as const,
+      phenomenon: "hail" as const,
+    };
+
+    const cues = buildSensoryCues(next, prev);
+    expect(cues).toContain("location moved to Harbor Tavern");
+    expect(cues).toContain("weather shifted from clear to storm");
+    expect(cues).toContain("moved from outdoor to indoor");
+    expect(cues).toContain("hail began");
+    expect(cues).toContain("rain beads on the windowpanes");
+
+    const injectedWithCues = buildReadOnlySceneInstruction(next, { previousState: prev, includeSensoryCues: true });
+    const injectedWithoutCues = buildReadOnlySceneInstruction(next, { previousState: prev, includeSensoryCues: false });
+    expect(injectedWithCues).toContain("Recent shift:");
+    expect(injectedWithoutCues).not.toContain("Recent shift:");
   });
 });

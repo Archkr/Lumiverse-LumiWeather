@@ -2,11 +2,12 @@ import { SPRITE_CELL } from "./atmosphere-shaders";
 import { clamp } from "./shared";
 
 export const NOISE_TEX_SIZE = 256;
-export const SPRITE_ATLAS_SIZE = 256;
-export const SPRITE_ATLAS_GRID = 4;
+export const SPRITE_ATLAS_SIZE = 512;
+export const SPRITE_ATLAS_GRID = 8;
 export const SPRITE_CELL_SIZE = SPRITE_ATLAS_SIZE / SPRITE_ATLAS_GRID; // 64
 export const SPRITE_CELL_PAD = 4;
 export const SPRITE_CELL_INNER = SPRITE_CELL_SIZE - SPRITE_CELL_PAD * 2; // 56
+export const SPRITE_CELL_COUNT = Object.keys(SPRITE_CELL).length;
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const denom = edge1 - edge0;
@@ -333,12 +334,89 @@ function evalSpriteCell(cell: number, uvX: number, uvY: number, out: BakedPixel)
       out.a = clamp(xProfile * vertFade, 0, 1);
       return;
     }
+
+    case SPRITE_CELL.AUTUMN_LEAF: {
+      // Stylized 5-lobed maple leaf silhouette + slender stem + midrib vein shading
+      const ly = -py;
+      const r = Math.sqrt(px * px + (ly - 0.08) * (ly - 0.08));
+      const ang = Math.atan2(ly - 0.08, px);
+      // 5 radiating lobes peaked upward and outward
+      const lobeWave =
+        0.58 +
+        0.24 * Math.pow(Math.max(0, Math.sin(ang * 2.5 - 0.35)), 2) +
+        0.16 * Math.cos(ang * 5 - 1.57) * smoothstep(-0.35, 0.3, ly);
+      const leafBody = smoothstep(lobeWave, lobeWave - 0.14, r) * smoothstep(-0.62, -0.3, ly);
+      const stem =
+        smoothstep(0.075, 0.02, Math.abs(px)) *
+        smoothstep(-0.92, -0.78, ly) *
+        smoothstep(-0.22, -0.45, ly);
+      const shape = clamp(Math.max(leafBody, stem), 0, 1);
+      if (shape <= 0.005) return;
+      const vein = Math.exp(-Math.abs(px) * 14) * smoothstep(-0.5, 0.55, ly) * 0.4;
+      const gradT = clamp((ly + 0.55) / 1.35, 0, 1);
+      out.r = clamp(gradT * (1 - vein * 0.45), 0, 1);
+      out.g = 0.5 + clamp((1 - r) * 0.35, 0, 0.35);
+      out.b = 0.14;
+      out.a = shape;
+      return;
+    }
+
+    case SPRITE_CELL.METEOR: {
+      // Long tapering incandescent shooting-star streak with blazing head at uvX -> 1
+      const headX = (uvX - 0.88) * 9.5;
+      const headY = py * 2.4;
+      const headCore = Math.exp(-(headX * headX + headY * headY) * 2.6);
+      const tailWidth = 0.14 + 0.38 * smoothstep(0.05, 0.9, uvX);
+      const tailLat = Math.exp(-(py * py) / Math.max(0.004, tailWidth * tailWidth * 0.42));
+      const tailLon = smoothstep(0.0, 0.78, uvX) * Math.pow(Math.max(0.0001, uvX), 1.45) * smoothstep(1.0, 0.88, uvX);
+      const alpha = clamp(headCore + tailLat * tailLon * 0.92, 0, 1);
+      if (alpha <= 0.004) return;
+      out.r = clamp(uvX * 0.65 + headCore * 0.55, 0, 1);
+      out.g = 0.5 + clamp(headCore * 0.95, 0, 1) * 0.5;
+      out.b = 0.84;
+      out.a = alpha;
+      return;
+    }
+
+    case SPRITE_CELL.HAIL: {
+      // Faceted crystalline ice pellet with bright specular facet
+      if (r2 >= 1) return;
+      const hex = Math.max(Math.abs(px) * 0.866 + Math.abs(py) * 0.5, Math.abs(py));
+      const pellet = smoothstep(0.76, 0.56, hex);
+      if (pellet <= 0.004) return;
+      const facet = smoothstep(-0.35, 0.45, -px * 0.6 - py * 0.8);
+      const glint = Math.exp(-((px + 0.22) * (px + 0.22) + (py + 0.24) * (py + 0.24)) * 24);
+      out.r = clamp(facet * 0.75 + glint * 0.35, 0, 1);
+      out.g = 0.5 + clamp(glint * 0.9, 0, 1) * 0.5;
+      out.b = 0.36;
+      out.a = clamp(pellet, 0, 1);
+      return;
+    }
+
+    case SPRITE_CELL.BUBBLE: {
+      // Translucent rim-lit underwater air bubble with crescent highlight
+      if (r2 >= 1) return;
+      const r = Math.sqrt(r2);
+      const outerMask = smoothstep(0.92, 0.78, r);
+      const rim = smoothstep(0.42, 0.84, r) * outerMask;
+      const innerFill = smoothstep(0.84, 0.1, r) * 0.26;
+      const specDx = px + 0.32;
+      const specDy = py + 0.34;
+      const spec = Math.exp(-(specDx * specDx + specDy * specDy) * 28);
+      const alpha = clamp(rim * 0.85 + innerFill + spec * 0.9, 0, 1) * outerMask;
+      if (alpha <= 0.004) return;
+      out.r = clamp(rim * 0.7 + spec * 0.4, 0, 1);
+      out.g = 0.5 + clamp(spec * 0.95, 0, 1) * 0.5;
+      out.b = 0.48;
+      out.a = alpha;
+      return;
+    }
   }
 }
 
 /**
- * Pre-bakes all 16 static particle shapes into a 512x512 (4x4 grid, 128px/cell with
- * 8px neutral transparent border) straight-alpha RGBA pixel buffer once at startup.
+ * Pre-bakes all static particle shapes into a 512x512 (8x8 grid, 64px/cell with
+ * 4px neutral transparent border) straight-alpha RGBA pixel buffer once at startup.
  *
  * Channel layout:
  * - R: colorA vs colorB blend [0..255]
@@ -361,7 +439,7 @@ export function bakeParticleAtlasPixels(size = SPRITE_ATLAS_SIZE): Uint8Array {
   const inner = Math.max(1, cellSize - pad * 2);
   const sample: BakedPixel = { r: 0.5, g: 0.5, b: 0, a: 0 };
 
-  for (let cell = 0; cell < 16; cell += 1) {
+  for (let cell = 0; cell < SPRITE_CELL_COUNT; cell += 1) {
     const col = cell % SPRITE_ATLAS_GRID;
     const row = Math.floor(cell / SPRITE_ATLAS_GRID);
     const originX = col * cellSize + pad;

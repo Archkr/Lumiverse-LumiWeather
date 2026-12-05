@@ -1,35 +1,24 @@
-type WeatherSpindleAPI = import("lumiverse-spindle-types").SpindleAPI & {
-  variables: {
-    local: {
-      get(chatId: string, key: string): Promise<string>;
-      set(chatId: string, key: string, value: string): Promise<void>;
-      delete(chatId: string, key: string): Promise<void>;
-    };
-  };
-  chats: {
-    getActive(userId?: string): Promise<{ id: string } | null>;
-  };
-  /** Newer hosts keep hidden-tag messages covered until interception attaches. */
-  frontendCapabilities?: {
-    declare(capability: "message_tag_interceptor"): () => void;
-  };
-  sendToFrontend(payload: unknown, userId?: string): void;
-};
-
-declare const spindle: WeatherSpindleAPI;
+declare const spindle: import("lumiverse-spindle-types").SpindleAPI;
 
 import type {
   BackendToFrontend,
   ConnectionProfileSummary,
   FrontendToBackend,
+  LocationClimateMemoryEntry,
   SoundscapeSampleKey,
   WeatherPrefs,
   WeatherState,
+  WeatherWorldConfig,
 } from "./types";
+import { buildWeatherAlmanac } from "./almanac";
+import { formatForecastEntry } from "./forecast-utils";
 import {
   DEFAULT_PREFS,
+  WEATHER_LOCATION_MEMORY_VAR,
   WEATHER_MANUAL_STATE_VAR,
   WEATHER_STATE_VAR,
+  WEATHER_WORLD_CONFIG_VAR,
+  formatTemperatureForUnit,
   makeDefaultWeatherState,
   normalizePrefs,
   normalizeStoredWeatherState,
@@ -42,10 +31,12 @@ import { injectWeatherInstruction, injectWeatherSceneState } from "./prompt-inje
 import {
   buildSidecarExtractionMessages,
   parseSidecarExtractionResponse,
+  shouldRunSidecarExtraction,
   type SidecarTurn,
 } from "./sidecar-extractor";
 import {
   buildMessageWeatherMetadata,
+  extractMessageWeatherMetadata,
   hasSameStoryScene,
   planWeatherTagMigration,
   rebuildStoryWeatherState,
@@ -53,6 +44,8 @@ import {
 } from "./story-history";
 import { buildTagDedupeKey } from "./tag-dedupe";
 import { extractLastWeatherTag } from "./tag-utils";
+import { advanceWeatherStateByStep, applyForecastDayToState } from "./time-stepper";
+import { formatSolarHour, resolveLunarPhase, resolveSolarArc } from "./time-utils";
 import { EXTENSION_VERSION, LUMI_STATE_CAPABILITIES } from "./version";
 import { buildWeatherVisualTags } from "./visual-tags";
 import {
@@ -61,6 +54,14 @@ import {
   buildTrackerMacro,
   buildWeatherTagExample,
 } from "./weather-prompt";
+import {
+  DEFAULT_WORLD_CONFIG,
+  formatWorldDate,
+  normalizeLocationKey,
+  normalizeLocationMemory,
+  normalizeWorldConfig,
+  recordLocationClimate,
+} from "./world-config";
 
 const PREFS_FILE = "weather_prefs.json";
 const WEATHER_REVISION_VAR = "lumi_weather_state_revision_v1";
@@ -68,6 +69,22 @@ const WEATHER_FORMAT_MACROS = ["story_weather_format", "weather_format"] as cons
 const WEATHER_TRACKER_MACROS = ["story_weather_tracker", "weather_tracker", "story_weather"] as const;
 const WEATHER_STATE_MACROS = ["story_weather_state", "weather_state"] as const;
 const WEATHER_VISUAL_TAGS_MACROS = ["story_weather_visual_tags", "weather_visual_tags"] as const;
+const GRANULAR_WEATHER_MACROS = [
+  { name: "weather_location", description: "Current LumiWeather scene location" },
+  { name: "weather_date", description: "Current LumiWeather story date (formatted in active calendar)" },
+  { name: "weather_time", description: "Current LumiWeather story time" },
+  { name: "weather_condition", description: "Current LumiWeather weather condition" },
+  { name: "weather_summary", description: "Current LumiWeather scene summary phrase" },
+  { name: "weather_temp", description: "Current LumiWeather temperature in preferred unit" },
+  { name: "weather_season", description: "Current LumiWeather story season" },
+  { name: "weather_exposure", description: "Current LumiWeather spatial exposure (outdoor, indoor, etc.)" },
+  { name: "weather_phenomenon", description: "Current LumiWeather atmospheric phenomenon" },
+  { name: "weather_moon", description: "Current LumiWeather lunar phase and illumination" },
+  { name: "weather_forecast", description: "Current LumiWeather multi-day forecast strip" },
+  { name: "weather_sunrise", description: "Computed sunrise time for the story date and latitude" },
+  { name: "weather_sunset", description: "Computed sunset time for the story date and latitude" },
+  { name: "weather_days_elapsed", description: "Story days elapsed since the first tracked weather scene" },
+] as const;
 const TAG_DEDUPE_TTL_MS = 10 * 60 * 1000;
 const HISTORY_RECONCILE_DELAY_MS = 150;
 
@@ -82,6 +99,8 @@ const historyReconcileTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const operationQueues = new Map<string, Promise<unknown>>();
 const activeExtractions = new Map<string, AbortController>();
 const suppressedMetadataEdits = new Map<string, number>();
+const previousStatesByChat = new Map<string, WeatherState>();
+const almanacMetaByChat = new Map<string, { firstDate: string | null; daysElapsed: number }>();
 
 const METADATA_EDIT_SUPPRESS_MS = 2500;
 const SIDECAR_TIMEOUT_MS = 25000;
@@ -231,6 +250,42 @@ function pushMacroValues(): void {
   for (const macroName of WEATHER_TRACKER_MACROS) spindle.updateMacroValue(macroName, trackerValue);
   for (const macroName of WEATHER_STATE_MACROS) spindle.updateMacroValue(macroName, stateValue);
   for (const macroName of WEATHER_VISUAL_TAGS_MACROS) spindle.updateMacroValue(macroName, "");
+  for (const { name } of GRANULAR_WEATHER_MACROS) spindle.updateMacroValue(name, "");
+}
+
+function updateGranularMacros(
+  state: WeatherState | null,
+  worldConfig: WeatherWorldConfig,
+  daysElapsed: number,
+  firstStoryDate: string | null,
+  tempUnit: WeatherPrefs["temperatureUnit"] = "fahrenheit",
+): void {
+  if (!state) {
+    for (const { name } of GRANULAR_WEATHER_MACROS) spindle.updateMacroValue(name, "");
+    return;
+  }
+  const lunar = resolveLunarPhase(state.date, state.time, worldConfig.lunarCycleDays);
+  const arc = resolveSolarArc(state.date, state.time, worldConfig.latitude);
+  const displayDate = formatWorldDate(state.date, worldConfig, firstStoryDate);
+  const values: Record<(typeof GRANULAR_WEATHER_MACROS)[number]["name"], string> = {
+    weather_location: state.location,
+    weather_date: displayDate,
+    weather_time: state.time,
+    weather_condition: state.condition,
+    weather_summary: state.summary,
+    weather_temp: formatTemperatureForUnit(state.temperature, tempUnit),
+    weather_season: state.season,
+    weather_exposure: state.exposure ?? "outdoor",
+    weather_phenomenon: state.phenomenon ?? "none",
+    weather_moon: `${lunar.label} (${Math.round(lunar.illumination * 100)}%)`,
+    weather_forecast: state.forecast.map(formatForecastEntry).join(" | "),
+    weather_sunrise: formatSolarHour(arc.sunriseHour, arc.polar),
+    weather_sunset: formatSolarHour(arc.sunsetHour, arc.polar),
+    weather_days_elapsed: String(daysElapsed),
+  };
+  for (const [name, value] of Object.entries(values)) {
+    spindle.updateMacroValue(name, value);
+  }
 }
 
 function extractChatId(payload: unknown): string | null {
@@ -304,6 +359,43 @@ async function loadEffectiveWeatherState(chatId: string): Promise<WeatherState |
   return selectEffectiveWeatherState(storyState, manualState);
 }
 
+async function loadWorldConfig(chatId: string): Promise<WeatherWorldConfig> {
+  const raw = await spindle.variables.local.get(chatId, WEATHER_WORLD_CONFIG_VAR);
+  if (!raw) return { ...DEFAULT_WORLD_CONFIG, fantasyMonths: [...DEFAULT_WORLD_CONFIG.fantasyMonths] };
+  try {
+    return normalizeWorldConfig(JSON.parse(raw));
+  } catch {
+    return { ...DEFAULT_WORLD_CONFIG, fantasyMonths: [...DEFAULT_WORLD_CONFIG.fantasyMonths] };
+  }
+}
+
+async function saveWorldConfig(chatId: string, config: WeatherWorldConfig): Promise<void> {
+  await spindle.variables.local.set(chatId, WEATHER_WORLD_CONFIG_VAR, JSON.stringify(config));
+}
+
+async function loadLocationMemory(chatId: string): Promise<LocationClimateMemoryEntry[]> {
+  const raw = await spindle.variables.local.get(chatId, WEATHER_LOCATION_MEMORY_VAR);
+  if (!raw) return [];
+  try {
+    return normalizeLocationMemory(JSON.parse(raw));
+  } catch {
+    return [];
+  }
+}
+
+async function saveLocationMemory(chatId: string, memory: LocationClimateMemoryEntry[]): Promise<void> {
+  await spindle.variables.local.set(chatId, WEATHER_LOCATION_MEMORY_VAR, JSON.stringify(memory));
+}
+
+async function recordLocationForChat(chatId: string, state: WeatherState | null): Promise<LocationClimateMemoryEntry[]> {
+  const existing = await loadLocationMemory(chatId);
+  const next = recordLocationClimate(existing, state);
+  if (JSON.stringify(next) !== JSON.stringify(existing)) {
+    await saveLocationMemory(chatId, next);
+  }
+  return next;
+}
+
 async function loadWeatherRevision(chatId: string): Promise<number> {
   const raw = await spindle.variables.local.get(chatId, WEATHER_REVISION_VAR);
   if (!raw) return 0;
@@ -333,18 +425,38 @@ async function publishWeatherState(
   const resolvedState = chatId ? state === undefined ? await loadEffectiveWeatherState(chatId) : state : null;
   const storedRevision = chatId ? revision ?? await loadWeatherRevision(chatId) : 0;
   const resolvedRevision = storedRevision || resolvedState?.updatedAt || 0;
+  const worldConfig = chatId ? await loadWorldConfig(chatId) : DEFAULT_WORLD_CONFIG;
+  const almanacMeta = chatId ? almanacMetaByChat.get(chatId) : undefined;
+  const daysElapsed = almanacMeta?.daysElapsed ?? 0;
+  const firstStoryDate = almanacMeta?.firstDate ?? null;
+  let tempUnit: WeatherPrefs["temperatureUnit"] = "fahrenheit";
   if (userId !== undefined) {
     const session = getSession(userId);
     if (session.activeChatId !== chatId) return;
     if (activeChatRequest !== undefined && session.activeChatRequest !== activeChatRequest) return;
+    try {
+      tempUnit = (await loadPrefs(userId)).temperatureUnit;
+    } catch {
+      // Fallback to default unit
+    }
   }
   const visualTags = buildWeatherVisualTags(resolvedState);
   for (const macroName of WEATHER_VISUAL_TAGS_MACROS) {
     spindle.updateMacroValue(macroName, visualTags);
   }
+  updateGranularMacros(resolvedState, worldConfig, daysElapsed, firstStoryDate, tempUnit);
   spindle.rpcPool.sync(
     "state.current",
-    makeWeatherLumiStateSnapshot(chatId, resolvedState, resolvedRevision, EXTENSION_VERSION),
+    makeWeatherLumiStateSnapshot(
+      chatId,
+      resolvedState,
+      resolvedRevision,
+      EXTENSION_VERSION,
+      Date.now(),
+      worldConfig,
+      daysElapsed,
+      firstStoryDate,
+    ),
     { requires: [] },
   );
 }
@@ -357,6 +469,10 @@ async function reconcileStoryWeatherState(
 ): Promise<WeatherState | null> {
   const previousStory = await loadStoryWeatherState(chatId);
   const messages = history ?? await spindle.chat.getMessages(chatId);
+  const worldConfig = await loadWorldConfig(chatId);
+  const almanac = buildWeatherAlmanac(messages, worldConfig);
+  almanacMetaByChat.set(chatId, { firstDate: almanac.firstDate, daysElapsed: almanac.daysElapsed });
+
   // Missing timestamps have no new observation time; avoid revision churn on replay.
   const rebuiltStory = rebuildStoryWeatherState(messages, previousStory?.updatedAt);
   const unchanged = hasSameStoryScene(previousStory, rebuiltStory)
@@ -365,6 +481,7 @@ async function reconcileStoryWeatherState(
   const changed = nextStory !== previousStory;
 
   if (changed) {
+    if (previousStory) previousStatesByChat.set(chatId, previousStory);
     if (nextStory) await saveStoryWeatherState(chatId, nextStory);
     else await clearStoryWeatherState(chatId);
     clearProcessedChatTags(chatId);
@@ -376,6 +493,7 @@ async function reconcileStoryWeatherState(
   if (notifyFrontend) {
     await publishWeatherState(chatId, effective, revision, userId);
     if (getSession(userId).activeChatId === chatId) {
+      send(userId, { type: "almanac", chatId, almanac });
       send(userId, { type: "active_chat_state", chatId, state: effective });
     }
   }
@@ -431,20 +549,39 @@ async function pushActiveChatState(userId: string, explicitChatId?: string | nul
   if (session.activeChatRequest !== activeChatRequest) return;
   if (!chatId) {
     await publishWeatherState(null, null, 0, userId, activeChatRequest);
+    send(userId, {
+      type: "world_config",
+      chatId: null,
+      config: { ...DEFAULT_WORLD_CONFIG, fantasyMonths: [...DEFAULT_WORLD_CONFIG.fantasyMonths] },
+      locationMemory: [],
+    });
+    send(userId, {
+      type: "almanac",
+      chatId: null,
+      almanac: { entries: [], daysElapsed: 0, firstDate: null, locationsVisited: [] },
+    });
     send(userId, { type: "active_chat_state", chatId: null, state: null, requestId });
     return;
   }
 
   await runSerialized(`chat:${chatId}`, async () => {
     let state: WeatherState | null;
+    let messages: Awaited<ReturnType<typeof spindle.chat.getMessages>> = [];
     try {
-      state = await reconcileStoryWeatherState(userId, chatId, false);
+      messages = await spindle.chat.getMessages(chatId);
+      state = await reconcileStoryWeatherState(userId, chatId, false, messages);
     } catch (error: unknown) {
       spindle.log.warn(`LumiWeather could not verify chat history: ${error instanceof Error ? error.message : String(error)}`);
       state = await loadEffectiveWeatherState(chatId);
     }
+    const worldConfig = await loadWorldConfig(chatId);
+    const locationMemory = await loadLocationMemory(chatId);
+    const almanac = buildWeatherAlmanac(messages, worldConfig);
+    almanacMetaByChat.set(chatId, { firstDate: almanac.firstDate, daysElapsed: almanac.daysElapsed });
     await publishWeatherState(chatId, state, undefined, userId, activeChatRequest);
     if (session.activeChatRequest !== activeChatRequest || session.activeChatId !== chatId) return;
+    send(userId, { type: "world_config", chatId, config: worldConfig, locationMemory });
+    send(userId, { type: "almanac", chatId, almanac });
     send(userId, {
       type: "active_chat_state",
       chatId,
@@ -509,6 +646,16 @@ for (const name of WEATHER_VISUAL_TAGS_MACROS) {
     name,
     category: "extension:lumiweather",
     description: "Comma-separated visual art descriptors for the active weather scene",
+    returnType: "string",
+    handler: "",
+  });
+}
+
+for (const { name, description } of GRANULAR_WEATHER_MACROS) {
+  spindle.registerMacro({
+    name,
+    category: "extension:lumiweather",
+    description,
     returnType: "string",
     handler: "",
   });
@@ -603,6 +750,41 @@ async function extractWeatherForChat(options: {
     const isRewrite = generationType === "swipe" || generationType === "regenerate";
     const previousState = priorFromHistory ?? (!isRewrite ? await loadStoryWeatherState(chatId) : null);
 
+    // Count how many assistant replies have elapsed since the last stored weather snapshot
+    let assistantTurnsSinceLastSnapshot = 1;
+    for (let i = targetIndex - 1; i >= 0; i -= 1) {
+      const entry = ordered[i]!;
+      const role = entry.role ?? (entry.is_user ? "user" : "assistant");
+      if (role !== "assistant") continue;
+      if (extractMessageWeatherMetadata(entry) || (typeof entry.content === "string" && extractLastWeatherTag(entry.content))) {
+        break;
+      }
+      assistantTurnsSinceLastSnapshot += 1;
+    }
+
+    let latestUserContent = "";
+    for (let i = targetIndex - 1; i >= 0; i -= 1) {
+      const entry = ordered[i]!;
+      const role = entry.role ?? (entry.is_user ? "user" : "assistant");
+      if (role === "user" && typeof entry.content === "string") {
+        latestUserContent = entry.content;
+        break;
+      }
+    }
+
+    const shouldRun = shouldRunSidecarExtraction({
+      mode: prefs.sidecarTriggerMode ?? "every-turn",
+      intervalTurns: prefs.sidecarIntervalTurns ?? 2,
+      force,
+      hasExistingState: previousState !== null,
+      assistantTurnsSinceLastSnapshot,
+      latestAssistantContent: targetContent,
+      latestUserContent,
+    });
+    if (!shouldRun) {
+      return null;
+    }
+
     // Collect up to 3 recent non-system turns ending at the target assistant message.
     const recentTurns: SidecarTurn[] = [];
     for (let i = Math.max(0, targetIndex - 2); i <= targetIndex; i += 1) {
@@ -615,6 +797,9 @@ async function extractWeatherForChat(options: {
     }
     if (recentTurns.length === 0) return null;
 
+    const worldConfig = await loadWorldConfig(chatId);
+    const locationMemory = await loadLocationMemory(chatId);
+
     notifyExtractionStatus(chatId, "running", userIds);
 
     const parameters: Record<string, unknown> = { temperature: 0.1, max_tokens: 450 };
@@ -624,7 +809,10 @@ async function extractWeatherForChat(options: {
 
     const rawResult = await spindle.generate.quiet({
       type: "quiet",
-      messages: buildSidecarExtractionMessages(previousState, recentTurns),
+      messages: buildSidecarExtractionMessages(previousState, recentTurns, {
+        worldConfig,
+        locationMemory,
+      }),
       connection_id: prefs.sidecarConnectionId || undefined,
       reasoning: { source: "off" },
       parameters,
@@ -635,7 +823,12 @@ async function extractWeatherForChat(options: {
     if (controller.signal.aborted || activeExtractions.get(chatId) !== controller) return null;
 
     const messageTimestamp = resolveMessageTimestamp(targetMessage) ?? Date.now();
-    const extracted = parseSidecarExtractionResponse(rawResult, previousState, messageTimestamp);
+    const extracted = parseSidecarExtractionResponse(
+      rawResult,
+      previousState,
+      messageTimestamp,
+      worldConfig.latitude,
+    );
     if (!extracted) {
       spindle.log.warn("LumiWeather sidecar returned an unparseable response; keeping previous scene state.");
       notifyExtractionStatus(chatId, "error", userIds, "Could not parse sidecar response");
@@ -655,6 +848,7 @@ async function extractWeatherForChat(options: {
             metadata: nextMetadata,
             skipChunkRebuild: true,
           });
+          targetMessage.metadata = nextMetadata;
         } catch (error: unknown) {
           suppressedMetadataEdits.delete(`${chatId}:${targetMessage.id}`);
           spindle.log.warn(`LumiWeather could not save per-message metadata: ${error instanceof Error ? error.message : String(error)}`);
@@ -665,8 +859,13 @@ async function extractWeatherForChat(options: {
       const changed =
         !hasSameStoryScene(previousStored, extracted) || previousStored?.updatedAt !== extracted.updatedAt;
       if (changed) {
+        if (previousStored) previousStatesByChat.set(chatId, previousStored);
         await saveStoryWeatherState(chatId, extracted);
       }
+      const nextLocationMemory = await recordLocationForChat(chatId, extracted);
+      const almanac = buildWeatherAlmanac(ordered, worldConfig);
+      almanacMetaByChat.set(chatId, { firstDate: almanac.firstDate, daysElapsed: almanac.daysElapsed });
+
       const revision = changed ? await bumpWeatherRevision(chatId) : await loadWeatherRevision(chatId);
       const effective = (await loadManualWeatherState(chatId)) ?? extracted;
       finalEffective = effective;
@@ -675,6 +874,8 @@ async function extractWeatherForChat(options: {
         for (const uid of userIds) {
           await publishWeatherState(chatId, effective, revision, uid);
           if (getSession(uid).activeChatId === chatId) {
+            send(uid, { type: "world_config", chatId, config: worldConfig, locationMemory: nextLocationMemory });
+            send(uid, { type: "almanac", chatId, almanac });
             send(uid, { type: "weather_state", chatId, state: effective });
           }
         }
@@ -786,11 +987,20 @@ spindle.registerInterceptor(async (messages, context) => {
   const state = chatId ? await loadEffectiveWeatherState(chatId) : null;
   const userId = extractUserId(context) ?? (chatId ? resolveUsersForChat(chatId)[0] : undefined);
   const prefs = await loadPrefs(userId ?? "");
+  const worldConfig = chatId ? await loadWorldConfig(chatId) : DEFAULT_WORLD_CONFIG;
+  const previousState = chatId ? previousStatesByChat.get(chatId) ?? null : null;
+  const firstStoryDate = chatId ? almanacMetaByChat.get(chatId)?.firstDate ?? null : null;
+  const promptOptions = {
+    previousState,
+    includeSensoryCues: prefs.includeSensoryCues !== false,
+    worldConfig,
+    firstStoryDate,
+  };
   if ((prefs.trackingMode ?? "sidecar") === "sidecar") {
-    return injectWeatherSceneState(messages, state);
+    return injectWeatherSceneState(messages, state, promptOptions);
   }
-  const instruction = buildPromptInstruction();
-  return injectWeatherInstruction(messages, instruction, state);
+  const instruction = buildPromptInstruction(worldConfig);
+  return injectWeatherInstruction(messages, instruction, state, promptOptions);
 }, 100);
 
 const onEvent = spindle.on as unknown as (
@@ -939,14 +1149,125 @@ spindle.onFrontendMessage(async (raw, userId) => {
 
           const previousStory = await loadStoryWeatherState(chatId);
           const nextStory = normalizeWeatherTag(message.attrs, previousStory);
+          if (previousStory) previousStatesByChat.set(chatId, previousStory);
           await saveStoryWeatherState(chatId, nextStory);
+          const nextLocationMemory = await recordLocationForChat(chatId, nextStory);
           const revision = await bumpWeatherRevision(chatId);
           const effective = (await loadManualWeatherState(chatId)) ?? nextStory;
           await publishWeatherState(chatId, effective, revision, userId);
           // Remember only the current variant after a successful save, so an
           // edit/swipe back to an earlier tag and retries after failure work.
           if (tagKey) processedTags.set(tagKey, { attrs, timestamp: Date.now(), chatId });
+          const worldConfig = await loadWorldConfig(chatId);
+          send(userId, { type: "world_config", chatId, config: worldConfig, locationMemory: nextLocationMemory });
           send(userId, { type: "weather_state", chatId, state: effective });
+        });
+        break;
+      }
+
+      case "save_world_config": {
+        const chatId = await resolveWeatherEditChatId(userId, message.chatId);
+        if (!chatId) {
+          send(userId, { type: "error", message: "Open a chat before saving world calendar or climate settings." });
+          break;
+        }
+        await runSerialized(`chat:${chatId}`, async () => {
+          const current = await loadWorldConfig(chatId);
+          const next = normalizeWorldConfig({ ...current, ...message.config });
+          await saveWorldConfig(chatId, next);
+          const locationMemory = await loadLocationMemory(chatId);
+          const effective = await loadEffectiveWeatherState(chatId);
+          const revision = await bumpWeatherRevision(chatId);
+          let messages: Awaited<ReturnType<typeof spindle.chat.getMessages>> = [];
+          try {
+            messages = await spindle.chat.getMessages(chatId);
+          } catch {
+            // Ignore history error when refreshing almanac
+          }
+          const almanac = buildWeatherAlmanac(messages, next);
+          almanacMetaByChat.set(chatId, { firstDate: almanac.firstDate, daysElapsed: almanac.daysElapsed });
+          await publishWeatherState(chatId, effective, revision, userId);
+          send(userId, { type: "world_config", chatId, config: next, locationMemory });
+          send(userId, { type: "almanac", chatId, almanac });
+        });
+        break;
+      }
+
+      case "step_time": {
+        const chatId = await resolveWeatherEditChatId(userId, message.chatId);
+        if (!chatId) {
+          send(userId, { type: "error", message: "Open a chat before advancing story time." });
+          break;
+        }
+        await runSerialized(`chat:${chatId}`, async () => {
+          const previous =
+            (await loadManualWeatherState(chatId)) ??
+            (await loadStoryWeatherState(chatId)) ??
+            makeDefaultWeatherState();
+          const worldConfig = await loadWorldConfig(chatId);
+          const nextState = advanceWeatherStateByStep(previous, message.step, worldConfig);
+          previousStatesByChat.set(chatId, previous);
+          await saveManualWeatherState(chatId, nextState);
+          const revision = await bumpWeatherRevision(chatId);
+          await publishWeatherState(chatId, nextState, revision, userId);
+          send(userId, { type: "weather_state", chatId, state: nextState });
+        });
+        break;
+      }
+
+      case "apply_forecast_day": {
+        const chatId = await resolveWeatherEditChatId(userId, message.chatId);
+        if (!chatId) {
+          send(userId, { type: "error", message: "Open a chat before applying a forecast day." });
+          break;
+        }
+        await runSerialized(`chat:${chatId}`, async () => {
+          const previous =
+            (await loadManualWeatherState(chatId)) ??
+            (await loadStoryWeatherState(chatId)) ??
+            makeDefaultWeatherState();
+          const worldConfig = await loadWorldConfig(chatId);
+          const nextState = applyForecastDayToState(previous, message.entry, worldConfig);
+          previousStatesByChat.set(chatId, previous);
+          await saveManualWeatherState(chatId, nextState);
+          const revision = await bumpWeatherRevision(chatId);
+          await publishWeatherState(chatId, nextState, revision, userId);
+          send(userId, { type: "weather_state", chatId, state: nextState });
+        });
+        break;
+      }
+
+      case "request_almanac": {
+        const chatId = await resolveWeatherEditChatId(userId, message.chatId);
+        if (!chatId) {
+          send(userId, {
+            type: "almanac",
+            chatId: null,
+            almanac: { entries: [], daysElapsed: 0, firstDate: null, locationsVisited: [] },
+          });
+          break;
+        }
+        await runSerialized(`chat:${chatId}`, async () => {
+          const worldConfig = await loadWorldConfig(chatId);
+          const messages = await spindle.chat.getMessages(chatId);
+          const almanac = buildWeatherAlmanac(messages, worldConfig);
+          almanacMetaByChat.set(chatId, { firstDate: almanac.firstDate, daysElapsed: almanac.daysElapsed });
+          send(userId, { type: "almanac", chatId, almanac });
+        });
+        break;
+      }
+
+      case "clear_location_memory": {
+        const chatId = await resolveWeatherEditChatId(userId, message.chatId);
+        if (!chatId) break;
+        await runSerialized(`chat:${chatId}`, async () => {
+          const worldConfig = await loadWorldConfig(chatId);
+          const existing = await loadLocationMemory(chatId);
+          const next = message.location
+            ? existing.filter((entry) => normalizeLocationKey(entry.location) !== normalizeLocationKey(message.location!))
+            : [];
+          await saveLocationMemory(chatId, next);
+          send(userId, { type: "world_config", chatId, config: worldConfig, locationMemory: next });
         });
         break;
       }

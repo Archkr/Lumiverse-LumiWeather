@@ -40,6 +40,8 @@ const EXPOSURE_VISUAL_TAGS: Record<NonNullable<WeatherState["exposure"]>, string
   sheltered: "sheltered under cover, semi-open overhang, weather visible beyond shelter",
   indoor: "indoor interior setting, weather visible through windowpane, condensation on glass",
   underground: "underground subterranean setting, cavern haze, floating dust motes",
+  underwater: "underwater submerged setting, shimmering ocean caustics, rising air bubbles, deep aquatic light",
+  vehicle: "inside moving vehicle cabin, weather streaking across side windowpane, motion blur outside",
 };
 
 const PHENOMENON_VISUAL_TAGS: Record<NonNullable<WeatherState["phenomenon"]>, string> = {
@@ -50,6 +52,13 @@ const PHENOMENON_VISUAL_TAGS: Record<NonNullable<WeatherState["phenomenon"]>, st
   ashfall: "falling volcanic ash, drifting grey soot flakes, hazy ash sky",
   fireflies: "glowing bioluminescent fireflies, soft drifting golden light motes",
   sandstorm: "swirling sandstorm, blowing ochre dust haze, airborne desert grit",
+  "autumn-leaves": "drifting autumn maple leaves, tumbling crimson and golden foliage in the wind",
+  "meteor-shower": "meteor shower, bright shooting stars streaking across the night sky",
+  rainbow: "luminous prismatic rainbow arching through atmospheric mist",
+  eclipse: "total solar eclipse, dark occulted sun ringed by blazing corona light, eerie twilight",
+  "blood-moon": "crimson blood moon, scarlet lunar eclipse glow, moody red nocturnal light",
+  "heat-haze": "shimmering heat haze, warm refractive horizon mirage, scorching atmospheric glare",
+  hail: "driving hailstorm, icy translucent hail pellets bouncing on wet surfaces",
 };
 
 /**
@@ -69,11 +78,13 @@ export function buildWeatherVisualTags(state: WeatherState | null): string {
 
   segments.push(EXPOSURE_VISUAL_TAGS[exposure]);
 
-  if (exposure !== "underground") {
+  if (exposure !== "underground" && exposure !== "underwater") {
     segments.push(PALETTE_VISUAL_TAGS[state.palette]);
 
     if (phase === "night" && (state.condition === "clear" || state.condition === "cloudy")) {
-      if (lunar.illumination >= 0.85) {
+      if (phenomenon === "blood-moon") {
+        segments.push("blood moon, crimson lunar glow");
+      } else if (lunar.illumination >= 0.85) {
         segments.push("full moon, bright silver moonlight");
       } else if (lunar.illumination <= 0.12) {
         segments.push("new moon, dark starlit sky");
@@ -89,7 +100,7 @@ export function buildWeatherVisualTags(state: WeatherState | null): string {
     segments.push(PHENOMENON_VISUAL_TAGS[phenomenon]);
   }
 
-  if (exposure !== "underground" && exposure !== "indoor") {
+  if (exposure !== "underground" && exposure !== "indoor" && exposure !== "underwater" && exposure !== "vehicle") {
     const windText = state.wind.trim().toLowerCase();
     if (/hurricane|violent|gale|hard|strong|gust/.test(windText)) {
       segments.push("strong wind, windswept motion");
@@ -98,7 +109,7 @@ export function buildWeatherVisualTags(state: WeatherState | null): string {
     }
   }
 
-  if (state.season && exposure !== "underground") {
+  if (state.season && exposure !== "underground" && exposure !== "underwater") {
     segments.push(`${state.season} season`);
   }
 

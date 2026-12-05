@@ -1,7 +1,10 @@
 // @bun
 // src/time-utils.ts
 var TIME_PHASE_PALETTES = ["dawn", "day", "dusk", "night"];
+var DEFAULT_LATITUDE = 45;
 var DAY_MS = 86400000;
+var toRadians = (degrees) => degrees * Math.PI / 180;
+var toDegrees = (radians) => radians * 180 / Math.PI;
 function pad2(value) {
   return String(value).padStart(2, "0");
 }
@@ -102,14 +105,155 @@ function resolveDayOfYear(timestamp) {
   const day = Math.round((current.getTime() - startOfYear.getTime()) / DAY_MS) + 1;
   return Number.isFinite(day) ? day : null;
 }
-function resolveSeasonFromDayOfYear(dayOfYear) {
+function resolveSolarDeclination(dayOfYear) {
+  const clamped = Math.min(Math.max(dayOfYear, 1), 366);
+  return 23.44 * Math.sin(toRadians(360 / 365 * (clamped - 81)));
+}
+function resolveDayHalfAngle(latitude, declination) {
+  const cosHourAngle = -Math.tan(toRadians(latitude)) * Math.tan(toRadians(declination));
+  if (!Number.isFinite(cosHourAngle) || cosHourAngle >= 1 || cosHourAngle <= -1)
+    return null;
+  return toDegrees(Math.acos(cosHourAngle));
+}
+function resolvePolarState(latitude, declination) {
+  const cosHourAngle = -Math.tan(toRadians(latitude)) * Math.tan(toRadians(declination));
+  if (!Number.isFinite(cosHourAngle))
+    return null;
+  if (cosHourAngle <= -1)
+    return "day";
+  if (cosHourAngle >= 1)
+    return "night";
+  return null;
+}
+function resolveSeasonFromDayOfYear(dayOfYear, latitude = DEFAULT_LATITUDE) {
+  let season;
   if (dayOfYear < 80 || dayOfYear >= 355)
-    return "winter";
-  if (dayOfYear < 172)
-    return "spring";
-  if (dayOfYear < 266)
-    return "summer";
-  return "autumn";
+    season = "winter";
+  else if (dayOfYear < 172)
+    season = "spring";
+  else if (dayOfYear < 266)
+    season = "summer";
+  else
+    season = "autumn";
+  if (latitude < 0) {
+    const inverted = {
+      winter: "summer",
+      spring: "autumn",
+      summer: "winter",
+      autumn: "spring"
+    };
+    return inverted[season];
+  }
+  return season;
+}
+function formatSolarHour(hour, polar) {
+  if (hour === null || !Number.isFinite(hour)) {
+    if (polar === "day")
+      return "Polar day";
+    if (polar === "night")
+      return "Polar night";
+    return "\u2014";
+  }
+  const totalMinutes = (Math.round(hour * 60) % 1440 + 1440) % 1440;
+  const h24 = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  const suffix = h24 >= 12 ? "PM" : "AM";
+  const h12 = h24 % 12 || 12;
+  return `${h12}:${pad2(mins)} ${suffix}`;
+}
+function formatUtcDate(timestamp) {
+  const d = new Date(timestamp);
+  return `${String(d.getUTCFullYear()).padStart(4, "0")}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
+}
+function formatUtcTime(timestamp) {
+  const d = new Date(timestamp);
+  const hours24 = d.getUTCHours();
+  const suffix = hours24 >= 12 ? "PM" : "AM";
+  const hours12 = hours24 % 12 || 12;
+  return `${hours12}:${pad2(d.getUTCMinutes())} ${suffix}`;
+}
+function computeSkyArcPosition(progress01, peakAltitudeFactor) {
+  const t = Math.min(1, Math.max(0, progress01));
+  const x = 0.1 + t * 0.8;
+  const arch = Math.sin(t * Math.PI);
+  const zenithY = 0.44 - Math.min(0.32, Math.max(0.08, peakAltitudeFactor * 0.3));
+  const y = 0.46 - arch * (0.46 - zenithY);
+  return {
+    x: Number(x.toFixed(4)),
+    y: Number(y.toFixed(4))
+  };
+}
+function resolveSolarArc(dateValue, timeValue, latitude = DEFAULT_LATITUDE) {
+  const clampedLat = Math.min(89, Math.max(-89, Number.isFinite(latitude) ? latitude : DEFAULT_LATITUDE));
+  const timestamp = parseStoryDateTime(dateValue, timeValue);
+  if (timestamp === null) {
+    return {
+      phase: "day",
+      sunAltitude: 0,
+      season: "spring",
+      sunriseHour: 6,
+      sunsetHour: 18,
+      sunSkyPos: { x: 0.5, y: 0.18 },
+      moonSkyPos: { x: 0.78, y: 0.18 },
+      polar: null
+    };
+  }
+  const when = new Date(timestamp);
+  const dayOfYear = resolveDayOfYear(timestamp) ?? 1;
+  const declination = resolveSolarDeclination(dayOfYear);
+  const polar = resolvePolarState(clampedLat, declination);
+  const halfAngle = resolveDayHalfAngle(clampedLat, declination);
+  const hourDecimal = when.getUTCHours() + when.getUTCMinutes() / 60 + when.getUTCSeconds() / 3600;
+  const hourFraction = hourDecimal / 24;
+  const sunAltitude = 90 * Math.cos(2 * Math.PI * (hourFraction - 0.5));
+  const season = resolveSeasonFromDayOfYear(dayOfYear, clampedLat);
+  const maxNoonElevDeg = Math.max(8, 90 - Math.abs(clampedLat - declination));
+  const peakFactor = Math.min(1, Math.max(0.2, maxNoonElevDeg / 90));
+  const nightProgress = ((hourDecimal - 18) % 24 + 24) % 24 / 12;
+  const moonSkyPos = computeSkyArcPosition(Math.min(1, Math.max(0, nightProgress)), 0.78);
+  if (polar === "day" || polar === "night") {
+    const sunSkyPos = computeSkyArcPosition(hourFraction, polar === "day" ? 0.32 : 0.05);
+    return {
+      phase: polar,
+      sunAltitude,
+      season,
+      sunriseHour: null,
+      sunsetHour: null,
+      sunSkyPos,
+      moonSkyPos,
+      polar
+    };
+  }
+  const halfDayFraction = (halfAngle ?? 0) / 360;
+  const sunriseHour = Number(((0.5 - halfDayFraction) * 24).toFixed(2));
+  const sunsetHour = Number(((0.5 + halfDayFraction) * 24).toFixed(2));
+  const daySpan = Math.max(1, sunsetHour - sunriseHour);
+  const sunProgress = (hourDecimal - sunriseHour) / daySpan;
+  const sunSkyPos = computeSkyArcPosition(sunProgress, peakFactor);
+  const twilight = Math.min(0.02 + halfDayFraction * 0.16, 0.06);
+  const dawnStart = 0.5 - halfDayFraction - twilight;
+  const sunriseEnd = 0.5 - halfDayFraction + twilight;
+  const sunsetStart = 0.5 + halfDayFraction - twilight;
+  const duskEnd = 0.5 + halfDayFraction + twilight;
+  let phase;
+  if (hourFraction < dawnStart || hourFraction >= duskEnd)
+    phase = "night";
+  else if (hourFraction < sunriseEnd)
+    phase = "dawn";
+  else if (hourFraction < sunsetStart)
+    phase = "day";
+  else
+    phase = "dusk";
+  return {
+    phase,
+    sunAltitude,
+    season,
+    sunriseHour,
+    sunsetHour,
+    sunSkyPos,
+    moonSkyPos,
+    polar
+  };
 }
 function phaseFromHour(hour) {
   if (hour === null)
@@ -145,12 +289,12 @@ function derivePalette(condition, dateValue, timeValue) {
   }
   return phaseToPalette(phaseFromHour(hour));
 }
-function seasonFromStoryDate(dateValue, timeValue) {
+function seasonFromStoryDate(dateValue, timeValue, latitude = DEFAULT_LATITUDE) {
   const timestamp = parseStoryDateTime(dateValue, timeValue);
   if (timestamp === null)
     return null;
   const dayOfYear = resolveDayOfYear(timestamp);
-  return dayOfYear === null ? null : resolveSeasonFromDayOfYear(dayOfYear);
+  return dayOfYear === null ? null : resolveSeasonFromDayOfYear(dayOfYear, latitude);
 }
 var SYNODIC_MONTH_DAYS = 29.530588853;
 var SYNODIC_MONTH_MS = SYNODIC_MONTH_DAYS * DAY_MS;
@@ -183,20 +327,22 @@ function lunarPhaseFromFraction(cycleFraction) {
     return "last-quarter";
   return "waning-crescent";
 }
-function resolveLunarPhase(dateValue, timeValue = "12:00 PM") {
+function resolveLunarPhase(dateValue, timeValue = "12:00 PM", cycleDays = SYNODIC_MONTH_DAYS, phaseOffsetDays = 0) {
+  const safeCycleDays = Number.isFinite(cycleDays) && cycleDays >= 2 ? cycleDays : SYNODIC_MONTH_DAYS;
+  const safeCycleMs = safeCycleDays * DAY_MS;
   const timestamp = parseStoryDateTime(dateValue, timeValue) ?? parseStoryDateTime(dateValue, "12:00 PM");
   if (timestamp === null) {
     return {
       phase: "full",
       label: LUNAR_PHASE_LABELS.full,
-      ageDays: 14.77,
+      ageDays: Number((safeCycleDays / 2).toFixed(2)),
       cycleFraction: 0.5,
       illumination: 1
     };
   }
-  const elapsedMs = timestamp - NEW_MOON_EPOCH_MS;
-  const cycleFraction = (elapsedMs / SYNODIC_MONTH_MS % 1 + 1) % 1;
-  const ageDays = Number((cycleFraction * SYNODIC_MONTH_DAYS).toFixed(2));
+  const elapsedMs = timestamp - NEW_MOON_EPOCH_MS + phaseOffsetDays * DAY_MS;
+  const cycleFraction = (elapsedMs / safeCycleMs % 1 + 1) % 1;
+  const ageDays = Number((cycleFraction * safeCycleDays).toFixed(2));
   const illumination = Number(((1 - Math.cos(2 * Math.PI * cycleFraction)) / 2).toFixed(3));
   const phase = lunarPhaseFromFraction(cycleFraction);
   return {
@@ -208,10 +354,511 @@ function resolveLunarPhase(dateValue, timeValue = "12:00 PM") {
   };
 }
 
+// src/shared.ts
+var WEATHER_STATE_VAR = "weather_state_json";
+var WEATHER_MANUAL_STATE_VAR = "weather_manual_state_json";
+var WEATHER_WORLD_CONFIG_VAR = "lumi_weather_world_v1";
+var WEATHER_LOCATION_MEMORY_VAR = "lumi_weather_location_memory_v1";
+var WEATHER_CONDITIONS = ["clear", "cloudy", "rain", "storm", "snow", "fog"];
+var WEATHER_LAYERS = ["back", "front", "both"];
+var WEATHER_PALETTES = ["dawn", "day", "dusk", "night", "storm", "mist", "snow"];
+var WEATHER_EXPOSURES = [
+  "outdoor",
+  "sheltered",
+  "indoor",
+  "underground",
+  "underwater",
+  "vehicle"
+];
+var WEATHER_PHENOMENA = [
+  "none",
+  "aurora",
+  "blossoms",
+  "embers",
+  "ashfall",
+  "fireflies",
+  "sandstorm",
+  "autumn-leaves",
+  "meteor-shower",
+  "rainbow",
+  "eclipse",
+  "blood-moon",
+  "heat-haze",
+  "hail"
+];
+var WEATHER_CALENDAR_MODES = [
+  "gregorian",
+  "day-counter",
+  "fantasy",
+  "stardate"
+];
+var SIDECAR_TRIGGER_MODES = [
+  "every-turn",
+  "smart",
+  "every-n-turns",
+  "manual-only"
+];
+var WEATHER_WIND_DIRECTIONS = [
+  "none",
+  "north",
+  "northeast",
+  "east",
+  "southeast",
+  "south",
+  "southwest",
+  "west",
+  "northwest"
+];
+var REDUCED_MOTION_VALUES = ["system", "always", "never"];
+var TEMPERATURE_UNITS = ["fahrenheit", "celsius"];
+var WEATHER_SEASONS = ["spring", "summer", "autumn", "winter"];
+var WEATHER_CLOCK_MODES = ["auto", "live", "story"];
+var WEATHER_TRACKING_MODES = ["sidecar", "tags"];
+var SOUNDSCAPE_BIOME_OVERRIDES = ["auto", "none", "coastal", "forest", "water"];
+var SOUNDSCAPE_HEARTH_MODES = ["auto", "on", "off"];
+var DEFAULT_PREFS = {
+  effectsEnabled: true,
+  lightningFlashEnabled: true,
+  layerMode: "both",
+  intensity: 1,
+  reducedMotion: "system",
+  temperatureUnit: "fahrenheit",
+  pauseEffects: false,
+  widgetPosition: null,
+  clockMode: "auto",
+  showForecast: true,
+  transitionsEnabled: true,
+  trackingMode: "sidecar",
+  sidecarConnectionId: null,
+  sidecarModel: null,
+  sidecarTriggerMode: "every-turn",
+  sidecarIntervalTurns: 2,
+  includeSensoryCues: true,
+  indoorWarmthEnabled: true,
+  parallaxEnabled: true,
+  soundEnabled: false,
+  soundWarmthEnabled: true,
+  soundBiomeOverride: "auto",
+  soundHearthMode: "auto",
+  waterEnabled: true,
+  wildlifeEnabled: true,
+  airBedEnabled: true,
+  phenomenaAudioEnabled: true,
+  soundVolume: 0.45,
+  rainVolume: 1,
+  windVolume: 1,
+  thunderVolume: 1,
+  ambienceVolume: 1
+};
+function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+function isRecord(value) {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+function normalizeText(value, fallback, maxLength) {
+  if (typeof value !== "string")
+    return fallback;
+  const trimmed = value.trim().replace(/\s+/g, " ");
+  return trimmed ? trimmed.slice(0, maxLength) : fallback;
+}
+function normalizeTextWithTruncation(value, fallback, maxLength) {
+  if (typeof value !== "string")
+    return { text: fallback, truncated: false };
+  const trimmed = value.trim().replace(/\s+/g, " ");
+  if (!trimmed)
+    return { text: fallback, truncated: false };
+  const truncated = trimmed.length > maxLength;
+  return { text: trimmed.slice(0, truncated ? maxLength - 1 : maxLength), truncated };
+}
+var SUMMARY_MAX_LENGTH = 96;
+var CONDITION_ALIASES = {
+  clear: "clear",
+  sunny: "clear",
+  bright: "clear",
+  cloudy: "cloudy",
+  overcast: "cloudy",
+  "partly cloudy": "cloudy",
+  rain: "rain",
+  rainy: "rain",
+  drizzle: "rain",
+  storm: "storm",
+  stormy: "storm",
+  thunderstorm: "storm",
+  snow: "snow",
+  snowy: "snow",
+  flurries: "snow",
+  fog: "fog",
+  mist: "fog",
+  hazy: "fog"
+};
+function normalizeCondition(value, fallback) {
+  if (typeof value !== "string")
+    return fallback;
+  return CONDITION_ALIASES[value.trim().toLowerCase()] ?? fallback;
+}
+function normalizePalette(value, fallback) {
+  const normalized = typeof value === "string" ? value.trim().toLowerCase() : "";
+  return WEATHER_PALETTES.includes(normalized) ? normalized : fallback;
+}
+function normalizeWindDirection(value, fallback) {
+  if (typeof value !== "string")
+    return fallback;
+  const normalized = value.trim().toLowerCase().replace(/[\s_-]+/g, "");
+  const aliases = {
+    none: "none",
+    calm: "none",
+    n: "north",
+    north: "north",
+    ne: "northeast",
+    northeast: "northeast",
+    e: "east",
+    east: "east",
+    se: "southeast",
+    southeast: "southeast",
+    s: "south",
+    south: "south",
+    sw: "southwest",
+    southwest: "southwest",
+    w: "west",
+    west: "west",
+    nw: "northwest",
+    northwest: "northwest"
+  };
+  return aliases[normalized] ?? fallback;
+}
+function normalizeReducedMotion(value, fallback) {
+  return typeof value === "string" && REDUCED_MOTION_VALUES.includes(value) ? value : fallback;
+}
+function normalizeTemperatureUnit(value, fallback) {
+  return typeof value === "string" && TEMPERATURE_UNITS.includes(value) ? value : fallback;
+}
+function normalizeSource(value, fallback) {
+  return value === "manual" || value === "story" ? value : fallback;
+}
+function normalizeSeason(value) {
+  const normalized = typeof value === "string" ? value.trim().toLowerCase() : "";
+  return WEATHER_SEASONS.includes(normalized) ? normalized : null;
+}
+function normalizeClockMode(value, fallback) {
+  return typeof value === "string" && WEATHER_CLOCK_MODES.includes(value) ? value : fallback;
+}
+function normalizeTrackingMode(value, fallback) {
+  return typeof value === "string" && WEATHER_TRACKING_MODES.includes(value) ? value : fallback;
+}
+function normalizeSidecarTriggerMode(value, fallback) {
+  return typeof value === "string" && SIDECAR_TRIGGER_MODES.includes(value) ? value : fallback;
+}
+function normalizeBiomeOverride(value, fallback) {
+  return typeof value === "string" && SOUNDSCAPE_BIOME_OVERRIDES.includes(value) ? value : fallback;
+}
+function normalizeHearthMode(value, fallback) {
+  return typeof value === "string" && SOUNDSCAPE_HEARTH_MODES.includes(value) ? value : fallback;
+}
+var EXPOSURE_ALIASES = {
+  outdoor: "outdoor",
+  outdoors: "outdoor",
+  outside: "outdoor",
+  exterior: "outdoor",
+  open: "outdoor",
+  exposed: "outdoor",
+  "open air": "outdoor",
+  sheltered: "sheltered",
+  porch: "sheltered",
+  canopy: "sheltered",
+  awning: "sheltered",
+  covered: "sheltered",
+  veranda: "sheltered",
+  balcony: "sheltered",
+  gazebo: "sheltered",
+  eaves: "sheltered",
+  overhang: "sheltered",
+  indoor: "indoor",
+  indoors: "indoor",
+  inside: "indoor",
+  interior: "indoor",
+  room: "indoor",
+  cabin: "indoor",
+  house: "indoor",
+  building: "indoor",
+  tavern: "indoor",
+  hall: "indoor",
+  underground: "underground",
+  subterranean: "underground",
+  cave: "underground",
+  cavern: "underground",
+  dungeon: "underground",
+  cellar: "underground",
+  tunnel: "underground",
+  bunker: "underground",
+  basement: "underground",
+  crypt: "underground",
+  mine: "underground",
+  underwater: "underwater",
+  submerged: "underwater",
+  undersea: "underwater",
+  diving: "underwater",
+  "ocean floor": "underwater",
+  reef: "underwater",
+  abyss: "underwater",
+  aquatic: "underwater",
+  vehicle: "vehicle",
+  train: "vehicle",
+  carriage: "vehicle",
+  car: "vehicle",
+  bus: "vehicle",
+  coach: "vehicle",
+  cockpit: "vehicle",
+  airship: "vehicle",
+  subway: "vehicle",
+  tram: "vehicle",
+  "cabin window": "vehicle"
+};
+function normalizeExposure(value, fallback = "outdoor") {
+  if (typeof value !== "string")
+    return fallback;
+  const normalized = value.trim().toLowerCase().replace(/[\s_-]+/g, " ");
+  return EXPOSURE_ALIASES[normalized] ?? fallback;
+}
+var PHENOMENON_ALIASES = {
+  none: "none",
+  normal: "none",
+  off: "none",
+  clear: "none",
+  aurora: "aurora",
+  "aurora borealis": "aurora",
+  "northern lights": "aurora",
+  "polar lights": "aurora",
+  "southern lights": "aurora",
+  aether: "aurora",
+  blossoms: "blossoms",
+  blossom: "blossoms",
+  "cherry blossoms": "blossoms",
+  petals: "blossoms",
+  sakura: "blossoms",
+  "flower petals": "blossoms",
+  floral: "blossoms",
+  embers: "embers",
+  ember: "embers",
+  cinders: "embers",
+  sparks: "embers",
+  wildfire: "embers",
+  ashfall: "ashfall",
+  ash: "ashfall",
+  "volcanic ash": "ashfall",
+  soot: "ashfall",
+  fallout: "ashfall",
+  fireflies: "fireflies",
+  firefly: "fireflies",
+  "lightning bugs": "fireflies",
+  bioluminescence: "fireflies",
+  glowworms: "fireflies",
+  wisps: "fireflies",
+  spores: "fireflies",
+  sandstorm: "sandstorm",
+  "dust storm": "sandstorm",
+  duststorm: "sandstorm",
+  dust: "sandstorm",
+  haboob: "sandstorm",
+  sand: "sandstorm",
+  grit: "sandstorm",
+  "autumn leaves": "autumn-leaves",
+  "autumn-leaves": "autumn-leaves",
+  "falling leaves": "autumn-leaves",
+  leaves: "autumn-leaves",
+  "maple leaves": "autumn-leaves",
+  foliage: "autumn-leaves",
+  "meteor shower": "meteor-shower",
+  "meteor-shower": "meteor-shower",
+  meteors: "meteor-shower",
+  "shooting stars": "meteor-shower",
+  "falling stars": "meteor-shower",
+  starfall: "meteor-shower",
+  rainbow: "rainbow",
+  sunshower: "rainbow",
+  "double rainbow": "rainbow",
+  prism: "rainbow",
+  eclipse: "eclipse",
+  "solar eclipse": "eclipse",
+  totality: "eclipse",
+  "black sun": "eclipse",
+  "blood moon": "blood-moon",
+  "blood-moon": "blood-moon",
+  "lunar eclipse": "blood-moon",
+  "crimson moon": "blood-moon",
+  "red moon": "blood-moon",
+  "heat haze": "heat-haze",
+  "heat-haze": "heat-haze",
+  heatwave: "heat-haze",
+  mirage: "heat-haze",
+  "heat shimmer": "heat-haze",
+  shimmer: "heat-haze",
+  hail: "hail",
+  hailstorm: "hail",
+  sleet: "hail",
+  "ice pellets": "hail"
+};
+function normalizePhenomenon(value, fallback = "none") {
+  if (typeof value !== "string")
+    return fallback;
+  const normalized = value.trim().toLowerCase().replace(/[\s_-]+/g, " ");
+  return PHENOMENON_ALIASES[normalized] ?? fallback;
+}
+function parseNumeric(value) {
+  if (typeof value === "number" && Number.isFinite(value))
+    return value;
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Number(value.trim());
+    if (Number.isFinite(parsed))
+      return parsed;
+  }
+  return null;
+}
+function makeDefaultWeatherState(now = Date.now()) {
+  const date = new Date(now);
+  const dateValue = formatDate(date);
+  const timeValue = formatTime(date);
+  return {
+    location: "Story setting",
+    date: dateValue,
+    time: timeValue,
+    condition: "clear",
+    summary: "Calm skies",
+    temperature: "68F",
+    intensity: 0.3,
+    wind: "still",
+    windDirection: "none",
+    palette: derivePalette("clear", dateValue, timeValue),
+    season: seasonFromStoryDate(dateValue, timeValue) ?? "spring",
+    seasonOverride: null,
+    exposure: "outdoor",
+    phenomenon: "none",
+    forecast: [],
+    updatedAt: now,
+    source: "story"
+  };
+}
+function normalizeWeatherState(input, previous, latitude) {
+  const fallback = previous ?? makeDefaultWeatherState();
+  const source = isRecord(input) ? input : {};
+  const candidateDate = normalizeText(source.date, fallback.date, 24);
+  const candidateTime = normalizeText(source.time, fallback.time, 16);
+  const hasValidDateTime = parseStoryDateTime(candidateDate, candidateTime) !== null;
+  const date = hasValidDateTime ? candidateDate : fallback.date;
+  const time = hasValidDateTime ? candidateTime : fallback.time;
+  const condition = normalizeCondition(source.condition, fallback.condition);
+  const palette = normalizePalette(source.palette, derivePalette(condition, date, time));
+  const intensity = clamp(parseNumeric(source.intensity) ?? fallback.intensity, 0, 1);
+  const updatedAt = parseNumeric(source.updatedAt) ?? Date.now();
+  const windDirectionValue = source.windDirection ?? source.winddirection ?? source.wind_direction ?? source["wind-direction"];
+  const exposureValue = source.exposure ?? source.shelter ?? source.setting;
+  const phenomenonValue = source.phenomenon ?? source.phenomena ?? source.anomaly;
+  const forecastValue = source.forecast ?? source.forecast_days ?? source.forecastDays ?? source.forecastdays;
+  const forecast = forecastValue === undefined ? fallback.forecast : normalizeForecast(forecastValue);
+  const derivedSeason = seasonFromStoryDate(date, time, latitude);
+  const seasonOverride = normalizeSeason(source.seasonOverride === undefined ? source.season : source.seasonOverride);
+  const summary = normalizeTextWithTruncation(source.summary, fallback.summary, SUMMARY_MAX_LENGTH);
+  return {
+    location: normalizeText(source.location, fallback.location, 72),
+    date,
+    time,
+    condition,
+    summary: summary.truncated ? `${summary.text.trimEnd()}\u2026` : summary.text,
+    temperature: normalizeText(source.temperature, fallback.temperature, 16),
+    intensity,
+    wind: normalizeText(source.wind, fallback.wind, 32),
+    windDirection: normalizeWindDirection(windDirectionValue, fallback.windDirection),
+    palette,
+    season: seasonOverride ?? derivedSeason ?? fallback.season,
+    seasonOverride,
+    exposure: normalizeExposure(exposureValue, fallback.exposure ?? "outdoor"),
+    phenomenon: normalizePhenomenon(phenomenonValue, fallback.phenomenon ?? "none"),
+    forecast,
+    updatedAt,
+    source: normalizeSource(source.source, fallback.source)
+  };
+}
+function normalizeWeatherTag(attrs, previous) {
+  const normalizedAttrs = Object.fromEntries(Object.entries(attrs).map(([name, value]) => [name.toLowerCase(), value]));
+  return normalizeWeatherState({ ...normalizedAttrs, updatedAt: Date.now(), source: "story" }, previous);
+}
+function normalizeStoredWeatherState(input) {
+  const state = normalizeWeatherState(input);
+  if (isRecord(input) && input.seasonOverride === undefined) {
+    const derived = seasonFromStoryDate(state.date, state.time);
+    state.seasonOverride = state.season === derived ? null : state.season;
+  }
+  return state;
+}
+function applyManualWeatherState(previous, patch, now = Date.now()) {
+  const merged = { ...previous, ...patch, updatedAt: now, source: "manual" };
+  if (patch.seasonOverride === undefined && patch.season !== undefined) {
+    merged.seasonOverride = patch.season;
+  }
+  return normalizeWeatherState(merged, previous);
+}
+function formatTemperatureForUnit(value, unit) {
+  const trimmed = value.trim();
+  const match = trimmed.match(/^(-?\d+(?:\.\d+)?)\s*\u00b0?\s*(F(?:ahrenheit)?|C(?:elsius)?)$/i);
+  if (!match)
+    return trimmed;
+  const amount = Number.parseFloat(match[1]);
+  if (!Number.isFinite(amount))
+    return trimmed;
+  const sourceUnit = match[2][0].toUpperCase() === "C" ? "celsius" : "fahrenheit";
+  if (sourceUnit === unit) {
+    return `${Math.round(amount)}${unit === "celsius" ? "C" : "F"}`;
+  }
+  const converted = unit === "celsius" ? (amount - 32) * (5 / 9) : amount * (9 / 5) + 32;
+  return `${Math.round(converted)}${unit === "celsius" ? "C" : "F"}`;
+}
+function normalizePrefs(input) {
+  const source = isRecord(input) ? input : {};
+  const position = isRecord(source.widgetPosition) ? {
+    x: clamp(parseNumeric(source.widgetPosition.x) ?? 24, 0, 5000),
+    y: clamp(parseNumeric(source.widgetPosition.y) ?? 96, 0, 5000)
+  } : null;
+  const layerMode = typeof source.layerMode === "string" && WEATHER_LAYERS.includes(source.layerMode) ? source.layerMode : DEFAULT_PREFS.layerMode;
+  return {
+    effectsEnabled: typeof source.effectsEnabled === "boolean" ? source.effectsEnabled : DEFAULT_PREFS.effectsEnabled,
+    lightningFlashEnabled: typeof source.lightningFlashEnabled === "boolean" ? source.lightningFlashEnabled : DEFAULT_PREFS.lightningFlashEnabled,
+    layerMode,
+    intensity: clamp(parseNumeric(source.intensity) ?? DEFAULT_PREFS.intensity, 0.25, 1.5),
+    reducedMotion: normalizeReducedMotion(source.reducedMotion, DEFAULT_PREFS.reducedMotion),
+    temperatureUnit: normalizeTemperatureUnit(source.temperatureUnit, DEFAULT_PREFS.temperatureUnit),
+    pauseEffects: typeof source.pauseEffects === "boolean" ? source.pauseEffects : DEFAULT_PREFS.pauseEffects,
+    widgetPosition: position,
+    clockMode: normalizeClockMode(source.clockMode, DEFAULT_PREFS.clockMode),
+    showForecast: typeof source.showForecast === "boolean" ? source.showForecast : DEFAULT_PREFS.showForecast,
+    transitionsEnabled: typeof source.transitionsEnabled === "boolean" ? source.transitionsEnabled : DEFAULT_PREFS.transitionsEnabled,
+    trackingMode: normalizeTrackingMode(source.trackingMode, DEFAULT_PREFS.trackingMode ?? "sidecar"),
+    sidecarConnectionId: typeof source.sidecarConnectionId === "string" && source.sidecarConnectionId.trim() ? source.sidecarConnectionId.trim() : null,
+    sidecarModel: typeof source.sidecarModel === "string" && source.sidecarModel.trim() ? source.sidecarModel.trim() : null,
+    sidecarTriggerMode: normalizeSidecarTriggerMode(source.sidecarTriggerMode, DEFAULT_PREFS.sidecarTriggerMode ?? "every-turn"),
+    sidecarIntervalTurns: Math.round(clamp(parseNumeric(source.sidecarIntervalTurns) ?? (DEFAULT_PREFS.sidecarIntervalTurns ?? 2), 2, 10)),
+    includeSensoryCues: typeof source.includeSensoryCues === "boolean" ? source.includeSensoryCues : Boolean(DEFAULT_PREFS.includeSensoryCues ?? true),
+    indoorWarmthEnabled: typeof source.indoorWarmthEnabled === "boolean" ? source.indoorWarmthEnabled : Boolean(DEFAULT_PREFS.indoorWarmthEnabled ?? true),
+    parallaxEnabled: typeof source.parallaxEnabled === "boolean" ? source.parallaxEnabled : Boolean(DEFAULT_PREFS.parallaxEnabled ?? true),
+    soundEnabled: typeof source.soundEnabled === "boolean" ? source.soundEnabled : Boolean(DEFAULT_PREFS.soundEnabled),
+    soundWarmthEnabled: typeof source.soundWarmthEnabled === "boolean" ? source.soundWarmthEnabled : Boolean(DEFAULT_PREFS.soundWarmthEnabled ?? true),
+    soundBiomeOverride: normalizeBiomeOverride(source.soundBiomeOverride, DEFAULT_PREFS.soundBiomeOverride ?? "auto"),
+    soundHearthMode: normalizeHearthMode(source.soundHearthMode, DEFAULT_PREFS.soundHearthMode ?? "auto"),
+    waterEnabled: typeof source.waterEnabled === "boolean" ? source.waterEnabled : Boolean(DEFAULT_PREFS.waterEnabled ?? true),
+    wildlifeEnabled: typeof source.wildlifeEnabled === "boolean" ? source.wildlifeEnabled : Boolean(DEFAULT_PREFS.wildlifeEnabled ?? true),
+    airBedEnabled: typeof source.airBedEnabled === "boolean" ? source.airBedEnabled : Boolean(DEFAULT_PREFS.airBedEnabled ?? true),
+    phenomenaAudioEnabled: typeof source.phenomenaAudioEnabled === "boolean" ? source.phenomenaAudioEnabled : Boolean(DEFAULT_PREFS.phenomenaAudioEnabled ?? true),
+    soundVolume: clamp(parseNumeric(source.soundVolume) ?? (DEFAULT_PREFS.soundVolume ?? 0.45), 0, 1),
+    rainVolume: clamp(parseNumeric(source.rainVolume) ?? (DEFAULT_PREFS.rainVolume ?? 1), 0, 1),
+    windVolume: clamp(parseNumeric(source.windVolume) ?? (DEFAULT_PREFS.windVolume ?? 1), 0, 1),
+    thunderVolume: clamp(parseNumeric(source.thunderVolume) ?? (DEFAULT_PREFS.thunderVolume ?? 1), 0, 1),
+    ambienceVolume: clamp(parseNumeric(source.ambienceVolume) ?? (DEFAULT_PREFS.ambienceVolume ?? 1), 0, 1)
+  };
+}
+
 // src/forecast-utils.ts
 var MAX_FORECAST_DAYS = 5;
 var MAX_FORECAST_SUMMARY_LENGTH = 48;
-var CONDITION_ALIASES = {
+var CONDITION_ALIASES2 = {
   clear: "clear",
   sunny: "clear",
   bright: "clear",
@@ -237,7 +884,7 @@ function isRealCalendarDate(value) {
 }
 function normalizeConditionToken(token) {
   const normalized = token.trim().toLowerCase().replace(/\s+/g, " ");
-  return CONDITION_ALIASES[normalized] ?? null;
+  return CONDITION_ALIASES2[normalized] ?? null;
 }
 function normalizeTemperatureToken(token) {
   const match = token.trim().match(/^(-?\d+(?:\.\d+)?)\s*\u00b0?\s*(F(?:ahrenheit)?|C(?:elsius)?)$/i);
@@ -348,552 +995,6 @@ function formatForecastEntry(entry) {
 }
 function serializeForecast(entries) {
   return entries.map(formatForecastEntry).join(" | ");
-}
-
-// src/shared.ts
-var WEATHER_STATE_VAR = "weather_state_json";
-var WEATHER_MANUAL_STATE_VAR = "weather_manual_state_json";
-var WEATHER_CONDITIONS = ["clear", "cloudy", "rain", "storm", "snow", "fog"];
-var WEATHER_LAYERS = ["back", "front", "both"];
-var WEATHER_PALETTES = ["dawn", "day", "dusk", "night", "storm", "mist", "snow"];
-var WEATHER_EXPOSURES = ["outdoor", "sheltered", "indoor", "underground"];
-var WEATHER_PHENOMENA = [
-  "none",
-  "aurora",
-  "blossoms",
-  "embers",
-  "ashfall",
-  "fireflies",
-  "sandstorm"
-];
-var WEATHER_WIND_DIRECTIONS = [
-  "none",
-  "north",
-  "northeast",
-  "east",
-  "southeast",
-  "south",
-  "southwest",
-  "west",
-  "northwest"
-];
-var REDUCED_MOTION_VALUES = ["system", "always", "never"];
-var TEMPERATURE_UNITS = ["fahrenheit", "celsius"];
-var WEATHER_SEASONS = ["spring", "summer", "autumn", "winter"];
-var WEATHER_CLOCK_MODES = ["auto", "live", "story"];
-var WEATHER_TRACKING_MODES = ["sidecar", "tags"];
-var SOUNDSCAPE_BIOME_OVERRIDES = ["auto", "none", "coastal", "forest", "water"];
-var SOUNDSCAPE_HEARTH_MODES = ["auto", "on", "off"];
-var DEFAULT_PREFS = {
-  effectsEnabled: true,
-  lightningFlashEnabled: true,
-  layerMode: "both",
-  intensity: 1,
-  reducedMotion: "system",
-  temperatureUnit: "fahrenheit",
-  pauseEffects: false,
-  widgetPosition: null,
-  clockMode: "auto",
-  showForecast: true,
-  transitionsEnabled: true,
-  trackingMode: "sidecar",
-  sidecarConnectionId: null,
-  sidecarModel: null,
-  soundEnabled: false,
-  soundWarmthEnabled: true,
-  soundBiomeOverride: "auto",
-  soundHearthMode: "auto",
-  waterEnabled: true,
-  wildlifeEnabled: true,
-  airBedEnabled: true,
-  phenomenaAudioEnabled: true,
-  soundVolume: 0.45,
-  rainVolume: 1,
-  windVolume: 1,
-  thunderVolume: 1,
-  ambienceVolume: 1
-};
-function clamp(value, min, max) {
-  return Math.min(max, Math.max(min, value));
-}
-function isRecord(value) {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
-function normalizeText(value, fallback, maxLength) {
-  if (typeof value !== "string")
-    return fallback;
-  const trimmed = value.trim().replace(/\s+/g, " ");
-  return trimmed ? trimmed.slice(0, maxLength) : fallback;
-}
-function normalizeTextWithTruncation(value, fallback, maxLength) {
-  if (typeof value !== "string")
-    return { text: fallback, truncated: false };
-  const trimmed = value.trim().replace(/\s+/g, " ");
-  if (!trimmed)
-    return { text: fallback, truncated: false };
-  const truncated = trimmed.length > maxLength;
-  return { text: trimmed.slice(0, truncated ? maxLength - 1 : maxLength), truncated };
-}
-var SUMMARY_MAX_LENGTH = 96;
-var CONDITION_ALIASES2 = {
-  clear: "clear",
-  sunny: "clear",
-  bright: "clear",
-  cloudy: "cloudy",
-  overcast: "cloudy",
-  "partly cloudy": "cloudy",
-  rain: "rain",
-  rainy: "rain",
-  drizzle: "rain",
-  storm: "storm",
-  stormy: "storm",
-  thunderstorm: "storm",
-  snow: "snow",
-  snowy: "snow",
-  flurries: "snow",
-  fog: "fog",
-  mist: "fog",
-  hazy: "fog"
-};
-function normalizeCondition(value, fallback) {
-  if (typeof value !== "string")
-    return fallback;
-  return CONDITION_ALIASES2[value.trim().toLowerCase()] ?? fallback;
-}
-function normalizePalette(value, fallback) {
-  const normalized = typeof value === "string" ? value.trim().toLowerCase() : "";
-  return WEATHER_PALETTES.includes(normalized) ? normalized : fallback;
-}
-function normalizeWindDirection(value, fallback) {
-  if (typeof value !== "string")
-    return fallback;
-  const normalized = value.trim().toLowerCase().replace(/[\s_-]+/g, "");
-  const aliases = {
-    none: "none",
-    calm: "none",
-    n: "north",
-    north: "north",
-    ne: "northeast",
-    northeast: "northeast",
-    e: "east",
-    east: "east",
-    se: "southeast",
-    southeast: "southeast",
-    s: "south",
-    south: "south",
-    sw: "southwest",
-    southwest: "southwest",
-    w: "west",
-    west: "west",
-    nw: "northwest",
-    northwest: "northwest"
-  };
-  return aliases[normalized] ?? fallback;
-}
-function normalizeReducedMotion(value, fallback) {
-  return typeof value === "string" && REDUCED_MOTION_VALUES.includes(value) ? value : fallback;
-}
-function normalizeTemperatureUnit(value, fallback) {
-  return typeof value === "string" && TEMPERATURE_UNITS.includes(value) ? value : fallback;
-}
-function normalizeSource(value, fallback) {
-  return value === "manual" || value === "story" ? value : fallback;
-}
-function normalizeSeason(value) {
-  const normalized = typeof value === "string" ? value.trim().toLowerCase() : "";
-  return WEATHER_SEASONS.includes(normalized) ? normalized : null;
-}
-function normalizeClockMode(value, fallback) {
-  return typeof value === "string" && WEATHER_CLOCK_MODES.includes(value) ? value : fallback;
-}
-function normalizeTrackingMode(value, fallback) {
-  return typeof value === "string" && WEATHER_TRACKING_MODES.includes(value) ? value : fallback;
-}
-function normalizeBiomeOverride(value, fallback) {
-  return typeof value === "string" && SOUNDSCAPE_BIOME_OVERRIDES.includes(value) ? value : fallback;
-}
-function normalizeHearthMode(value, fallback) {
-  return typeof value === "string" && SOUNDSCAPE_HEARTH_MODES.includes(value) ? value : fallback;
-}
-var EXPOSURE_ALIASES = {
-  outdoor: "outdoor",
-  outdoors: "outdoor",
-  outside: "outdoor",
-  exterior: "outdoor",
-  open: "outdoor",
-  exposed: "outdoor",
-  "open air": "outdoor",
-  sheltered: "sheltered",
-  porch: "sheltered",
-  canopy: "sheltered",
-  awning: "sheltered",
-  covered: "sheltered",
-  veranda: "sheltered",
-  balcony: "sheltered",
-  gazebo: "sheltered",
-  eaves: "sheltered",
-  overhang: "sheltered",
-  indoor: "indoor",
-  indoors: "indoor",
-  inside: "indoor",
-  interior: "indoor",
-  room: "indoor",
-  cabin: "indoor",
-  house: "indoor",
-  building: "indoor",
-  tavern: "indoor",
-  hall: "indoor",
-  underground: "underground",
-  subterranean: "underground",
-  cave: "underground",
-  cavern: "underground",
-  dungeon: "underground",
-  cellar: "underground",
-  tunnel: "underground",
-  bunker: "underground",
-  basement: "underground",
-  crypt: "underground",
-  mine: "underground"
-};
-function normalizeExposure(value, fallback = "outdoor") {
-  if (typeof value !== "string")
-    return fallback;
-  const normalized = value.trim().toLowerCase().replace(/[\s_-]+/g, " ");
-  return EXPOSURE_ALIASES[normalized] ?? fallback;
-}
-var PHENOMENON_ALIASES = {
-  none: "none",
-  normal: "none",
-  off: "none",
-  clear: "none",
-  aurora: "aurora",
-  "aurora borealis": "aurora",
-  "northern lights": "aurora",
-  "polar lights": "aurora",
-  "southern lights": "aurora",
-  aether: "aurora",
-  blossoms: "blossoms",
-  blossom: "blossoms",
-  "cherry blossoms": "blossoms",
-  petals: "blossoms",
-  sakura: "blossoms",
-  "flower petals": "blossoms",
-  floral: "blossoms",
-  embers: "embers",
-  ember: "embers",
-  cinders: "embers",
-  sparks: "embers",
-  wildfire: "embers",
-  ashfall: "ashfall",
-  ash: "ashfall",
-  "volcanic ash": "ashfall",
-  soot: "ashfall",
-  fallout: "ashfall",
-  fireflies: "fireflies",
-  firefly: "fireflies",
-  "lightning bugs": "fireflies",
-  bioluminescence: "fireflies",
-  glowworms: "fireflies",
-  wisps: "fireflies",
-  spores: "fireflies",
-  sandstorm: "sandstorm",
-  "dust storm": "sandstorm",
-  duststorm: "sandstorm",
-  dust: "sandstorm",
-  haboob: "sandstorm",
-  sand: "sandstorm",
-  grit: "sandstorm"
-};
-function normalizePhenomenon(value, fallback = "none") {
-  if (typeof value !== "string")
-    return fallback;
-  const normalized = value.trim().toLowerCase().replace(/[\s_-]+/g, " ");
-  return PHENOMENON_ALIASES[normalized] ?? fallback;
-}
-function parseNumeric(value) {
-  if (typeof value === "number" && Number.isFinite(value))
-    return value;
-  if (typeof value === "string" && value.trim()) {
-    const parsed = Number(value.trim());
-    if (Number.isFinite(parsed))
-      return parsed;
-  }
-  return null;
-}
-function makeDefaultWeatherState(now = Date.now()) {
-  const date = new Date(now);
-  const dateValue = formatDate(date);
-  const timeValue = formatTime(date);
-  return {
-    location: "Story setting",
-    date: dateValue,
-    time: timeValue,
-    condition: "clear",
-    summary: "Calm skies",
-    temperature: "68F",
-    intensity: 0.3,
-    wind: "still",
-    windDirection: "none",
-    palette: derivePalette("clear", dateValue, timeValue),
-    season: seasonFromStoryDate(dateValue, timeValue) ?? "spring",
-    seasonOverride: null,
-    exposure: "outdoor",
-    phenomenon: "none",
-    forecast: [],
-    updatedAt: now,
-    source: "story"
-  };
-}
-function normalizeWeatherState(input, previous) {
-  const fallback = previous ?? makeDefaultWeatherState();
-  const source = isRecord(input) ? input : {};
-  const candidateDate = normalizeText(source.date, fallback.date, 24);
-  const candidateTime = normalizeText(source.time, fallback.time, 16);
-  const hasValidDateTime = parseStoryDateTime(candidateDate, candidateTime) !== null;
-  const date = hasValidDateTime ? candidateDate : fallback.date;
-  const time = hasValidDateTime ? candidateTime : fallback.time;
-  const condition = normalizeCondition(source.condition, fallback.condition);
-  const palette = normalizePalette(source.palette, derivePalette(condition, date, time));
-  const intensity = clamp(parseNumeric(source.intensity) ?? fallback.intensity, 0, 1);
-  const updatedAt = parseNumeric(source.updatedAt) ?? Date.now();
-  const windDirectionValue = source.windDirection ?? source.winddirection ?? source.wind_direction ?? source["wind-direction"];
-  const exposureValue = source.exposure ?? source.shelter ?? source.setting;
-  const phenomenonValue = source.phenomenon ?? source.phenomena ?? source.anomaly;
-  const forecastValue = source.forecast ?? source.forecast_days ?? source.forecastDays ?? source.forecastdays;
-  const forecast = forecastValue === undefined ? fallback.forecast : normalizeForecast(forecastValue);
-  const derivedSeason = seasonFromStoryDate(date, time);
-  const seasonOverride = normalizeSeason(source.seasonOverride === undefined ? source.season : source.seasonOverride);
-  const summary = normalizeTextWithTruncation(source.summary, fallback.summary, SUMMARY_MAX_LENGTH);
-  return {
-    location: normalizeText(source.location, fallback.location, 72),
-    date,
-    time,
-    condition,
-    summary: summary.truncated ? `${summary.text.trimEnd()}\u2026` : summary.text,
-    temperature: normalizeText(source.temperature, fallback.temperature, 16),
-    intensity,
-    wind: normalizeText(source.wind, fallback.wind, 32),
-    windDirection: normalizeWindDirection(windDirectionValue, fallback.windDirection),
-    palette,
-    season: seasonOverride ?? derivedSeason ?? fallback.season,
-    seasonOverride,
-    exposure: normalizeExposure(exposureValue, fallback.exposure ?? "outdoor"),
-    phenomenon: normalizePhenomenon(phenomenonValue, fallback.phenomenon ?? "none"),
-    forecast,
-    updatedAt,
-    source: normalizeSource(source.source, fallback.source)
-  };
-}
-function normalizeWeatherTag(attrs, previous) {
-  const normalizedAttrs = Object.fromEntries(Object.entries(attrs).map(([name, value]) => [name.toLowerCase(), value]));
-  return normalizeWeatherState({ ...normalizedAttrs, updatedAt: Date.now(), source: "story" }, previous);
-}
-function normalizeStoredWeatherState(input) {
-  const state = normalizeWeatherState(input);
-  if (isRecord(input) && input.seasonOverride === undefined) {
-    const derived = seasonFromStoryDate(state.date, state.time);
-    state.seasonOverride = state.season === derived ? null : state.season;
-  }
-  return state;
-}
-function applyManualWeatherState(previous, patch, now = Date.now()) {
-  const merged = { ...previous, ...patch, updatedAt: now, source: "manual" };
-  if (patch.seasonOverride === undefined && patch.season !== undefined) {
-    merged.seasonOverride = patch.season;
-  }
-  return normalizeWeatherState(merged, previous);
-}
-function normalizePrefs(input) {
-  const source = isRecord(input) ? input : {};
-  const position = isRecord(source.widgetPosition) ? {
-    x: clamp(parseNumeric(source.widgetPosition.x) ?? 24, 0, 5000),
-    y: clamp(parseNumeric(source.widgetPosition.y) ?? 96, 0, 5000)
-  } : null;
-  const layerMode = typeof source.layerMode === "string" && WEATHER_LAYERS.includes(source.layerMode) ? source.layerMode : DEFAULT_PREFS.layerMode;
-  return {
-    effectsEnabled: typeof source.effectsEnabled === "boolean" ? source.effectsEnabled : DEFAULT_PREFS.effectsEnabled,
-    lightningFlashEnabled: typeof source.lightningFlashEnabled === "boolean" ? source.lightningFlashEnabled : DEFAULT_PREFS.lightningFlashEnabled,
-    layerMode,
-    intensity: clamp(parseNumeric(source.intensity) ?? DEFAULT_PREFS.intensity, 0.25, 1.5),
-    reducedMotion: normalizeReducedMotion(source.reducedMotion, DEFAULT_PREFS.reducedMotion),
-    temperatureUnit: normalizeTemperatureUnit(source.temperatureUnit, DEFAULT_PREFS.temperatureUnit),
-    pauseEffects: typeof source.pauseEffects === "boolean" ? source.pauseEffects : DEFAULT_PREFS.pauseEffects,
-    widgetPosition: position,
-    clockMode: normalizeClockMode(source.clockMode, DEFAULT_PREFS.clockMode),
-    showForecast: typeof source.showForecast === "boolean" ? source.showForecast : DEFAULT_PREFS.showForecast,
-    transitionsEnabled: typeof source.transitionsEnabled === "boolean" ? source.transitionsEnabled : DEFAULT_PREFS.transitionsEnabled,
-    trackingMode: normalizeTrackingMode(source.trackingMode, DEFAULT_PREFS.trackingMode ?? "sidecar"),
-    sidecarConnectionId: typeof source.sidecarConnectionId === "string" && source.sidecarConnectionId.trim() ? source.sidecarConnectionId.trim() : null,
-    sidecarModel: typeof source.sidecarModel === "string" && source.sidecarModel.trim() ? source.sidecarModel.trim() : null,
-    soundEnabled: typeof source.soundEnabled === "boolean" ? source.soundEnabled : Boolean(DEFAULT_PREFS.soundEnabled),
-    soundWarmthEnabled: typeof source.soundWarmthEnabled === "boolean" ? source.soundWarmthEnabled : Boolean(DEFAULT_PREFS.soundWarmthEnabled ?? true),
-    soundBiomeOverride: normalizeBiomeOverride(source.soundBiomeOverride, DEFAULT_PREFS.soundBiomeOverride ?? "auto"),
-    soundHearthMode: normalizeHearthMode(source.soundHearthMode, DEFAULT_PREFS.soundHearthMode ?? "auto"),
-    waterEnabled: typeof source.waterEnabled === "boolean" ? source.waterEnabled : Boolean(DEFAULT_PREFS.waterEnabled ?? true),
-    wildlifeEnabled: typeof source.wildlifeEnabled === "boolean" ? source.wildlifeEnabled : Boolean(DEFAULT_PREFS.wildlifeEnabled ?? true),
-    airBedEnabled: typeof source.airBedEnabled === "boolean" ? source.airBedEnabled : Boolean(DEFAULT_PREFS.airBedEnabled ?? true),
-    phenomenaAudioEnabled: typeof source.phenomenaAudioEnabled === "boolean" ? source.phenomenaAudioEnabled : Boolean(DEFAULT_PREFS.phenomenaAudioEnabled ?? true),
-    soundVolume: clamp(parseNumeric(source.soundVolume) ?? (DEFAULT_PREFS.soundVolume ?? 0.45), 0, 1),
-    rainVolume: clamp(parseNumeric(source.rainVolume) ?? (DEFAULT_PREFS.rainVolume ?? 1), 0, 1),
-    windVolume: clamp(parseNumeric(source.windVolume) ?? (DEFAULT_PREFS.windVolume ?? 1), 0, 1),
-    thunderVolume: clamp(parseNumeric(source.thunderVolume) ?? (DEFAULT_PREFS.thunderVolume ?? 1), 0, 1),
-    ambienceVolume: clamp(parseNumeric(source.ambienceVolume) ?? (DEFAULT_PREFS.ambienceVolume ?? 1), 0, 1)
-  };
-}
-
-// src/state-utils.ts
-function selectEffectiveWeatherState(storyState, manualState) {
-  return manualState ?? storyState;
-}
-
-// src/visual-tags.ts
-var CONDITION_VISUAL_TAGS = {
-  clear: (intensity) => intensity > 0.65 ? "crisp clear sky, vibrant atmospheric light" : "clear sky",
-  cloudy: (intensity) => intensity > 0.65 ? "heavy overcast sky, dense cloud cover, diffused light" : "partly cloudy sky, soft clouds",
-  rain: (intensity) => intensity > 0.72 ? "heavy rain, streaking raindrops, wet reflective surfaces, rain mist" : intensity < 0.35 ? "light drizzle, damp atmosphere, subtle raindrops" : "steady rain, falling raindrops, wet surfaces",
-  storm: (intensity) => intensity > 0.75 ? "violent thunderstorm, dark cumulonimbus clouds, forked lightning flashes, torrential rain, dramatic storm lighting" : "thunderstorm, dark storm clouds, distant lightning, driving rain",
-  snow: (intensity) => intensity > 0.72 ? "heavy snowfall, swirling blizzard flurries, frost-covered surfaces, wintry haze" : "falling snow, soft snowflakes, wintry atmosphere",
-  fog: (intensity) => intensity > 0.7 ? "dense volumetric fog, thick low mist, shrouded silhouettes" : "atmospheric fog, low-lying mist, soft haze"
-};
-var PALETTE_VISUAL_TAGS = {
-  dawn: "golden dawn lighting, warm sunrise horizon, soft morning glow",
-  day: "natural daylight, balanced sky illumination",
-  dusk: "warm dusk twilight, amber and violet sunset glow, long shadows",
-  night: "night scene, deep nocturnal shadows",
-  storm: "brooding slate-blue storm palette, high-contrast tempest lighting",
-  mist: "muted pearl-grey mist palette, soft diffused contrast",
-  snow: "crisp glacial blue-white palette, luminous wintry reflection"
-};
-var EXPOSURE_VISUAL_TAGS = {
-  outdoor: "outdoor setting, open sky",
-  sheltered: "sheltered under cover, semi-open overhang, weather visible beyond shelter",
-  indoor: "indoor interior setting, weather visible through windowpane, condensation on glass",
-  underground: "underground subterranean setting, cavern haze, floating dust motes"
-};
-var PHENOMENON_VISUAL_TAGS = {
-  none: "",
-  aurora: "aurora borealis, shimmering emerald and violet polar light ribbons in sky",
-  blossoms: "drifting cherry blossom petals, floating pink sakura petals in the air",
-  embers: "floating glowing embers, rising fiery cinders and warm sparks",
-  ashfall: "falling volcanic ash, drifting grey soot flakes, hazy ash sky",
-  fireflies: "glowing bioluminescent fireflies, soft drifting golden light motes",
-  sandstorm: "swirling sandstorm, blowing ochre dust haze, airborne desert grit"
-};
-function buildWeatherVisualTags(state) {
-  if (!state)
-    return "";
-  const exposure = state.exposure ?? "outdoor";
-  const phenomenon = state.phenomenon ?? "none";
-  const hour = parseHourFromTimeString(state.time);
-  const phase = resolveHudTimePhase(state.palette, hour);
-  const lunar = resolveLunarPhase(state.date, state.time);
-  const segments = [];
-  segments.push(EXPOSURE_VISUAL_TAGS[exposure]);
-  if (exposure !== "underground") {
-    segments.push(PALETTE_VISUAL_TAGS[state.palette]);
-    if (phase === "night" && (state.condition === "clear" || state.condition === "cloudy")) {
-      if (lunar.illumination >= 0.85) {
-        segments.push("full moon, bright silver moonlight");
-      } else if (lunar.illumination <= 0.12) {
-        segments.push("new moon, dark starlit sky");
-      } else {
-        segments.push(`${lunar.label.toLowerCase()}, soft moonlight`);
-      }
-    }
-    segments.push(CONDITION_VISUAL_TAGS[state.condition](state.intensity));
-  }
-  if (phenomenon !== "none") {
-    segments.push(PHENOMENON_VISUAL_TAGS[phenomenon]);
-  }
-  if (exposure !== "underground" && exposure !== "indoor") {
-    const windText = state.wind.trim().toLowerCase();
-    if (/hurricane|violent|gale|hard|strong|gust/.test(windText)) {
-      segments.push("strong wind, windswept motion");
-    } else if (/breezy|windy|steady/.test(windText)) {
-      segments.push("gentle wind drift");
-    }
-  }
-  if (state.season && exposure !== "underground") {
-    segments.push(`${state.season} season`);
-  }
-  return segments.filter(Boolean).join(", ");
-}
-
-// src/lumi-state.ts
-var LUMI_STATE_PROTOCOL = "lumi_state.v1";
-var LUMI_STATE_SCHEMA_VERSION = 1;
-var LUMI_WEATHER_STATE_ENDPOINT = "lumi_weather.state.current";
-function emptyLumiStateScene() {
-  return { locations: [], times: [], cast: [], objects: [], conditions: [], threads: [] };
-}
-function makeWeatherLumiStateSnapshot(chatId, state, revision, extensionVersion, generatedAt = Date.now()) {
-  const normalizedRevision = Math.max(0, Math.round(Number.isFinite(revision) ? revision : 0));
-  const scene = emptyLumiStateScene();
-  if (chatId && state) {
-    const provenance = {
-      extensionId: "lumi_weather",
-      method: state.source,
-      observedAt: state.updatedAt,
-      confidence: state.source === "manual" ? 1 : 0.9
-    };
-    scene.locations.push({
-      id: "scene-location",
-      subject: { kind: "scene" },
-      label: state.location,
-      provenance
-    });
-    scene.times.push({
-      id: "story-calendar",
-      subject: { kind: "scene" },
-      clock: "calendar",
-      date: state.date,
-      time: state.time,
-      day: null,
-      hour: null,
-      running: null,
-      timezone: null,
-      provenance
-    });
-    const lunar = resolveLunarPhase(state.date, state.time);
-    scene.conditions.push({
-      id: "scene-weather",
-      subject: { kind: "scene" },
-      kind: "weather",
-      label: state.condition,
-      attributes: {
-        summary: state.summary,
-        temperature: state.temperature,
-        intensity: state.intensity,
-        wind: state.wind,
-        windDirection: state.windDirection,
-        palette: state.palette,
-        season: state.season,
-        exposure: state.exposure ?? "outdoor",
-        phenomenon: state.phenomenon ?? "none",
-        lunarPhase: lunar.phase,
-        moonIllumination: lunar.illumination,
-        visualTags: buildWeatherVisualTags(state),
-        forecast: state.forecast.length > 0 ? serializeForecast(state.forecast) : null
-      },
-      provenance
-    });
-  }
-  return {
-    protocol: LUMI_STATE_PROTOCOL,
-    schemaVersion: LUMI_STATE_SCHEMA_VERSION,
-    source: {
-      extensionId: "lumi_weather",
-      extensionVersion,
-      endpoint: LUMI_WEATHER_STATE_ENDPOINT
-    },
-    chatId,
-    revision: chatId ? normalizedRevision : 0,
-    freshness: chatId && state ? "fresh" : "unavailable",
-    generatedAt,
-    updatedAt: state?.updatedAt ?? null,
-    visibility: "public",
-    state: scene
-  };
 }
 
 // src/tag-utils.ts
@@ -1146,17 +1247,594 @@ function hasSameStoryScene(left, right) {
   return left.location === right.location && left.date === right.date && left.time === right.time && left.condition === right.condition && left.summary === right.summary && left.temperature === right.temperature && left.intensity === right.intensity && left.wind === right.wind && left.windDirection === right.windDirection && left.palette === right.palette && left.season === right.season && left.seasonOverride === right.seasonOverride && (left.exposure ?? "outdoor") === (right.exposure ?? "outdoor") && (left.phenomenon ?? "none") === (right.phenomenon ?? "none") && left.source === right.source && hasSameForecast(left.forecast, right.forecast);
 }
 
+// src/world-config.ts
+var DAY_MS2 = 86400000;
+var MAX_LOCATION_MEMORY = 24;
+var DEFAULT_FANTASY_MONTHS = [
+  "Frostfall",
+  "Snowmelt",
+  "Rainseed",
+  "Blossomtide",
+  "Suncrest",
+  "Highsummer",
+  "Goldleaf",
+  "Harvestmoon",
+  "Emberfall",
+  "Duskveil",
+  "Deepchill",
+  "Starrest"
+];
+var DEFAULT_WORLD_CONFIG = {
+  latitude: DEFAULT_LATITUDE,
+  calendarMode: "gregorian",
+  calendarEraLabel: "",
+  dayCounterAnchorDate: null,
+  dayCounterStart: 1,
+  fantasyMonths: [...DEFAULT_FANTASY_MONTHS],
+  lunarCycleDays: Number(SYNODIC_MONTH_DAYS.toFixed(4)),
+  secondMoonEnabled: false,
+  secondMoonCycleDays: 13.5,
+  climateRule: ""
+};
+function isRecord2(value) {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+function parseFinite(value) {
+  if (typeof value === "number" && Number.isFinite(value))
+    return value;
+  if (typeof value === "string" && value.trim()) {
+    const n = Number(value.trim());
+    if (Number.isFinite(n))
+      return n;
+  }
+  return null;
+}
+function normalizeWorldConfig(input) {
+  const source = isRecord2(input) ? input : {};
+  const latitude = clamp(Math.round((parseFinite(source.latitude) ?? DEFAULT_WORLD_CONFIG.latitude) * 10) / 10, -89, 89);
+  const calendarMode = typeof source.calendarMode === "string" && WEATHER_CALENDAR_MODES.includes(source.calendarMode) ? source.calendarMode : DEFAULT_WORLD_CONFIG.calendarMode;
+  const calendarEraLabel = typeof source.calendarEraLabel === "string" ? source.calendarEraLabel.trim().replace(/\s+/g, " ").slice(0, 48) : "";
+  const rawAnchor = typeof source.dayCounterAnchorDate === "string" ? source.dayCounterAnchorDate.trim() : "";
+  const dayCounterAnchorDate = rawAnchor && isRealCalendarDate(rawAnchor) ? rawAnchor : null;
+  const dayCounterStart = Math.max(1, Math.round(clamp(parseFinite(source.dayCounterStart) ?? DEFAULT_WORLD_CONFIG.dayCounterStart, 1, 99999)));
+  let fantasyMonths = [...DEFAULT_FANTASY_MONTHS];
+  if (Array.isArray(source.fantasyMonths)) {
+    const cleaned = source.fantasyMonths.map((entry) => typeof entry === "string" ? entry.trim().replace(/\s+/g, " ").slice(0, 28) : "").filter(Boolean);
+    if (cleaned.length > 0) {
+      fantasyMonths = Array.from({ length: 12 }, (_, i) => cleaned[i % cleaned.length] ?? DEFAULT_FANTASY_MONTHS[i]);
+    }
+  } else if (typeof source.fantasyMonths === "string" && source.fantasyMonths.trim()) {
+    const parts = source.fantasyMonths.split(",").map((entry) => entry.trim().replace(/\s+/g, " ").slice(0, 28)).filter(Boolean);
+    if (parts.length > 0) {
+      fantasyMonths = Array.from({ length: 12 }, (_, i) => parts[i % parts.length] ?? DEFAULT_FANTASY_MONTHS[i]);
+    }
+  }
+  const lunarCycleDays = Number(clamp(parseFinite(source.lunarCycleDays) ?? DEFAULT_WORLD_CONFIG.lunarCycleDays, 4, 120).toFixed(4));
+  const secondMoonEnabled = typeof source.secondMoonEnabled === "boolean" ? source.secondMoonEnabled : DEFAULT_WORLD_CONFIG.secondMoonEnabled;
+  const secondMoonCycleDays = Number(clamp(parseFinite(source.secondMoonCycleDays) ?? DEFAULT_WORLD_CONFIG.secondMoonCycleDays, 4, 120).toFixed(4));
+  const climateRule = typeof source.climateRule === "string" ? source.climateRule.trim().replace(/\s+/g, " ").slice(0, 240) : "";
+  return {
+    latitude,
+    calendarMode,
+    calendarEraLabel,
+    dayCounterAnchorDate,
+    dayCounterStart,
+    fantasyMonths,
+    lunarCycleDays,
+    secondMoonEnabled,
+    secondMoonCycleDays,
+    climateRule
+  };
+}
+function diffCalendarDays(startDate, endDate) {
+  const startMs = parseStoryDateTime(startDate, "12:00 PM");
+  const endMs = parseStoryDateTime(endDate, "12:00 PM");
+  if (startMs === null || endMs === null)
+    return null;
+  return Math.round((endMs - startMs) / DAY_MS2);
+}
+function formatWorldDate(dateValue, config = DEFAULT_WORLD_CONFIG, fallbackAnchorDate) {
+  if (!isRealCalendarDate(dateValue))
+    return dateValue;
+  const match = dateValue.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match)
+    return dateValue;
+  const year = Number.parseInt(match[1], 10);
+  const monthIdx = Number.parseInt(match[2], 10) - 1;
+  const day = Number.parseInt(match[3], 10);
+  switch (config.calendarMode) {
+    case "day-counter": {
+      const anchor = config.dayCounterAnchorDate ?? (fallbackAnchorDate && isRealCalendarDate(fallbackAnchorDate) ? fallbackAnchorDate : dateValue);
+      const delta = diffCalendarDays(anchor, dateValue) ?? 0;
+      const dayNumber = Math.max(1, config.dayCounterStart + delta);
+      const prefix = config.calendarEraLabel ? `${config.calendarEraLabel} \xB7 ` : "";
+      return `${prefix}Day ${dayNumber}`;
+    }
+    case "fantasy": {
+      const monthName = config.fantasyMonths[monthIdx] ?? DEFAULT_FANTASY_MONTHS[monthIdx] ?? `Month ${monthIdx + 1}`;
+      const era = config.calendarEraLabel ? `, ${config.calendarEraLabel}` : "";
+      return `${day} ${monthName}${era}`;
+    }
+    case "stardate": {
+      const ts = parseStoryDateTime(dateValue, "12:00 PM");
+      const startOfYear = Date.UTC(year, 0, 1, 12, 0, 0);
+      const dayOfYear = ts !== null ? Math.max(0, Math.round((ts - startOfYear) / DAY_MS2)) : 0;
+      const frac = Math.floor(dayOfYear / 365 * 1000);
+      const prefix = config.calendarEraLabel || "SD";
+      return `${prefix} ${year}.${String(frac).padStart(3, "0")}`;
+    }
+    case "gregorian":
+    default: {
+      return config.calendarEraLabel ? `${dateValue} (${config.calendarEraLabel})` : dateValue;
+    }
+  }
+}
+function normalizeLocationKey(location) {
+  return location.trim().toLowerCase().replace(/\s+/g, " ");
+}
+var VALID_CONDITIONS = new Set(["clear", "cloudy", "rain", "storm", "snow", "fog"]);
+var VALID_PALETTES = new Set(["dawn", "day", "dusk", "night", "storm", "mist", "snow"]);
+function normalizeLocationMemory(input) {
+  if (!Array.isArray(input))
+    return [];
+  const deduped = new Map;
+  for (const raw of input) {
+    if (!isRecord2(raw))
+      continue;
+    const location = typeof raw.location === "string" ? raw.location.trim().replace(/\s+/g, " ").slice(0, 72) : "";
+    if (!location)
+      continue;
+    const key = normalizeLocationKey(location);
+    if (key === "story setting")
+      continue;
+    const condition = typeof raw.condition === "string" && VALID_CONDITIONS.has(raw.condition) ? raw.condition : "clear";
+    const palette = typeof raw.palette === "string" && VALID_PALETTES.has(raw.palette) ? raw.palette : "day";
+    const temperature = typeof raw.temperature === "string" && raw.temperature.trim() ? raw.temperature.trim().slice(0, 16) : "68F";
+    const lastVisitedDate = typeof raw.lastVisitedDate === "string" && isRealCalendarDate(raw.lastVisitedDate.trim()) ? raw.lastVisitedDate.trim() : "";
+    const visits = Math.max(1, Math.round(parseFinite(raw.visits) ?? 1));
+    deduped.set(key, {
+      location,
+      condition,
+      temperature,
+      palette,
+      exposure: normalizeExposure(raw.exposure, "outdoor"),
+      phenomenon: normalizePhenomenon(raw.phenomenon, "none"),
+      lastVisitedDate,
+      visits
+    });
+  }
+  return [...deduped.values()].slice(0, MAX_LOCATION_MEMORY);
+}
+function recordLocationClimate(existing, state) {
+  if (!state)
+    return existing;
+  const location = state.location.trim();
+  const key = normalizeLocationKey(location);
+  if (!location || key === "story setting")
+    return existing;
+  const next = [...existing];
+  const existingIdx = next.findIndex((entry) => normalizeLocationKey(entry.location) === key);
+  const prev = existingIdx >= 0 ? next[existingIdx] : null;
+  const updated = {
+    location,
+    condition: state.condition,
+    temperature: state.temperature,
+    palette: state.palette,
+    exposure: state.exposure ?? "outdoor",
+    phenomenon: state.phenomenon ?? "none",
+    lastVisitedDate: isRealCalendarDate(state.date) ? state.date : prev?.lastVisitedDate ?? "",
+    visits: prev ? prev.visits + (prev.lastVisitedDate !== state.date || prev.condition !== state.condition ? 1 : 0) : 1
+  };
+  if (existingIdx >= 0) {
+    next.splice(existingIdx, 1);
+  }
+  next.unshift(updated);
+  return next.slice(0, MAX_LOCATION_MEMORY);
+}
+function formatLocationMemoryHint(memory, limit = 8) {
+  if (memory.length === 0)
+    return "";
+  return memory.slice(0, limit).map((entry) => {
+    const phen = entry.phenomenon !== "none" ? `, ${entry.phenomenon}` : "";
+    return `${entry.location} (${entry.condition}, ${entry.temperature}, ${entry.exposure}${phen})`;
+  }).join("; ");
+}
+
+// src/almanac.ts
+function describeTransitionDelta(previous, current) {
+  if (!previous)
+    return "Initial scene";
+  const changes = [];
+  if (normalizeLocationKey(previous.location) !== normalizeLocationKey(current.location)) {
+    changes.push(`Moved to ${current.location}`);
+  }
+  if (previous.date !== current.date) {
+    const days = diffCalendarDays(previous.date, current.date);
+    if (days && days > 0)
+      changes.push(`+${days}d`);
+    else
+      changes.push(`Date \u2192 ${current.date}`);
+  } else if (previous.time !== current.time) {
+    changes.push(`Time \u2192 ${current.time}`);
+  }
+  if (previous.condition !== current.condition) {
+    changes.push(`${previous.condition} \u2192 ${current.condition}`);
+  }
+  if ((previous.exposure ?? "outdoor") !== (current.exposure ?? "outdoor")) {
+    changes.push(`${previous.exposure ?? "outdoor"} \u2192 ${current.exposure ?? "outdoor"}`);
+  }
+  if ((previous.phenomenon ?? "none") !== (current.phenomenon ?? "none")) {
+    const nextPhen = current.phenomenon ?? "none";
+    changes.push(nextPhen === "none" ? "Phenomenon cleared" : `Phenomenon: ${nextPhen}`);
+  }
+  if (previous.palette !== current.palette && previous.condition === current.condition) {
+    changes.push(`${previous.palette} \u2192 ${current.palette}`);
+  }
+  return changes.length > 0 ? changes.join(" \xB7 ") : "Scene update";
+}
+function isMeaningfullyDifferentForAlmanac(previous, current) {
+  if (!previous)
+    return true;
+  return normalizeLocationKey(previous.location) !== normalizeLocationKey(current.location) || previous.date !== current.date || previous.time !== current.time || previous.condition !== current.condition || previous.palette !== current.palette || (previous.exposure ?? "outdoor") !== (current.exposure ?? "outdoor") || (previous.phenomenon ?? "none") !== (current.phenomenon ?? "none") || previous.temperature !== current.temperature;
+}
+function buildWeatherAlmanac(messages, worldConfig = DEFAULT_WORLD_CONFIG, maxEntries = 60) {
+  const ordered = messages.map((message, originalIndex) => ({ message, originalIndex })).sort((left, right) => {
+    const leftIndex = Number.isFinite(left.message.index_in_chat) ? left.message.index_in_chat : left.originalIndex;
+    const rightIndex = Number.isFinite(right.message.index_in_chat) ? right.message.index_in_chat : right.originalIndex;
+    return leftIndex - rightIndex || left.originalIndex - right.originalIndex;
+  });
+  const rawEntries = [];
+  let running = null;
+  for (const { message, originalIndex } of ordered) {
+    const role = message.role ?? (message.is_user ? "user" : "assistant");
+    if (role !== "assistant")
+      continue;
+    let nextState = null;
+    const fromMetadata = extractMessageWeatherMetadata(message);
+    if (fromMetadata) {
+      const updatedAt = resolveMessageTimestamp(message) ?? fromMetadata.updatedAt;
+      nextState = { ...fromMetadata, updatedAt, source: "story" };
+    } else if (typeof message.content === "string") {
+      const tag = extractLastWeatherTag(message.content);
+      if (tag) {
+        const updatedAt = resolveMessageTimestamp(message) ?? Date.now();
+        nextState = { ...normalizeWeatherTag(tag.attrs, running), updatedAt };
+      }
+    }
+    if (!nextState)
+      continue;
+    running = nextState;
+    rawEntries.push({
+      messageId: message.id ?? null,
+      messageIndex: Number.isFinite(message.index_in_chat) ? message.index_in_chat : originalIndex,
+      state: nextState
+    });
+  }
+  const firstDate = rawEntries.find((e) => isRealCalendarDate(e.state.date))?.state.date ?? null;
+  const lastDate = [...rawEntries].reverse().find((e) => isRealCalendarDate(e.state.date))?.state.date ?? null;
+  const daysElapsed = firstDate && lastDate ? Math.max(0, diffCalendarDays(firstDate, lastDate) ?? 0) : 0;
+  const locationsSet = new Map;
+  const collapsed = [];
+  let prevKept = null;
+  for (const item of rawEntries) {
+    const locKey = normalizeLocationKey(item.state.location);
+    if (locKey && locKey !== "story setting" && !locationsSet.has(locKey)) {
+      locationsSet.set(locKey, item.state.location);
+    }
+    if (!isMeaningfullyDifferentForAlmanac(prevKept, item.state))
+      continue;
+    collapsed.push({
+      messageId: item.messageId,
+      messageIndex: item.messageIndex,
+      date: item.state.date,
+      displayDate: formatWorldDate(item.state.date, worldConfig, firstDate),
+      time: item.state.time,
+      location: item.state.location,
+      condition: item.state.condition,
+      summary: item.state.summary,
+      temperature: item.state.temperature,
+      palette: item.state.palette,
+      exposure: item.state.exposure ?? "outdoor",
+      phenomenon: item.state.phenomenon ?? "none",
+      deltaSummary: describeTransitionDelta(prevKept, item.state),
+      state: item.state
+    });
+    prevKept = item.state;
+  }
+  return {
+    entries: collapsed.slice(-Math.max(1, maxEntries)),
+    daysElapsed,
+    firstDate,
+    locationsVisited: [...locationsSet.values()]
+  };
+}
+
+// src/state-utils.ts
+function selectEffectiveWeatherState(storyState, manualState) {
+  return manualState ?? storyState;
+}
+
+// src/visual-tags.ts
+var CONDITION_VISUAL_TAGS = {
+  clear: (intensity) => intensity > 0.65 ? "crisp clear sky, vibrant atmospheric light" : "clear sky",
+  cloudy: (intensity) => intensity > 0.65 ? "heavy overcast sky, dense cloud cover, diffused light" : "partly cloudy sky, soft clouds",
+  rain: (intensity) => intensity > 0.72 ? "heavy rain, streaking raindrops, wet reflective surfaces, rain mist" : intensity < 0.35 ? "light drizzle, damp atmosphere, subtle raindrops" : "steady rain, falling raindrops, wet surfaces",
+  storm: (intensity) => intensity > 0.75 ? "violent thunderstorm, dark cumulonimbus clouds, forked lightning flashes, torrential rain, dramatic storm lighting" : "thunderstorm, dark storm clouds, distant lightning, driving rain",
+  snow: (intensity) => intensity > 0.72 ? "heavy snowfall, swirling blizzard flurries, frost-covered surfaces, wintry haze" : "falling snow, soft snowflakes, wintry atmosphere",
+  fog: (intensity) => intensity > 0.7 ? "dense volumetric fog, thick low mist, shrouded silhouettes" : "atmospheric fog, low-lying mist, soft haze"
+};
+var PALETTE_VISUAL_TAGS = {
+  dawn: "golden dawn lighting, warm sunrise horizon, soft morning glow",
+  day: "natural daylight, balanced sky illumination",
+  dusk: "warm dusk twilight, amber and violet sunset glow, long shadows",
+  night: "night scene, deep nocturnal shadows",
+  storm: "brooding slate-blue storm palette, high-contrast tempest lighting",
+  mist: "muted pearl-grey mist palette, soft diffused contrast",
+  snow: "crisp glacial blue-white palette, luminous wintry reflection"
+};
+var EXPOSURE_VISUAL_TAGS = {
+  outdoor: "outdoor setting, open sky",
+  sheltered: "sheltered under cover, semi-open overhang, weather visible beyond shelter",
+  indoor: "indoor interior setting, weather visible through windowpane, condensation on glass",
+  underground: "underground subterranean setting, cavern haze, floating dust motes",
+  underwater: "underwater submerged setting, shimmering ocean caustics, rising air bubbles, deep aquatic light",
+  vehicle: "inside moving vehicle cabin, weather streaking across side windowpane, motion blur outside"
+};
+var PHENOMENON_VISUAL_TAGS = {
+  none: "",
+  aurora: "aurora borealis, shimmering emerald and violet polar light ribbons in sky",
+  blossoms: "drifting cherry blossom petals, floating pink sakura petals in the air",
+  embers: "floating glowing embers, rising fiery cinders and warm sparks",
+  ashfall: "falling volcanic ash, drifting grey soot flakes, hazy ash sky",
+  fireflies: "glowing bioluminescent fireflies, soft drifting golden light motes",
+  sandstorm: "swirling sandstorm, blowing ochre dust haze, airborne desert grit",
+  "autumn-leaves": "drifting autumn maple leaves, tumbling crimson and golden foliage in the wind",
+  "meteor-shower": "meteor shower, bright shooting stars streaking across the night sky",
+  rainbow: "luminous prismatic rainbow arching through atmospheric mist",
+  eclipse: "total solar eclipse, dark occulted sun ringed by blazing corona light, eerie twilight",
+  "blood-moon": "crimson blood moon, scarlet lunar eclipse glow, moody red nocturnal light",
+  "heat-haze": "shimmering heat haze, warm refractive horizon mirage, scorching atmospheric glare",
+  hail: "driving hailstorm, icy translucent hail pellets bouncing on wet surfaces"
+};
+function buildWeatherVisualTags(state) {
+  if (!state)
+    return "";
+  const exposure = state.exposure ?? "outdoor";
+  const phenomenon = state.phenomenon ?? "none";
+  const hour = parseHourFromTimeString(state.time);
+  const phase = resolveHudTimePhase(state.palette, hour);
+  const lunar = resolveLunarPhase(state.date, state.time);
+  const segments = [];
+  segments.push(EXPOSURE_VISUAL_TAGS[exposure]);
+  if (exposure !== "underground" && exposure !== "underwater") {
+    segments.push(PALETTE_VISUAL_TAGS[state.palette]);
+    if (phase === "night" && (state.condition === "clear" || state.condition === "cloudy")) {
+      if (phenomenon === "blood-moon") {
+        segments.push("blood moon, crimson lunar glow");
+      } else if (lunar.illumination >= 0.85) {
+        segments.push("full moon, bright silver moonlight");
+      } else if (lunar.illumination <= 0.12) {
+        segments.push("new moon, dark starlit sky");
+      } else {
+        segments.push(`${lunar.label.toLowerCase()}, soft moonlight`);
+      }
+    }
+    segments.push(CONDITION_VISUAL_TAGS[state.condition](state.intensity));
+  }
+  if (phenomenon !== "none") {
+    segments.push(PHENOMENON_VISUAL_TAGS[phenomenon]);
+  }
+  if (exposure !== "underground" && exposure !== "indoor" && exposure !== "underwater" && exposure !== "vehicle") {
+    const windText = state.wind.trim().toLowerCase();
+    if (/hurricane|violent|gale|hard|strong|gust/.test(windText)) {
+      segments.push("strong wind, windswept motion");
+    } else if (/breezy|windy|steady/.test(windText)) {
+      segments.push("gentle wind drift");
+    }
+  }
+  if (state.season && exposure !== "underground" && exposure !== "underwater") {
+    segments.push(`${state.season} season`);
+  }
+  return segments.filter(Boolean).join(", ");
+}
+
+// src/lumi-state.ts
+var LUMI_STATE_PROTOCOL = "lumi_state.v1";
+var LUMI_STATE_SCHEMA_VERSION = 1;
+var LUMI_WEATHER_STATE_ENDPOINT = "lumi_weather.state.current";
+function emptyLumiStateScene() {
+  return { locations: [], times: [], cast: [], objects: [], conditions: [], threads: [] };
+}
+function makeWeatherLumiStateSnapshot(chatId, state, revision, extensionVersion, generatedAt = Date.now(), worldConfig = DEFAULT_WORLD_CONFIG, daysElapsed = 0, firstStoryDate) {
+  const normalizedRevision = Math.max(0, Math.round(Number.isFinite(revision) ? revision : 0));
+  const scene = emptyLumiStateScene();
+  if (chatId && state) {
+    const provenance = {
+      extensionId: "lumi_weather",
+      method: state.source,
+      observedAt: state.updatedAt,
+      confidence: state.source === "manual" ? 1 : 0.9
+    };
+    scene.locations.push({
+      id: "scene-location",
+      subject: { kind: "scene" },
+      label: state.location,
+      provenance
+    });
+    scene.times.push({
+      id: "story-calendar",
+      subject: { kind: "scene" },
+      clock: worldConfig.calendarMode === "gregorian" ? "calendar" : worldConfig.calendarMode,
+      date: state.date,
+      time: state.time,
+      day: daysElapsed > 0 ? daysElapsed + 1 : null,
+      hour: null,
+      running: null,
+      timezone: null,
+      provenance
+    });
+    const lunar = resolveLunarPhase(state.date, state.time, worldConfig.lunarCycleDays);
+    const arc = resolveSolarArc(state.date, state.time, worldConfig.latitude);
+    const displayDate = formatWorldDate(state.date, worldConfig, firstStoryDate);
+    scene.conditions.push({
+      id: "scene-weather",
+      subject: { kind: "scene" },
+      kind: "weather",
+      label: state.condition,
+      attributes: {
+        summary: state.summary,
+        temperature: state.temperature,
+        intensity: state.intensity,
+        wind: state.wind,
+        windDirection: state.windDirection,
+        palette: state.palette,
+        season: state.season,
+        exposure: state.exposure ?? "outdoor",
+        phenomenon: state.phenomenon ?? "none",
+        lunarPhase: lunar.phase,
+        moonIllumination: lunar.illumination,
+        visualTags: buildWeatherVisualTags(state),
+        displayDate,
+        calendarMode: worldConfig.calendarMode,
+        latitude: worldConfig.latitude,
+        sunrise: formatSolarHour(arc.sunriseHour, arc.polar),
+        sunset: formatSolarHour(arc.sunsetHour, arc.polar),
+        daysElapsed,
+        forecast: state.forecast.length > 0 ? serializeForecast(state.forecast) : null
+      },
+      provenance
+    });
+  }
+  return {
+    protocol: LUMI_STATE_PROTOCOL,
+    schemaVersion: LUMI_STATE_SCHEMA_VERSION,
+    source: {
+      extensionId: "lumi_weather",
+      extensionVersion,
+      endpoint: LUMI_WEATHER_STATE_ENDPOINT
+    },
+    chatId,
+    revision: chatId ? normalizedRevision : 0,
+    freshness: chatId && state ? "fresh" : "unavailable",
+    generatedAt,
+    updatedAt: state?.updatedAt ?? null,
+    visibility: "public",
+    state: scene
+  };
+}
+
 // src/weather-prompt.ts
 function buildWeatherTagExample() {
   return '<weather-state location="Example Location" date="2026-01-15" time="3:00 PM" condition="rain" summary="Steady afternoon rain" temperature="60F" intensity="0.65" wind="breezy" windDirection="west" palette="storm" season="winter" exposure="outdoor" phenomenon="none" forecast="2026-01-16: rain, 58F, lingering showers | 2026-01-17: cloudy, 56F, cool overcast skies | 2026-01-18: clear, 57F, mild winter sunshine"></weather-state>';
 }
-function summarizeWeatherState(state, includeTagHint = true) {
+function buildSensoryCues(current, previous, worldConfig = DEFAULT_WORLD_CONFIG) {
+  if (!current)
+    return "";
+  const cues = [];
+  const exposure = current.exposure ?? "outdoor";
+  const phenomenon = current.phenomenon ?? "none";
+  if (previous) {
+    const shifts = [];
+    if (normalizeLocationKey(previous.location) !== normalizeLocationKey(current.location)) {
+      shifts.push(`location moved to ${current.location}`);
+    }
+    if (previous.condition !== current.condition) {
+      shifts.push(`weather shifted from ${previous.condition} to ${current.condition}`);
+    } else if (Math.abs(current.intensity - previous.intensity) >= 0.25) {
+      shifts.push(current.intensity > previous.intensity ? `${current.condition} intensified` : `${current.condition} eased`);
+    }
+    if ((previous.exposure ?? "outdoor") !== exposure) {
+      shifts.push(`moved from ${previous.exposure ?? "outdoor"} to ${exposure}`);
+    }
+    if ((previous.phenomenon ?? "none") !== phenomenon) {
+      shifts.push(phenomenon === "none" ? `${previous.phenomenon} subsided` : `${phenomenon} began`);
+    }
+    if (previous.palette !== current.palette && previous.condition === current.condition) {
+      shifts.push(`light shifted from ${previous.palette} to ${current.palette}`);
+    }
+    if (shifts.length > 0) {
+      cues.push(`Recent shift: ${shifts.join("; ")}.`);
+    }
+  }
+  const sensory = [];
+  if (exposure === "underwater") {
+    sensory.push("submerged beneath shimmering water with muted acoustics and drifting currents");
+  } else if (exposure === "underground") {
+    sensory.push("sheltered underground where surface sky and precipitation are unseen");
+  } else if (exposure === "vehicle") {
+    if (current.condition === "rain" || current.condition === "storm") {
+      sensory.push("rain streaks horizontally across the moving cabin windows");
+    } else if (current.condition === "snow") {
+      sensory.push("snow sweeps past the moving cabin glass");
+    } else {
+      sensory.push("passing landscape visible through the cabin windows");
+    }
+  } else if (exposure === "indoor") {
+    if (current.condition === "rain" || current.condition === "storm") {
+      sensory.push("rain beads on the windowpanes with muffled weather outside");
+    } else if (current.condition === "snow") {
+      sensory.push("frost rims the glass while snowfall drifts outside");
+    } else if (current.condition === "fog") {
+      sensory.push("fog shrouds the view beyond the windows");
+    }
+  } else {
+    if (current.condition === "fog" && current.intensity >= 0.55) {
+      sensory.push("visibility is reduced in thick fog");
+    } else if (current.condition === "storm") {
+      sensory.push("heavy storm gusts, driving rain, and intermittent lightning");
+    } else if (current.condition === "snow" && current.intensity >= 0.65) {
+      sensory.push("thick snowfall chills the air and softens distant silhouettes");
+    }
+  }
+  if (phenomenon === "autumn-leaves")
+    sensory.push("crimson and amber leaves tumble on the breeze");
+  else if (phenomenon === "blossoms")
+    sensory.push("blossom petals drift through the air");
+  else if (phenomenon === "aurora")
+    sensory.push("luminous aurora ribbons shimmer overhead");
+  else if (phenomenon === "meteor-shower")
+    sensory.push("occasional shooting stars streak across the night sky");
+  else if (phenomenon === "rainbow")
+    sensory.push("a rainbow arches faintly through the clearing mist");
+  else if (phenomenon === "eclipse")
+    sensory.push("eerie eclipse twilight dims the sky beneath a glowing solar corona");
+  else if (phenomenon === "blood-moon")
+    sensory.push("a crimson blood moon casts an eerie scarlet glow");
+  else if (phenomenon === "heat-haze")
+    sensory.push("radiant heat shimmers across the horizon");
+  else if (phenomenon === "hail")
+    sensory.push("icy hail pellets clatter sharply against surfaces");
+  else if (phenomenon === "embers")
+    sensory.push("glowing embers rise through the air");
+  else if (phenomenon === "ashfall")
+    sensory.push("pale volcanic ash drifts down through hazy air");
+  else if (phenomenon === "fireflies")
+    sensory.push("softly glowing fireflies weave through the air");
+  else if (phenomenon === "sandstorm")
+    sensory.push("blowing grit and ochre dust choke visibility");
+  if (exposure !== "underground" && exposure !== "underwater" && current.palette === "night" && (current.condition === "clear" || current.condition === "cloudy") && phenomenon !== "blood-moon") {
+    const lunar = resolveLunarPhase(current.date, current.time, worldConfig.lunarCycleDays);
+    if (lunar.illumination >= 0.85) {
+      sensory.push("bright full moonlight illuminates the night");
+    } else if (lunar.illumination <= 0.1) {
+      sensory.push("moonless starlight leaves shadows deep");
+    }
+  }
+  if (sensory.length > 0) {
+    cues.push(`Sensory cues: ${sensory.join("; ")}.`);
+  }
+  return cues.join(" ");
+}
+function summarizeWeatherState(state, includeTagHint = true, worldConfig = DEFAULT_WORLD_CONFIG, firstStoryDate) {
   if (!state)
     return "No saved weather state yet.";
-  const lunar = resolveLunarPhase(state.date, state.time);
+  const lunar = resolveLunarPhase(state.date, state.time, worldConfig.lunarCycleDays);
+  const arc = resolveSolarArc(state.date, state.time, worldConfig.latitude);
+  const displayDate = formatWorldDate(state.date, worldConfig, firstStoryDate);
+  const dateLabel = displayDate !== state.date ? `${displayDate} (${state.date})` : state.date;
   const lines = [
     `Location: ${state.location}`,
-    `Date: ${state.date}`,
+    `Date: ${dateLabel}`,
     `Time: ${state.time}`,
     `Condition: ${state.condition}`,
     `Summary: ${state.summary}`,
@@ -1170,10 +1848,20 @@ function summarizeWeatherState(state, includeTagHint = true) {
     `Phenomenon: ${state.phenomenon ?? "none"}`,
     `Lunar phase: ${lunar.label} (${Math.round(lunar.illumination * 100)}% illuminated)`
   ];
+  if (worldConfig.secondMoonEnabled) {
+    const moon2 = resolveLunarPhase(state.date, state.time, worldConfig.secondMoonCycleDays, 4.2);
+    lines.push(`Second moon: ${moon2.label} (${Math.round(moon2.illumination * 100)}%)`);
+  }
+  if (arc.polar === "day" || arc.polar === "night") {
+    lines.push(`Solar cycle: ${arc.polar === "day" ? "Polar day (midnight sun)" : "Polar night"}`);
+  }
   if (state.forecast.length > 0) {
     lines.push(`Forecast: ${state.forecast.map(formatForecastEntry).join(" | ")}`);
   } else if (includeTagHint) {
     lines.push("Forecast: Not set yet; create a near-term outlook in the next tag.");
+  }
+  if (worldConfig.climateRule) {
+    lines.push(`World climate: ${worldConfig.climateRule}`);
   }
   return lines.join(" | ");
 }
@@ -1200,8 +1888,8 @@ function buildTrackerMacro() {
     "Use location, date, time, condition, summary, temperature, intensity, wind, windDirection, palette, and forecast.",
     "windDirection is where the wind comes from and must be one of: none, north, northeast, east, southeast, south, southwest, west, northwest.",
     "season is optional and, when present, is one of: spring, summer, autumn, winter.",
-    "exposure is optional (outdoor, sheltered, indoor, underground) and tracks whether the active scene is in open air, under cover/porch/canopy, inside a building looking through windows, or underground.",
-    "phenomenon is optional (none, aurora, blossoms, embers, ashfall, fireflies, sandstorm) for special atmospheric effects.",
+    "exposure is optional (outdoor, sheltered, indoor, underground, underwater, vehicle) and tracks whether the active scene is in open air, under cover/porch/canopy, inside a building looking through windows, underground, submerged underwater, or inside a moving vehicle.",
+    `phenomenon is optional (${WEATHER_PHENOMENA.join(", ")}) for special atmospheric effects.`,
     "Include a non-empty forecast attribute in every weather-state tag, even when the visible narrative does not discuss future weather.",
     "Project the next three story calendar days by default, with at most five future days total. Use real YYYY-MM-DD calendar dates strictly after the date in this tag, in chronological order with no duplicate days.",
     "Separate forecast entries with a pipe and format each as date: condition, temperature, summary. Include a supported condition, a temperature with an F or C suffix, and a brief summary for each day; keep the scene's temperature unit.",
@@ -1218,37 +1906,58 @@ function buildTrackerMacro() {
 function buildStaticStateMacro() {
   return "Use the most recent assistant weather-state tag in chat history as the current scene reference.";
 }
-function buildPromptInstruction() {
-  return [
+function buildPromptInstruction(worldConfig) {
+  const lines = [
     "[LumiWeather HUD]",
     "Keep the visible reply natural and in-character.",
     buildTrackerMacro(),
     "Use the most recent assistant weather-state tag in chat history as the current scene reference.",
     "If a [LumiWeather Current Scene] reference is supplied after history, use it instead; it restores missing state or a manual override.",
     "If neither exists, establish the initial scene from the narrative."
-  ].join(`
+  ];
+  if (worldConfig?.climateRule) {
+    lines.push(`World climate rule (always respect this): ${worldConfig.climateRule}`);
+  }
+  if (worldConfig && worldConfig.latitude < 0) {
+    lines.push(`Hemisphere note: Southern Hemisphere (latitude ${worldConfig.latitude}\xB0); December-February is summer and June-August is winter.`);
+  }
+  return lines.join(`
 `);
 }
-function buildSceneInstruction(state) {
-  return [
+function buildSceneInstruction(state, options) {
+  const worldConfig = options?.worldConfig ?? DEFAULT_WORLD_CONFIG;
+  const lines = [
     "[LumiWeather Current Scene]",
-    `Current scene: ${summarizeWeatherState(state)}`
-  ].join(`
+    `Current scene: ${summarizeWeatherState(state, true, worldConfig, options?.firstStoryDate)}`
+  ];
+  if (options?.includeSensoryCues && state) {
+    const cues = buildSensoryCues(state, options.previousState, worldConfig);
+    if (cues)
+      lines.push(cues);
+  }
+  return lines.join(`
 `);
 }
-function buildReadOnlySceneInstruction(state) {
-  return [
+function buildReadOnlySceneInstruction(state, options) {
+  const worldConfig = options?.worldConfig ?? DEFAULT_WORLD_CONFIG;
+  const lines = [
     "[LumiWeather Current Scene]",
-    `Current scene: ${summarizeWeatherState(state, false)}`,
-    "Use this as natural environmental continuity; do not emit weather tags or meta-commentary."
-  ].join(`
+    `Current scene: ${summarizeWeatherState(state, false, worldConfig, options?.firstStoryDate)}`
+  ];
+  if (options?.includeSensoryCues !== false) {
+    const cues = buildSensoryCues(state, options?.previousState, worldConfig);
+    if (cues)
+      lines.push(cues);
+  }
+  lines.push("Use this as natural environmental continuity; do not emit weather tags or meta-commentary.");
+  return lines.join(`
 `);
 }
 
 // src/prompt-injection.ts
 var WEATHER_INSTRUCTIONS_BREAKDOWN_NAME = "LumiWeather \u2014 Instructions";
 var WEATHER_BREAKDOWN_NAME = "LumiWeather \u2014 Scene State";
-function injectWeatherSceneState(messages, state) {
+function injectWeatherSceneState(messages, state, options) {
   const nextMessages = [...messages];
   if (!state) {
     return { messages: nextMessages, breakdown: [] };
@@ -1260,7 +1969,7 @@ function injectWeatherSceneState(messages, state) {
   }
   nextMessages.splice(insertIndex, 0, {
     role: "system",
-    content: buildReadOnlySceneInstruction(state)
+    content: buildReadOnlySceneInstruction(state, options)
   });
   return {
     messages: nextMessages,
@@ -1280,7 +1989,7 @@ function latestHistoryTag(messages) {
   }
   return null;
 }
-function injectWeatherInstruction(messages, instruction, state) {
+function injectWeatherInstruction(messages, instruction, state, options) {
   const firstSystemIndex = messages.findIndex((message) => message.role === "system");
   const messageIndex = firstSystemIndex >= 0 ? firstSystemIndex + 1 : 0;
   const nextMessages = [...messages];
@@ -1289,12 +1998,38 @@ function injectWeatherInstruction(messages, instruction, state) {
   const tag = latestHistoryTag(messages);
   if (state && (state.source === "manual" || !tag || !hasSameStoryScene(normalizeWeatherTag(tag.attrs, state), state))) {
     breakdown.push({ messageIndex: nextMessages.length, name: WEATHER_BREAKDOWN_NAME });
-    nextMessages.push({ role: "system", content: buildSceneInstruction(state) });
+    nextMessages.push({ role: "system", content: buildSceneInstruction(state, options) });
   }
   return { messages: nextMessages, breakdown };
 }
 
 // src/sidecar-extractor.ts
+var SMART_SCENE_CUE_REGEX = /\b(morning|dawn|sunrise|noon|midday|afternoon|evening|dusk|sunset|night|midnight|tomorrow|yesterday|next day|hours? later|minutes? later|days? later|weeks? later|slept|woke|waking|rain|raining|storm|thunder|lightning|snow|snowing|fog|mist|wind|gale|breeze|hail|cloud|clouds|sunny|clear sky|sunlight|moonlight|moon|eclipse|aurora|blossom|petals|leaves|embers|ash|fireflies|sandstorm|meteor|rainbow|heat|cold|freezing|warm|chilly|outside|outdoors|inside|indoors|porch|balcony|canopy|cave|cavern|dungeon|underground|underwater|diving|submerged|train|carriage|car|ship|cabin|window|stepped out|stepped inside|walked into|arrived|reached|travel|departed|left the)\b/i;
+function shouldRunSidecarExtraction(input) {
+  if (input.force)
+    return true;
+  if (input.mode === "manual-only")
+    return false;
+  if (!input.hasExistingState)
+    return true;
+  if (input.mode === "every-turn")
+    return true;
+  if (input.mode === "every-n-turns") {
+    const interval = Math.max(2, Math.floor(input.intervalTurns || 2));
+    return input.assistantTurnsSinceLastSnapshot >= interval;
+  }
+  const assistantClean = stripWeatherStateTags(input.latestAssistantContent).trim();
+  const userClean = stripWeatherStateTags(input.latestUserContent ?? "").trim();
+  const combined = `${userClean}
+${assistantClean}`;
+  if (SMART_SCENE_CUE_REGEX.test(combined))
+    return true;
+  if (assistantClean.length >= 240)
+    return true;
+  if (input.assistantTurnsSinceLastSnapshot >= 4)
+    return true;
+  return false;
+}
 var MAX_TURN_CHARS = 2400;
 function truncateTurnText(text, maxChars = MAX_TURN_CHARS) {
   const cleaned = stripWeatherStateTags(text).trim();
@@ -1318,7 +2053,8 @@ function buildSidecarSystemPrompt() {
     "- Treat date and time as story continuity, NOT real-world wall-clock time. Brief dialogue or quick actions keep the exact same time; only advance time for narrated waits, travel, sleep, or explicit time skips.",
     "- When no previous state exists, establish a plausible initial scene (location, date, time, condition, summary, temperature, intensity, wind, windDirection, palette, season, exposure, phenomenon, forecast) grounded in the narrative.",
     "- Always maintain a 3-day fictional forecast (up to 5 days) with real YYYY-MM-DD dates strictly after the current date, keeping existing future forecast entries unchanged unless the story alters them and rolling past days off when the date advances.",
-    "- Track exposure carefully: outdoor (open air), sheltered (porch/canopy/awning/veranda), indoor (inside a building/room/vehicle), underground (cave/dungeon/cellar/tunnel).",
+    "- When the story date advances into a date already listed in the previous forecast, honor that forecasted condition, temperature, and summary unless the narrative explicitly establishes different weather.",
+    "- Track exposure carefully: outdoor (open air), sheltered (porch/canopy/awning/veranda), indoor (inside a building/room), underground (cave/dungeon/cellar/tunnel), underwater (submerged/diving/reef), vehicle (inside a moving train/car/carriage/airship looking through windows).",
     "",
     "JSON schema (omit unchanged fields if returning a delta, or include all fields):",
     "{",
@@ -1360,7 +2096,9 @@ function serializePreviousState(state) {
     forecast: state.forecast.map((entry) => formatForecastEntry(entry))
   });
 }
-function buildSidecarExtractionMessages(previousState, recentTurns) {
+function buildSidecarExtractionMessages(previousState, recentTurns, options) {
+  const worldConfig = options?.worldConfig ?? DEFAULT_WORLD_CONFIG;
+  const locationMemory = options?.locationMemory ?? [];
   const formattedTurns = recentTurns.map((turn) => {
     const text = truncateTurnText(turn.content);
     if (!text)
@@ -1369,21 +2107,35 @@ function buildSidecarExtractionMessages(previousState, recentTurns) {
     return `[${speaker} (${turn.role})]
 ${text}`;
   }).filter((entry) => entry !== null);
-  const userContent = [
-    `Previous scene state:
-${serializePreviousState(previousState)}`,
-    "",
-    "Latest story excerpt:",
-    formattedTurns.length > 0 ? formattedTurns.join(`
+  const worldContextLines = [];
+  if (worldConfig.climateRule) {
+    worldContextLines.push(`World climate rule (always obey): ${worldConfig.climateRule}`);
+  }
+  if (worldConfig.latitude < 0) {
+    worldContextLines.push(`Hemisphere: Southern Hemisphere (${worldConfig.latitude}\xB0); Dec-Feb is summer and Jun-Aug is winter.`);
+  } else if (Math.abs(worldConfig.latitude) >= 66) {
+    worldContextLines.push(`Latitude: Polar region (${worldConfig.latitude}\xB0); expect polar day/night extremes by season.`);
+  }
+  const memoryHint = formatLocationMemoryHint(locationMemory);
+  if (memoryHint) {
+    worldContextLines.push(`Remembered locations in this chat: ${memoryHint}`);
+  }
+  const sections = [`Previous scene state:
+${serializePreviousState(previousState)}`];
+  if (worldContextLines.length > 0) {
+    sections.push(`World context:
+${worldContextLines.join(`
+`)}`);
+  }
+  sections.push(`Latest story excerpt:
+${formattedTurns.length > 0 ? formattedTurns.join(`
 
-`) : "(empty)",
-    "",
-    "Return ONLY the JSON object."
-  ].join(`
-`);
+`) : "(empty)"}`, "Return ONLY the JSON object.");
   return [
     { role: "system", content: buildSidecarSystemPrompt() },
-    { role: "user", content: userContent }
+    { role: "user", content: sections.join(`
+
+`) }
   ];
 }
 function flattenContent(value) {
@@ -1480,7 +2232,7 @@ function extractJsonObject(rawText) {
   }
   return null;
 }
-function parseSidecarExtractionResponse(rawResponse, previousState, updatedAt = Date.now()) {
+function parseSidecarExtractionResponse(rawResponse, previousState, updatedAt = Date.now(), latitude) {
   const text = extractTextFromGenerationResult(rawResponse);
   if (!text)
     return null;
@@ -1503,10 +2255,12 @@ function parseSidecarExtractionResponse(rawResponse, previousState, updatedAt = 
   if (Object.keys(cleaned).length === 0) {
     return previousState ? { ...previousState, updatedAt, source: "story" } : null;
   }
-  const normalized = normalizeWeatherState({ ...cleaned, updatedAt, source: "story" }, previousState);
-  const derived = seasonFromStoryDate(normalized.date, normalized.time);
+  const normalized = normalizeWeatherState({ ...cleaned, updatedAt, source: "story" }, previousState, latitude);
+  const derived = seasonFromStoryDate(normalized.date, normalized.time, latitude);
   if (normalized.seasonOverride && normalized.seasonOverride === derived && !previousState?.seasonOverride) {
     normalized.seasonOverride = null;
+  } else if (!normalized.seasonOverride && derived) {
+    normalized.season = derived;
   }
   return normalized;
 }
@@ -1525,8 +2279,172 @@ function buildTagDedupeKey(attrs) {
   return JSON.stringify(normalized);
 }
 
+// src/time-stepper.ts
+var MINUTE_MS = 60000;
+var HOUR_MS = 60 * MINUTE_MS;
+var DAY_MS3 = 24 * HOUR_MS;
+function deriveSteppedPalette(condition, dateValue, timeValue, latitude) {
+  if (condition === "storm")
+    return "storm";
+  if (condition === "fog")
+    return "mist";
+  if (condition === "snow")
+    return "snow";
+  return resolveSolarArc(dateValue, timeValue, latitude).phase;
+}
+function defaultSummaryForCondition(condition) {
+  switch (condition) {
+    case "cloudy":
+      return "Overcast skies";
+    case "rain":
+      return "Steady rain";
+    case "storm":
+      return "Rolling thunderstorm";
+    case "snow":
+      return "Falling snow";
+    case "fog":
+      return "Low-lying fog";
+    case "clear":
+    default:
+      return "Clear skies";
+  }
+}
+function defaultIntensityForCondition(condition, fallback) {
+  switch (condition) {
+    case "storm":
+      return 0.88;
+    case "rain":
+      return 0.68;
+    case "snow":
+      return 0.65;
+    case "fog":
+      return 0.62;
+    case "cloudy":
+      return 0.52;
+    case "clear":
+    default:
+      return Math.min(0.45, Math.max(0.25, fallback));
+  }
+}
+function rollForecastForward(forecast, newDate, activeCondition, activeTemperature, activeSummary) {
+  const kept = forecast.filter((entry) => isRealCalendarDate(entry.date) && entry.date > newDate).sort((a, b) => a.date.localeCompare(b.date));
+  if (kept.length >= 3 || !isRealCalendarDate(newDate)) {
+    return kept.slice(0, MAX_FORECAST_DAYS);
+  }
+  const baseMs = parseStoryDateTime(newDate, "12:00 PM");
+  if (baseMs === null)
+    return kept;
+  const existingDates = new Set(kept.map((entry) => entry.date));
+  const lastKnown = kept[kept.length - 1];
+  const result = [...kept];
+  for (let offset = 1;offset <= 5 && result.length < 3; offset += 1) {
+    const candidateDate = formatUtcDate(baseMs + offset * DAY_MS3);
+    if (existingDates.has(candidateDate))
+      continue;
+    existingDates.add(candidateDate);
+    result.push({
+      date: candidateDate,
+      condition: lastKnown?.condition ?? activeCondition,
+      temperature: lastKnown?.temperature || activeTemperature,
+      summary: lastKnown?.summary || activeSummary || defaultSummaryForCondition(activeCondition)
+    });
+  }
+  return result.sort((a, b) => a.date.localeCompare(b.date)).slice(0, MAX_FORECAST_DAYS);
+}
+function advanceWeatherStateByStep(state, step, worldConfig = DEFAULT_WORLD_CONFIG, now = Date.now()) {
+  const currentMs = parseStoryDateTime(state.date, state.time) ?? parseStoryDateTime(state.date, "12:00 PM") ?? now;
+  const arc = resolveSolarArc(state.date, state.time, worldConfig.latitude);
+  let nextMs = currentMs;
+  switch (step) {
+    case "+15m":
+      nextMs = currentMs + 15 * MINUTE_MS;
+      break;
+    case "+1h":
+      nextMs = currentMs + HOUR_MS;
+      break;
+    case "+6h":
+      nextMs = currentMs + 6 * HOUR_MS;
+      break;
+    case "next-day":
+      nextMs = currentMs + DAY_MS3;
+      break;
+    case "next-dawn": {
+      const dawnHour = arc.sunriseHour !== null ? arc.sunriseHour : 6.5;
+      const d = new Date(currentMs);
+      const currentHour = d.getUTCHours() + d.getUTCMinutes() / 60;
+      const targetDayStart = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 0, 0, 0);
+      const targetOffsetMs = Math.round(dawnHour * HOUR_MS);
+      nextMs = currentHour < dawnHour - 0.15 ? targetDayStart + targetOffsetMs : targetDayStart + DAY_MS3 + targetOffsetMs;
+      break;
+    }
+  }
+  const nextDate = formatUtcDate(nextMs);
+  const nextTime = formatUtcTime(nextMs);
+  const dateChanged = nextDate !== state.date;
+  let nextCondition = state.condition;
+  let nextTemp = state.temperature;
+  let nextSummary = state.summary;
+  let nextIntensity = state.intensity;
+  if (dateChanged) {
+    const matchedForecast = state.forecast.find((entry) => entry.date === nextDate);
+    if (matchedForecast) {
+      nextCondition = matchedForecast.condition;
+      if (matchedForecast.temperature)
+        nextTemp = matchedForecast.temperature;
+      if (matchedForecast.summary)
+        nextSummary = matchedForecast.summary;
+      nextIntensity = defaultIntensityForCondition(matchedForecast.condition, state.intensity);
+    }
+  }
+  const nextPalette = deriveSteppedPalette(nextCondition, nextDate, nextTime, worldConfig.latitude);
+  const derivedSeason = seasonFromStoryDate(nextDate, nextTime, worldConfig.latitude);
+  const nextForecast = dateChanged ? rollForecastForward(state.forecast, nextDate, nextCondition, nextTemp, nextSummary) : state.forecast;
+  return normalizeWeatherState({
+    ...state,
+    date: nextDate,
+    time: nextTime,
+    condition: nextCondition,
+    temperature: nextTemp,
+    summary: nextSummary,
+    intensity: nextIntensity,
+    palette: nextPalette,
+    season: state.seasonOverride ?? derivedSeason ?? state.season,
+    seasonOverride: state.seasonOverride ?? null,
+    forecast: nextForecast,
+    updatedAt: now,
+    source: "manual"
+  }, state, worldConfig.latitude);
+}
+function applyForecastDayToState(state, entry, worldConfig = DEFAULT_WORLD_CONFIG, now = Date.now()) {
+  if (!isRealCalendarDate(entry.date))
+    return state;
+  const targetTime = parseStoryDateTime(entry.date, state.time) !== null ? state.time : "9:00 AM";
+  const nextCondition = entry.condition;
+  const nextTemp = entry.temperature || state.temperature;
+  const nextSummary = entry.summary || defaultSummaryForCondition(nextCondition);
+  const nextIntensity = defaultIntensityForCondition(nextCondition, state.intensity);
+  const nextPalette = deriveSteppedPalette(nextCondition, entry.date, targetTime, worldConfig.latitude);
+  const derivedSeason = seasonFromStoryDate(entry.date, targetTime, worldConfig.latitude);
+  const nextForecast = rollForecastForward(state.forecast, entry.date, nextCondition, nextTemp, nextSummary);
+  return normalizeWeatherState({
+    ...state,
+    date: entry.date,
+    time: targetTime,
+    condition: nextCondition,
+    temperature: nextTemp,
+    summary: nextSummary,
+    intensity: nextIntensity,
+    palette: nextPalette,
+    season: state.seasonOverride ?? derivedSeason ?? state.season,
+    seasonOverride: state.seasonOverride ?? null,
+    forecast: nextForecast,
+    updatedAt: now,
+    source: "manual"
+  }, state, worldConfig.latitude);
+}
+
 // src/version.ts
-var EXTENSION_VERSION = "1.7.1";
+var EXTENSION_VERSION = "1.8.0";
 var LUMI_STATE_CAPABILITIES = [
   "scene_location",
   "calendar_time",
@@ -1538,7 +2456,12 @@ var LUMI_STATE_CAPABILITIES = [
   "exposure",
   "phenomenon",
   "visual_tags",
-  "ambient_audio"
+  "ambient_audio",
+  "world_calendar",
+  "climate_rules",
+  "almanac",
+  "sensory_cues",
+  "granular_macros"
 ];
 
 // src/backend.ts
@@ -1548,6 +2471,22 @@ var WEATHER_FORMAT_MACROS = ["story_weather_format", "weather_format"];
 var WEATHER_TRACKER_MACROS = ["story_weather_tracker", "weather_tracker", "story_weather"];
 var WEATHER_STATE_MACROS = ["story_weather_state", "weather_state"];
 var WEATHER_VISUAL_TAGS_MACROS = ["story_weather_visual_tags", "weather_visual_tags"];
+var GRANULAR_WEATHER_MACROS = [
+  { name: "weather_location", description: "Current LumiWeather scene location" },
+  { name: "weather_date", description: "Current LumiWeather story date (formatted in active calendar)" },
+  { name: "weather_time", description: "Current LumiWeather story time" },
+  { name: "weather_condition", description: "Current LumiWeather weather condition" },
+  { name: "weather_summary", description: "Current LumiWeather scene summary phrase" },
+  { name: "weather_temp", description: "Current LumiWeather temperature in preferred unit" },
+  { name: "weather_season", description: "Current LumiWeather story season" },
+  { name: "weather_exposure", description: "Current LumiWeather spatial exposure (outdoor, indoor, etc.)" },
+  { name: "weather_phenomenon", description: "Current LumiWeather atmospheric phenomenon" },
+  { name: "weather_moon", description: "Current LumiWeather lunar phase and illumination" },
+  { name: "weather_forecast", description: "Current LumiWeather multi-day forecast strip" },
+  { name: "weather_sunrise", description: "Computed sunrise time for the story date and latitude" },
+  { name: "weather_sunset", description: "Computed sunset time for the story date and latitude" },
+  { name: "weather_days_elapsed", description: "Story days elapsed since the first tracked weather scene" }
+];
 var TAG_DEDUPE_TTL_MS = 10 * 60 * 1000;
 var HISTORY_RECONCILE_DELAY_MS = 150;
 var sessions = new Map;
@@ -1556,6 +2495,8 @@ var historyReconcileTimers = new Map;
 var operationQueues = new Map;
 var activeExtractions = new Map;
 var suppressedMetadataEdits = new Map;
+var previousStatesByChat = new Map;
+var almanacMetaByChat = new Map;
 var METADATA_EDIT_SUPPRESS_MS = 2500;
 var SIDECAR_TIMEOUT_MS = 25000;
 var AUDIO_SAMPLE_PATHS = {
@@ -1702,6 +2643,37 @@ function pushMacroValues() {
     spindle.updateMacroValue(macroName, stateValue);
   for (const macroName of WEATHER_VISUAL_TAGS_MACROS)
     spindle.updateMacroValue(macroName, "");
+  for (const { name } of GRANULAR_WEATHER_MACROS)
+    spindle.updateMacroValue(name, "");
+}
+function updateGranularMacros(state, worldConfig, daysElapsed, firstStoryDate, tempUnit = "fahrenheit") {
+  if (!state) {
+    for (const { name } of GRANULAR_WEATHER_MACROS)
+      spindle.updateMacroValue(name, "");
+    return;
+  }
+  const lunar = resolveLunarPhase(state.date, state.time, worldConfig.lunarCycleDays);
+  const arc = resolveSolarArc(state.date, state.time, worldConfig.latitude);
+  const displayDate = formatWorldDate(state.date, worldConfig, firstStoryDate);
+  const values = {
+    weather_location: state.location,
+    weather_date: displayDate,
+    weather_time: state.time,
+    weather_condition: state.condition,
+    weather_summary: state.summary,
+    weather_temp: formatTemperatureForUnit(state.temperature, tempUnit),
+    weather_season: state.season,
+    weather_exposure: state.exposure ?? "outdoor",
+    weather_phenomenon: state.phenomenon ?? "none",
+    weather_moon: `${lunar.label} (${Math.round(lunar.illumination * 100)}%)`,
+    weather_forecast: state.forecast.map(formatForecastEntry).join(" | "),
+    weather_sunrise: formatSolarHour(arc.sunriseHour, arc.polar),
+    weather_sunset: formatSolarHour(arc.sunsetHour, arc.polar),
+    weather_days_elapsed: String(daysElapsed)
+  };
+  for (const [name, value] of Object.entries(values)) {
+    spindle.updateMacroValue(name, value);
+  }
 }
 function extractChatId(payload) {
   if (!payload || typeof payload !== "object")
@@ -1766,6 +2738,40 @@ async function loadEffectiveWeatherState(chatId) {
   const manualState = await loadManualWeatherState(chatId);
   return selectEffectiveWeatherState(storyState, manualState);
 }
+async function loadWorldConfig(chatId) {
+  const raw = await spindle.variables.local.get(chatId, WEATHER_WORLD_CONFIG_VAR);
+  if (!raw)
+    return { ...DEFAULT_WORLD_CONFIG, fantasyMonths: [...DEFAULT_WORLD_CONFIG.fantasyMonths] };
+  try {
+    return normalizeWorldConfig(JSON.parse(raw));
+  } catch {
+    return { ...DEFAULT_WORLD_CONFIG, fantasyMonths: [...DEFAULT_WORLD_CONFIG.fantasyMonths] };
+  }
+}
+async function saveWorldConfig(chatId, config) {
+  await spindle.variables.local.set(chatId, WEATHER_WORLD_CONFIG_VAR, JSON.stringify(config));
+}
+async function loadLocationMemory(chatId) {
+  const raw = await spindle.variables.local.get(chatId, WEATHER_LOCATION_MEMORY_VAR);
+  if (!raw)
+    return [];
+  try {
+    return normalizeLocationMemory(JSON.parse(raw));
+  } catch {
+    return [];
+  }
+}
+async function saveLocationMemory(chatId, memory) {
+  await spindle.variables.local.set(chatId, WEATHER_LOCATION_MEMORY_VAR, JSON.stringify(memory));
+}
+async function recordLocationForChat(chatId, state) {
+  const existing = await loadLocationMemory(chatId);
+  const next = recordLocationClimate(existing, state);
+  if (JSON.stringify(next) !== JSON.stringify(existing)) {
+    await saveLocationMemory(chatId, next);
+  }
+  return next;
+}
 async function loadWeatherRevision(chatId) {
   const raw = await spindle.variables.local.get(chatId, WEATHER_REVISION_VAR);
   if (!raw)
@@ -1788,27 +2794,41 @@ async function publishWeatherState(chatId, state, revision, userId, activeChatRe
   const resolvedState = chatId ? state === undefined ? await loadEffectiveWeatherState(chatId) : state : null;
   const storedRevision = chatId ? revision ?? await loadWeatherRevision(chatId) : 0;
   const resolvedRevision = storedRevision || resolvedState?.updatedAt || 0;
+  const worldConfig = chatId ? await loadWorldConfig(chatId) : DEFAULT_WORLD_CONFIG;
+  const almanacMeta = chatId ? almanacMetaByChat.get(chatId) : undefined;
+  const daysElapsed = almanacMeta?.daysElapsed ?? 0;
+  const firstStoryDate = almanacMeta?.firstDate ?? null;
+  let tempUnit = "fahrenheit";
   if (userId !== undefined) {
     const session = getSession(userId);
     if (session.activeChatId !== chatId)
       return;
     if (activeChatRequest !== undefined && session.activeChatRequest !== activeChatRequest)
       return;
+    try {
+      tempUnit = (await loadPrefs(userId)).temperatureUnit;
+    } catch {}
   }
   const visualTags = buildWeatherVisualTags(resolvedState);
   for (const macroName of WEATHER_VISUAL_TAGS_MACROS) {
     spindle.updateMacroValue(macroName, visualTags);
   }
-  spindle.rpcPool.sync("state.current", makeWeatherLumiStateSnapshot(chatId, resolvedState, resolvedRevision, EXTENSION_VERSION), { requires: [] });
+  updateGranularMacros(resolvedState, worldConfig, daysElapsed, firstStoryDate, tempUnit);
+  spindle.rpcPool.sync("state.current", makeWeatherLumiStateSnapshot(chatId, resolvedState, resolvedRevision, EXTENSION_VERSION, Date.now(), worldConfig, daysElapsed, firstStoryDate), { requires: [] });
 }
 async function reconcileStoryWeatherState(userId, chatId, notifyFrontend = true, history) {
   const previousStory = await loadStoryWeatherState(chatId);
   const messages = history ?? await spindle.chat.getMessages(chatId);
+  const worldConfig = await loadWorldConfig(chatId);
+  const almanac = buildWeatherAlmanac(messages, worldConfig);
+  almanacMetaByChat.set(chatId, { firstDate: almanac.firstDate, daysElapsed: almanac.daysElapsed });
   const rebuiltStory = rebuildStoryWeatherState(messages, previousStory?.updatedAt);
   const unchanged = hasSameStoryScene(previousStory, rebuiltStory) && previousStory?.updatedAt === rebuiltStory?.updatedAt;
   const nextStory = unchanged ? previousStory : rebuiltStory;
   const changed = nextStory !== previousStory;
   if (changed) {
+    if (previousStory)
+      previousStatesByChat.set(chatId, previousStory);
     if (nextStory)
       await saveStoryWeatherState(chatId, nextStory);
     else
@@ -1821,6 +2841,7 @@ async function reconcileStoryWeatherState(userId, chatId, notifyFrontend = true,
   if (notifyFrontend) {
     await publishWeatherState(chatId, effective, revision, userId);
     if (getSession(userId).activeChatId === chatId) {
+      send(userId, { type: "almanac", chatId, almanac });
       send(userId, { type: "active_chat_state", chatId, state: effective });
     }
   }
@@ -1876,20 +2897,39 @@ async function pushActiveChatState(userId, explicitChatId, requestId) {
     return;
   if (!chatId) {
     await publishWeatherState(null, null, 0, userId, activeChatRequest);
+    send(userId, {
+      type: "world_config",
+      chatId: null,
+      config: { ...DEFAULT_WORLD_CONFIG, fantasyMonths: [...DEFAULT_WORLD_CONFIG.fantasyMonths] },
+      locationMemory: []
+    });
+    send(userId, {
+      type: "almanac",
+      chatId: null,
+      almanac: { entries: [], daysElapsed: 0, firstDate: null, locationsVisited: [] }
+    });
     send(userId, { type: "active_chat_state", chatId: null, state: null, requestId });
     return;
   }
   await runSerialized(`chat:${chatId}`, async () => {
     let state;
+    let messages = [];
     try {
-      state = await reconcileStoryWeatherState(userId, chatId, false);
+      messages = await spindle.chat.getMessages(chatId);
+      state = await reconcileStoryWeatherState(userId, chatId, false, messages);
     } catch (error) {
       spindle.log.warn(`LumiWeather could not verify chat history: ${error instanceof Error ? error.message : String(error)}`);
       state = await loadEffectiveWeatherState(chatId);
     }
+    const worldConfig = await loadWorldConfig(chatId);
+    const locationMemory = await loadLocationMemory(chatId);
+    const almanac = buildWeatherAlmanac(messages, worldConfig);
+    almanacMetaByChat.set(chatId, { firstDate: almanac.firstDate, daysElapsed: almanac.daysElapsed });
     await publishWeatherState(chatId, state, undefined, userId, activeChatRequest);
     if (session.activeChatRequest !== activeChatRequest || session.activeChatId !== chatId)
       return;
+    send(userId, { type: "world_config", chatId, config: worldConfig, locationMemory });
+    send(userId, { type: "almanac", chatId, almanac });
     send(userId, {
       type: "active_chat_state",
       chatId,
@@ -1947,6 +2987,15 @@ for (const name of WEATHER_VISUAL_TAGS_MACROS) {
     name,
     category: "extension:lumiweather",
     description: "Comma-separated visual art descriptors for the active weather scene",
+    returnType: "string",
+    handler: ""
+  });
+}
+for (const { name, description } of GRANULAR_WEATHER_MACROS) {
+  spindle.registerMacro({
+    name,
+    category: "extension:lumiweather",
+    description,
     returnType: "string",
     handler: ""
   });
@@ -2010,6 +3059,38 @@ async function extractWeatherForChat(options) {
     const priorFromHistory = rebuildStoryWeatherState(messagesBeforeTarget);
     const isRewrite = generationType === "swipe" || generationType === "regenerate";
     const previousState = priorFromHistory ?? (!isRewrite ? await loadStoryWeatherState(chatId) : null);
+    let assistantTurnsSinceLastSnapshot = 1;
+    for (let i = targetIndex - 1;i >= 0; i -= 1) {
+      const entry = ordered[i];
+      const role = entry.role ?? (entry.is_user ? "user" : "assistant");
+      if (role !== "assistant")
+        continue;
+      if (extractMessageWeatherMetadata(entry) || typeof entry.content === "string" && extractLastWeatherTag(entry.content)) {
+        break;
+      }
+      assistantTurnsSinceLastSnapshot += 1;
+    }
+    let latestUserContent = "";
+    for (let i = targetIndex - 1;i >= 0; i -= 1) {
+      const entry = ordered[i];
+      const role = entry.role ?? (entry.is_user ? "user" : "assistant");
+      if (role === "user" && typeof entry.content === "string") {
+        latestUserContent = entry.content;
+        break;
+      }
+    }
+    const shouldRun = shouldRunSidecarExtraction({
+      mode: prefs.sidecarTriggerMode ?? "every-turn",
+      intervalTurns: prefs.sidecarIntervalTurns ?? 2,
+      force,
+      hasExistingState: previousState !== null,
+      assistantTurnsSinceLastSnapshot,
+      latestAssistantContent: targetContent,
+      latestUserContent
+    });
+    if (!shouldRun) {
+      return null;
+    }
     const recentTurns = [];
     for (let i = Math.max(0, targetIndex - 2);i <= targetIndex; i += 1) {
       const entry = ordered[i];
@@ -2023,6 +3104,8 @@ async function extractWeatherForChat(options) {
     }
     if (recentTurns.length === 0)
       return null;
+    const worldConfig = await loadWorldConfig(chatId);
+    const locationMemory = await loadLocationMemory(chatId);
     notifyExtractionStatus(chatId, "running", userIds);
     const parameters = { temperature: 0.1, max_tokens: 450 };
     if (prefs.sidecarModel) {
@@ -2030,7 +3113,10 @@ async function extractWeatherForChat(options) {
     }
     const rawResult = await spindle.generate.quiet({
       type: "quiet",
-      messages: buildSidecarExtractionMessages(previousState, recentTurns),
+      messages: buildSidecarExtractionMessages(previousState, recentTurns, {
+        worldConfig,
+        locationMemory
+      }),
       connection_id: prefs.sidecarConnectionId || undefined,
       reasoning: { source: "off" },
       parameters,
@@ -2040,7 +3126,7 @@ async function extractWeatherForChat(options) {
     if (controller.signal.aborted || activeExtractions.get(chatId) !== controller)
       return null;
     const messageTimestamp = resolveMessageTimestamp(targetMessage) ?? Date.now();
-    const extracted = parseSidecarExtractionResponse(rawResult, previousState, messageTimestamp);
+    const extracted = parseSidecarExtractionResponse(rawResult, previousState, messageTimestamp, worldConfig.latitude);
     if (!extracted) {
       spindle.log.warn("LumiWeather sidecar returned an unparseable response; keeping previous scene state.");
       notifyExtractionStatus(chatId, "error", userIds, "Could not parse sidecar response");
@@ -2058,6 +3144,7 @@ async function extractWeatherForChat(options) {
             metadata: nextMetadata,
             skipChunkRebuild: true
           });
+          targetMessage.metadata = nextMetadata;
         } catch (error) {
           suppressedMetadataEdits.delete(`${chatId}:${targetMessage.id}`);
           spindle.log.warn(`LumiWeather could not save per-message metadata: ${error instanceof Error ? error.message : String(error)}`);
@@ -2066,8 +3153,13 @@ async function extractWeatherForChat(options) {
       const previousStored = await loadStoryWeatherState(chatId);
       const changed = !hasSameStoryScene(previousStored, extracted) || previousStored?.updatedAt !== extracted.updatedAt;
       if (changed) {
+        if (previousStored)
+          previousStatesByChat.set(chatId, previousStored);
         await saveStoryWeatherState(chatId, extracted);
       }
+      const nextLocationMemory = await recordLocationForChat(chatId, extracted);
+      const almanac = buildWeatherAlmanac(ordered, worldConfig);
+      almanacMetaByChat.set(chatId, { firstDate: almanac.firstDate, daysElapsed: almanac.daysElapsed });
       const revision = changed ? await bumpWeatherRevision(chatId) : await loadWeatherRevision(chatId);
       const effective = await loadManualWeatherState(chatId) ?? extracted;
       finalEffective = effective;
@@ -2075,6 +3167,8 @@ async function extractWeatherForChat(options) {
         for (const uid of userIds) {
           await publishWeatherState(chatId, effective, revision, uid);
           if (getSession(uid).activeChatId === chatId) {
+            send(uid, { type: "world_config", chatId, config: worldConfig, locationMemory: nextLocationMemory });
+            send(uid, { type: "almanac", chatId, almanac });
             send(uid, { type: "weather_state", chatId, state: effective });
           }
         }
@@ -2174,11 +3268,20 @@ spindle.registerInterceptor(async (messages, context) => {
   const state = chatId ? await loadEffectiveWeatherState(chatId) : null;
   const userId = extractUserId(context) ?? (chatId ? resolveUsersForChat(chatId)[0] : undefined);
   const prefs = await loadPrefs(userId ?? "");
+  const worldConfig = chatId ? await loadWorldConfig(chatId) : DEFAULT_WORLD_CONFIG;
+  const previousState = chatId ? previousStatesByChat.get(chatId) ?? null : null;
+  const firstStoryDate = chatId ? almanacMetaByChat.get(chatId)?.firstDate ?? null : null;
+  const promptOptions = {
+    previousState,
+    includeSensoryCues: prefs.includeSensoryCues !== false,
+    worldConfig,
+    firstStoryDate
+  };
   if ((prefs.trackingMode ?? "sidecar") === "sidecar") {
-    return injectWeatherSceneState(messages, state);
+    return injectWeatherSceneState(messages, state, promptOptions);
   }
-  const instruction = buildPromptInstruction();
-  return injectWeatherInstruction(messages, instruction, state);
+  const instruction = buildPromptInstruction(worldConfig);
+  return injectWeatherInstruction(messages, instruction, state, promptOptions);
 }, 100);
 var onEvent = spindle.on;
 onEvent("GENERATION_ENDED", (payload, eventUserId) => {
@@ -2293,13 +3396,111 @@ spindle.onFrontendMessage(async (raw, userId) => {
           }
           const previousStory = await loadStoryWeatherState(chatId);
           const nextStory = normalizeWeatherTag(message.attrs, previousStory);
+          if (previousStory)
+            previousStatesByChat.set(chatId, previousStory);
           await saveStoryWeatherState(chatId, nextStory);
+          const nextLocationMemory = await recordLocationForChat(chatId, nextStory);
           const revision = await bumpWeatherRevision(chatId);
           const effective = await loadManualWeatherState(chatId) ?? nextStory;
           await publishWeatherState(chatId, effective, revision, userId);
           if (tagKey)
             processedTags.set(tagKey, { attrs, timestamp: Date.now(), chatId });
+          const worldConfig = await loadWorldConfig(chatId);
+          send(userId, { type: "world_config", chatId, config: worldConfig, locationMemory: nextLocationMemory });
           send(userId, { type: "weather_state", chatId, state: effective });
+        });
+        break;
+      }
+      case "save_world_config": {
+        const chatId = await resolveWeatherEditChatId(userId, message.chatId);
+        if (!chatId) {
+          send(userId, { type: "error", message: "Open a chat before saving world calendar or climate settings." });
+          break;
+        }
+        await runSerialized(`chat:${chatId}`, async () => {
+          const current = await loadWorldConfig(chatId);
+          const next = normalizeWorldConfig({ ...current, ...message.config });
+          await saveWorldConfig(chatId, next);
+          const locationMemory = await loadLocationMemory(chatId);
+          const effective = await loadEffectiveWeatherState(chatId);
+          const revision = await bumpWeatherRevision(chatId);
+          let messages = [];
+          try {
+            messages = await spindle.chat.getMessages(chatId);
+          } catch {}
+          const almanac = buildWeatherAlmanac(messages, next);
+          almanacMetaByChat.set(chatId, { firstDate: almanac.firstDate, daysElapsed: almanac.daysElapsed });
+          await publishWeatherState(chatId, effective, revision, userId);
+          send(userId, { type: "world_config", chatId, config: next, locationMemory });
+          send(userId, { type: "almanac", chatId, almanac });
+        });
+        break;
+      }
+      case "step_time": {
+        const chatId = await resolveWeatherEditChatId(userId, message.chatId);
+        if (!chatId) {
+          send(userId, { type: "error", message: "Open a chat before advancing story time." });
+          break;
+        }
+        await runSerialized(`chat:${chatId}`, async () => {
+          const previous = await loadManualWeatherState(chatId) ?? await loadStoryWeatherState(chatId) ?? makeDefaultWeatherState();
+          const worldConfig = await loadWorldConfig(chatId);
+          const nextState = advanceWeatherStateByStep(previous, message.step, worldConfig);
+          previousStatesByChat.set(chatId, previous);
+          await saveManualWeatherState(chatId, nextState);
+          const revision = await bumpWeatherRevision(chatId);
+          await publishWeatherState(chatId, nextState, revision, userId);
+          send(userId, { type: "weather_state", chatId, state: nextState });
+        });
+        break;
+      }
+      case "apply_forecast_day": {
+        const chatId = await resolveWeatherEditChatId(userId, message.chatId);
+        if (!chatId) {
+          send(userId, { type: "error", message: "Open a chat before applying a forecast day." });
+          break;
+        }
+        await runSerialized(`chat:${chatId}`, async () => {
+          const previous = await loadManualWeatherState(chatId) ?? await loadStoryWeatherState(chatId) ?? makeDefaultWeatherState();
+          const worldConfig = await loadWorldConfig(chatId);
+          const nextState = applyForecastDayToState(previous, message.entry, worldConfig);
+          previousStatesByChat.set(chatId, previous);
+          await saveManualWeatherState(chatId, nextState);
+          const revision = await bumpWeatherRevision(chatId);
+          await publishWeatherState(chatId, nextState, revision, userId);
+          send(userId, { type: "weather_state", chatId, state: nextState });
+        });
+        break;
+      }
+      case "request_almanac": {
+        const chatId = await resolveWeatherEditChatId(userId, message.chatId);
+        if (!chatId) {
+          send(userId, {
+            type: "almanac",
+            chatId: null,
+            almanac: { entries: [], daysElapsed: 0, firstDate: null, locationsVisited: [] }
+          });
+          break;
+        }
+        await runSerialized(`chat:${chatId}`, async () => {
+          const worldConfig = await loadWorldConfig(chatId);
+          const messages = await spindle.chat.getMessages(chatId);
+          const almanac = buildWeatherAlmanac(messages, worldConfig);
+          almanacMetaByChat.set(chatId, { firstDate: almanac.firstDate, daysElapsed: almanac.daysElapsed });
+          send(userId, { type: "almanac", chatId, almanac });
+        });
+        break;
+      }
+      case "clear_location_memory": {
+        const chatId = await resolveWeatherEditChatId(userId, message.chatId);
+        if (!chatId)
+          break;
+        await runSerialized(`chat:${chatId}`, async () => {
+          const worldConfig = await loadWorldConfig(chatId);
+          const existing = await loadLocationMemory(chatId);
+          const next = message.location ? existing.filter((entry) => normalizeLocationKey(entry.location) !== normalizeLocationKey(message.location)) : [];
+          await saveLocationMemory(chatId, next);
+          send(userId, { type: "world_config", chatId, config: worldConfig, locationMemory: next });
         });
         break;
       }

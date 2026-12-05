@@ -50,4 +50,31 @@ describe("weather visual prompt tags", () => {
     expect(fullMoonNight).toContain("bright silver moonlight");
     expect(fullMoonNight).toContain("aurora borealis");
   });
+
+  test("generates descriptors for v1.8 exposures and phenomena", () => {
+    const underwater = buildWeatherVisualTags({
+      ...makeDefaultWeatherState(0),
+      exposure: "underwater",
+      phenomenon: "none",
+    });
+    expect(underwater).toContain("underwater submerged setting");
+    expect(underwater).toContain("ocean caustics");
+
+    const vehicleAutumn = buildWeatherVisualTags({
+      ...makeDefaultWeatherState(0),
+      exposure: "vehicle",
+      condition: "rain",
+      phenomenon: "autumn-leaves",
+    });
+    expect(vehicleAutumn).toContain("moving vehicle cabin");
+    expect(vehicleAutumn).toContain("autumn maple leaves");
+
+    const bloodMoon = buildWeatherVisualTags({
+      ...makeDefaultWeatherState(0),
+      condition: "clear",
+      palette: "night",
+      phenomenon: "blood-moon",
+    });
+    expect(bloodMoon).toContain("crimson blood moon");
+  });
 });

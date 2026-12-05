@@ -98,6 +98,8 @@ const EXPOSURE_LOWPASS_HZ: Record<WeatherExposure, number> = {
   sheltered: 4200,
   indoor: 420,
   underground: 240,
+  underwater: 280,
+  vehicle: 480,
 };
 
 const EXPOSURE_REVERB_WET: Record<WeatherExposure, number> = {
@@ -105,6 +107,8 @@ const EXPOSURE_REVERB_WET: Record<WeatherExposure, number> = {
   sheltered: 0.2,
   indoor: 0.24,
   underground: 0.5,
+  underwater: 0.45,
+  vehicle: 0.18,
 };
 
 function byExposure(exposure: WeatherExposure, outdoor: number, sheltered: number, indoor: number, underground: number): number {
@@ -112,8 +116,10 @@ function byExposure(exposure: WeatherExposure, outdoor: number, sheltered: numbe
     case "sheltered":
       return sheltered;
     case "indoor":
+    case "vehicle":
       return indoor;
     case "underground":
+    case "underwater":
       return underground;
     default:
       return outdoor;

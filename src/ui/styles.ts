@@ -2076,4 +2076,176 @@ export const WEATHER_HUD_CSS = `
 .weather-settings-link-btn:hover {
   text-decoration: underline;
 }
+
+/* Interactive forecast slots & rows */
+.weather-hud-botw-slot-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease;
+}
+
+.weather-hud-botw-slot-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: color-mix(in srgb, var(--weather-hud-accent) 42%, transparent);
+  transform: translateY(-1px);
+}
+
+.weather-hud-forecast-row-btn {
+  appearance: none;
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.weather-hud-forecast-row-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: color-mix(in srgb, var(--weather-hud-accent) 44%, transparent);
+}
+
+/* Quick story time-stepper rows */
+.weather-hud-stepper-row {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.weather-hud-stepper-btn {
+  appearance: none;
+  min-height: 28px;
+  padding: 4px 6px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--weather-hud-line) 75%, transparent);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--weather-hud-text);
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.weather-hud-stepper-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--weather-hud-accent) 22%, rgba(255, 255, 255, 0.08));
+  border-color: color-mix(in srgb, var(--weather-hud-accent) 55%, transparent);
+}
+
+.weather-hud-stepper-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.weather-settings-stepper-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.weather-settings-stepper-btn {
+  flex: 1 1 auto;
+  min-width: 54px;
+  padding: 6px 8px;
+  font-size: 11px;
+}
+
+/* Location climate memory chips */
+.weather-settings-location-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.weather-settings-location-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: inherit;
+}
+
+/* Weather Chronicle / Almanac timeline */
+.weather-settings-almanac-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.weather-settings-almanac-list {
+  display: grid;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.weather-settings-almanac-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.weather-settings-almanac-main {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.weather-settings-almanac-top {
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.weather-settings-almanac-sub {
+  font-size: 10.5px;
+  opacity: 0.78;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Phenomenon HUD accents for v1.8 phenomena */
+.weather-hud-widget[data-phenomenon="autumn-leaves"] {
+  --weather-hud-accent: #f39a4b;
+}
+
+.weather-hud-widget[data-phenomenon="meteor-shower"] {
+  --weather-hud-accent: #9dd8ff;
+}
+
+.weather-hud-widget[data-phenomenon="rainbow"] {
+  --weather-hud-accent: #8ee5c6;
+}
+
+.weather-hud-widget[data-phenomenon="eclipse"] {
+  --weather-hud-accent: #ffbf69;
+}
+
+.weather-hud-widget[data-phenomenon="blood-moon"] {
+  --weather-hud-accent: #ef5b5b;
+}
+
+.weather-hud-widget[data-phenomenon="heat-haze"] {
+  --weather-hud-accent: #ffb35c;
+}
+
+.weather-hud-widget[data-phenomenon="hail"] {
+  --weather-hud-accent: #c4e4ff;
+}
 `;

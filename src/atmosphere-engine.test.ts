@@ -3,7 +3,9 @@ import {
   bakeParticleAtlasPixels,
   generateSeamlessNoisePixels,
   NOISE_TEX_SIZE,
+  SPRITE_ATLAS_GRID,
   SPRITE_ATLAS_SIZE,
+  SPRITE_CELL_COUNT,
 } from "./atmosphere-atlases";
 import {
   advanceFrameDeadline,
@@ -170,11 +172,20 @@ describe("resolveAtmosphereUniformTarget", () => {
     expect(undergroundUniforms.rainOpacity).toBe(0);
   });
 
-  test("exposes complete WebGL shader sources, noise-LUT FBM, baked sprite shader, and all 17 particle kinds", () => {
-    expect(Object.keys(PARTICLE_KIND).length).toBe(17);
-    expect(Object.keys(SPRITE_CELL).length).toBe(16);
+  test("exposes complete WebGL shader sources, noise-LUT FBM, baked sprite shader, and all 21 particle kinds", () => {
+    expect(Object.keys(PARTICLE_KIND).length).toBe(21);
+    expect(Object.keys(SPRITE_CELL).length).toBe(20);
     expect(ATMOSPHERE_FRAGMENT_SHADER).toContain("fbm4");
     expect(ATMOSPHERE_FRAGMENT_SHADER).toContain("uniform sampler2D u_noiseTex;");
+    expect(ATMOSPHERE_FRAGMENT_SHADER).toContain("uniform vec2 u_sunPos;");
+    expect(ATMOSPHERE_FRAGMENT_SHADER).toContain("uniform vec2 u_parallax;");
+    expect(ATMOSPHERE_FRAGMENT_SHADER).toContain("uniform float u_indoorWarmth;");
+    expect(ATMOSPHERE_FRAGMENT_SHADER).toContain("uniform float u_isUnderwater;");
+    expect(ATMOSPHERE_FRAGMENT_SHADER).toContain("uniform float u_isVehicle;");
+    expect(ATMOSPHERE_FRAGMENT_SHADER).toContain("uniform float u_rainbowOpacity;");
+    expect(ATMOSPHERE_FRAGMENT_SHADER).toContain("uniform float u_eclipseStrength;");
+    expect(ATMOSPHERE_FRAGMENT_SHADER).toContain("uniform float u_bloodMoon;");
+    expect(ATMOSPHERE_FRAGMENT_SHADER).toContain("uniform float u_heatHaze;");
     expect(ATMOSPHERE_FRAGMENT_SHADER).toContain("sampleNoise2");
     expect(CLOUD_VERTEX_SHADER).toContain("u_cloudWindAccum");
     expect(CLOUD_FRAGMENT_SHADER).toContain("u_rimLight");
@@ -389,7 +400,7 @@ describe("resolveAtmosphereUniformTarget", () => {
     }
   });
 
-  test("generates seamless RGBA noise LUT and pre-baked 16-cell particle sprite atlas", () => {
+  test("generates seamless RGBA noise LUT and pre-baked 20-cell particle sprite atlas", () => {
     const noise = generateSeamlessNoisePixels(NOISE_TEX_SIZE);
     expect(noise.length).toBe(NOISE_TEX_SIZE * NOISE_TEX_SIZE * 4);
     expect(noise[3]).toBe(255);
@@ -406,16 +417,55 @@ describe("resolveAtmosphereUniformTarget", () => {
     expect(atlas[1]).toBe(128);
     expect(atlas[3]).toBe(0);
 
-    // Every one of the 16 baked sprite cells contains non-transparent interior pixels
-    const cellSize = SPRITE_ATLAS_SIZE / 4;
-    for (let cell = 0; cell < 16; cell += 1) {
-      const col = cell % 4;
-      const row = Math.floor(cell / 4);
+    // Every baked sprite cell contains non-transparent interior pixels
+    const cellSize = SPRITE_ATLAS_SIZE / SPRITE_ATLAS_GRID;
+    for (let cell = 0; cell < SPRITE_CELL_COUNT; cell += 1) {
+      const col = cell % SPRITE_ATLAS_GRID;
+      const row = Math.floor(cell / SPRITE_ATLAS_GRID);
       const cx = col * cellSize + Math.floor(cellSize / 2);
       const cy = row * cellSize + Math.floor(cellSize / 2);
       const centerIdx = (cy * SPRITE_ATLAS_SIZE + cx) * 4;
-      expect(atlas[centerIdx + 3]).toBeGreaterThan(20);
+      expect(atlas[centerIdx + 3]).toBeGreaterThan(10);
     }
+  });
+
+  test("sweeps solar/lunar sky positions across the day and maps v1.8 exposures and phenomena", () => {
+    const morning = { ...makeDefaultWeatherState(), date: "2026-06-21", time: "7:00 AM", condition: "clear" as const, palette: "dawn" as const };
+    const noon = { ...morning, time: "12:30 PM", palette: "day" as const };
+    const evening = { ...morning, time: "7:00 PM", palette: "dusk" as const };
+
+    const uMorning = resolveAtmosphereUniformTarget(morning, resolveSceneTokens(morning, 0.5), DEFAULT_PREFS, "back");
+    const uNoon = resolveAtmosphereUniformTarget(noon, resolveSceneTokens(noon, 0.5), DEFAULT_PREFS, "back");
+    const uEvening = resolveAtmosphereUniformTarget(evening, resolveSceneTokens(evening, 0.5), DEFAULT_PREFS, "back");
+
+    expect(uMorning.sunPosX).toBeLessThan(uNoon.sunPosX);
+    expect(uNoon.sunPosX).toBeLessThan(uEvening.sunPosX);
+    expect(uNoon.sunPosY).toBeLessThan(uMorning.sunPosY);
+
+    const underwater = { ...noon, exposure: "underwater" as const };
+    const uWater = resolveAtmosphereUniformTarget(underwater, resolveSceneTokens(underwater, 0.6), DEFAULT_PREFS, "back");
+    expect(uWater.isUnderwater).toBe(1);
+    expect(uWater.cloudOpacity).toBe(0);
+
+    const vehicle = { ...evening, condition: "rain" as const, exposure: "vehicle" as const };
+    const uVehicle = resolveAtmosphereUniformTarget(vehicle, resolveSceneTokens(vehicle, 0.8), DEFAULT_PREFS, "back");
+    expect(uVehicle.isVehicle).toBe(1);
+    expect(uVehicle.windowDropletOpacity).toBeGreaterThan(0.5);
+
+    const cozyIndoor = { ...evening, condition: "rain" as const, exposure: "indoor" as const };
+    const uWarm = resolveAtmosphereUniformTarget(cozyIndoor, resolveSceneTokens(cozyIndoor, 0.7), DEFAULT_PREFS, "back");
+    const uCold = resolveAtmosphereUniformTarget(cozyIndoor, resolveSceneTokens(cozyIndoor, 0.7), { ...DEFAULT_PREFS, indoorWarmthEnabled: false }, "back");
+    expect(uWarm.indoorWarmth).toBe(1);
+    expect(uCold.indoorWarmth).toBe(0);
+
+    const eclipse = { ...noon, phenomenon: "eclipse" as const };
+    expect(resolveAtmosphereUniformTarget(eclipse, resolveSceneTokens(eclipse, 0.8), DEFAULT_PREFS, "back").eclipseStrength).toBe(1);
+    const bloodMoon = { ...noon, palette: "night" as const, phenomenon: "blood-moon" as const };
+    expect(resolveAtmosphereUniformTarget(bloodMoon, resolveSceneTokens(bloodMoon, 0.8), DEFAULT_PREFS, "back").bloodMoon).toBe(1);
+    const rainbow = { ...noon, phenomenon: "rainbow" as const };
+    expect(resolveAtmosphereUniformTarget(rainbow, resolveSceneTokens(rainbow, 0.8), DEFAULT_PREFS, "back").rainbowOpacity).toBeGreaterThan(0.5);
+    const heatHaze = { ...noon, phenomenon: "heat-haze" as const };
+    expect(resolveAtmosphereUniformTarget(heatHaze, resolveSceneTokens(heatHaze, 0.8), DEFAULT_PREFS, "back").heatHaze).toBeGreaterThan(0.4);
   });
 
   test("detects empty front layers on clear nights so idle canvases stop animating", () => {

@@ -35,10 +35,14 @@ export const PARTICLE_KIND = {
   WINDOW_TRAIL: 14,
   LIGHTNING: 15,
   FROST_CORNER: 16,
+  AUTUMN_LEAF: 17,
+  METEOR: 18,
+  HAIL: 19,
+  BUBBLE: 20,
 } as const;
 
 /**
- * Cell indices inside the 4x4 (512x512, 128px per cell) pre-baked particle sprite atlas.
+ * Cell indices inside the 8x8 (512x512, 64px per cell) pre-baked particle sprite atlas.
  */
 export const SPRITE_CELL = {
   STAR_PLAIN: 0,
@@ -57,6 +61,10 @@ export const SPRITE_CELL = {
   FROST_CORNER_A: 13,
   FROST_CORNER_B: 14,
   WINDOW_TRAIL: 15,
+  AUTUMN_LEAF: 16,
+  METEOR: 17,
+  HAIL: 18,
+  BUBBLE: 19,
 } as const;
 
 export const ATMOSPHERE_VERTEX_SHADER = `
@@ -101,9 +109,18 @@ export const ATMOSPHERE_FRAGMENT_SHADER = `
   uniform float u_moonlightOpacity;
   uniform float u_moonIllumination;
   uniform vec2 u_moonPos;
+  uniform vec2 u_sunPos;
+  uniform vec2 u_parallax;
   uniform float u_windX;
   uniform float u_isSandstorm;
   uniform float u_isIndoor;
+  uniform float u_isUnderwater;
+  uniform float u_isVehicle;
+  uniform float u_indoorWarmth;
+  uniform float u_rainbowOpacity;
+  uniform float u_eclipseStrength;
+  uniform float u_bloodMoon;
+  uniform float u_heatHaze;
   uniform float u_lightningFlash;
   uniform float u_lightningX;
   uniform float u_backdropDarken;
@@ -163,6 +180,13 @@ export const ATMOSPHERE_FRAGMENT_SHADER = `
   void main() {
     vec2 uv = v_uv; // (0,0) top-left, (1,1) bottom-right
     float aspect = u_resolution.x / max(1.0, u_resolution.y);
+    // Subtle lower-horizon UV heat shimmer wave when heat-haze phenomenon is active
+    if (u_heatHaze > 0.01 && uv.y > 0.35) {
+      float heatMask = smoothstep(0.35, 0.96, uv.y) * u_heatHaze;
+      vec2 shimmerN = sampleNoise2(vec2(uv.x * 5.5, uv.y * 4.0 - u_time * 0.65)) - 0.5;
+      uv += shimmerN * vec2(0.011, 0.008) * heatMask;
+    }
+    vec2 skyUv = uv + u_parallax * 0.006;
     vec3 outRgb = vec3(0.0);
     float outA = 0.0;
 
@@ -192,14 +216,17 @@ export const ATMOSPHERE_FRAGMENT_SHADER = `
       composePremul(outRgb, outA, skyCol, clamp(u_skyOpacity, 0.0, 0.95), 0.0);
     }
 
-    // 2. Ambient moonlight atmospheric sky scatter
+    // 2. Ambient moonlight atmospheric sky scatter (or crimson blood-moon aura)
     if (u_moonlightOpacity > 0.004) {
-      vec2 m1 = vec2((uv.x - u_moonPos.x) * aspect, uv.y - u_moonPos.y);
+      vec2 moonCenter = u_moonPos + u_parallax * 0.008;
+      vec2 m1 = vec2((uv.x - moonCenter.x) * aspect, uv.y - moonCenter.y);
       vec2 m2 = vec2((uv.x - 0.14) * aspect, uv.y - 0.76);
       float g1 = exp(-length(m1) * 2.35) * (0.45 + 0.55 * u_moonIllumination);
       float g2 = exp(-length(m2) * 2.1) * 0.28;
-      vec3 moonScatter = mix(vec3(0.42, 0.58, 0.88), vec3(0.74, 0.85, 1.0), g1);
-      float mAlpha = clamp((g1 * 0.56 + g2 * 0.32) * u_moonlightOpacity, 0.0, 0.75);
+      vec3 coolMoon = mix(vec3(0.42, 0.58, 0.88), vec3(0.74, 0.85, 1.0), g1);
+      vec3 crimsonMoon = mix(vec3(0.58, 0.12, 0.14), vec3(0.95, 0.34, 0.24), g1);
+      vec3 moonScatter = mix(coolMoon, crimsonMoon, clamp(u_bloodMoon, 0.0, 1.0));
+      float mAlpha = clamp((g1 * 0.56 + g2 * 0.32) * u_moonlightOpacity, 0.0, 0.78);
       composePremul(outRgb, outA, moonScatter, mAlpha, 0.65);
     }
 
@@ -238,33 +265,47 @@ export const ATMOSPHERE_FRAGMENT_SHADER = `
       }
     }
 
-    // 4. Dual-lobe solar / ambient corona glow
-    if (u_glowOpacity > 0.003) {
-      vec2 drift = vec2(sin(u_time * 0.18) * 0.018, cos(u_time * 0.15) * 0.012);
-      vec2 p1 = vec2((uv.x - (0.18 + drift.x)) * aspect, uv.y - (0.18 + drift.y));
-      vec2 p2 = vec2((uv.x - (0.82 - drift.x)) * aspect, uv.y - (0.22 - drift.y));
+    // 4. Dual-lobe dynamic solar arc corona glow (+ total solar eclipse occultation & diamond-ring corona)
+    if (u_glowOpacity > 0.003 || u_eclipseStrength > 0.01) {
+      vec2 drift = vec2(sin(u_time * 0.18) * 0.012, cos(u_time * 0.15) * 0.008);
+      vec2 sunCenter = u_sunPos + drift + u_parallax * 0.008;
+      vec2 p1 = vec2((skyUv.x - sunCenter.x) * aspect, skyUv.y - sunCenter.y);
+      vec2 p2 = vec2((skyUv.x - (1.0 - sunCenter.x)) * aspect, skyUv.y - (sunCenter.y + 0.06));
       float d1 = length(p1);
       float d2 = length(p2);
 
-      float core1 = exp(-d1 * 4.2) * 0.85 + exp(-d1 * 1.75) * 0.42;
-      float core2 = exp(-d2 * 3.8) * 0.48;
-      vec3 glowCol1 = mix(u_glow.rgb, vec3(1.0, 0.98, 0.92), exp(-d1 * 6.0) * 0.45);
-      vec3 glowCol2 = mix(u_glow.rgb, vec3(1.0), 0.18);
+      if (u_eclipseStrength > 0.01) {
+        float discR = 0.055;
+        float occMask = smoothstep(discR * 1.04, discR * 0.90, d1);
+        float coronaRing = exp(-abs(d1 - discR * 1.08) * 26.0) * 1.15 + exp(-max(0.0, d1 - discR) * 5.2) * 0.58;
+        float ang = atan(p1.y, p1.x);
+        float streamer = 0.72 + 0.28 * sin(ang * 4.0 + u_time * 0.22) * cos(ang * 7.0 - u_time * 0.14);
+        vec3 coronaCol = mix(vec3(1.0, 0.76, 0.42), vec3(0.95, 0.97, 1.0), smoothstep(0.08, 0.0, abs(d1 - discR)));
+        float cAlpha = clamp(coronaRing * streamer * u_eclipseStrength * 0.88, 0.0, 0.92);
+        composePremul(outRgb, outA, coronaCol, cAlpha, 0.78);
+        composePremul(outRgb, outA, vec3(0.02, 0.03, 0.06), occMask * u_eclipseStrength * 0.96, 0.0);
+      } else if (u_glowOpacity > 0.003) {
+        float core1 = exp(-d1 * 4.2) * 0.85 + exp(-d1 * 1.75) * 0.42;
+        float core2 = exp(-d2 * 3.8) * 0.36;
+        vec3 glowCol1 = mix(u_glow.rgb, vec3(1.0, 0.98, 0.92), exp(-d1 * 6.0) * 0.45);
+        vec3 glowCol2 = mix(u_glow.rgb, vec3(1.0), 0.18);
 
-      float gA1 = clamp(core1 * u_glowOpacity * u_glow.a * 1.25, 0.0, 0.85);
-      float gA2 = clamp(core2 * u_glowOpacity * u_glow.a * 0.9, 0.0, 0.65);
-      composePremul(outRgb, outA, glowCol1, gA1, 0.68);
-      composePremul(outRgb, outA, glowCol2, gA2, 0.68);
+        float gA1 = clamp(core1 * u_glowOpacity * u_glow.a * 1.25, 0.0, 0.85);
+        float gA2 = clamp(core2 * u_glowOpacity * u_glow.a * 0.82, 0.0, 0.62);
+        composePremul(outRgb, outA, glowCol1, gA1, 0.68);
+        composePremul(outRgb, outA, glowCol2, gA2, 0.68);
+      }
     }
 
-    // 5. Polar-fanning crepuscular god-rays (cathedral sunbeams)
+    // 5. Dynamic polar-fanning crepuscular god-rays (tracking solar arc position)
     if (u_beamOpacity > 0.003 && uv.y < 0.92) {
-      vec2 sunOrigin = vec2(0.16, -0.08);
+      vec2 sunOrigin = vec2(u_sunPos.x, min(u_sunPos.y - 0.12, 0.06)) + u_parallax * 0.009;
       vec2 rel = vec2((uv.x - sunOrigin.x) * aspect, uv.y - sunOrigin.y);
       float dist = length(rel);
       float angle = atan(rel.x, max(0.02, rel.y));
 
-      float beamTargetAngle = mix(0.28, 0.52, clamp((aspect - 0.45) / 0.65, 0.0, 1.0));
+      float towardCenter = (0.5 - sunOrigin.x) * aspect;
+      float beamTargetAngle = clamp(atan(towardCenter, 0.72), -0.62, 0.62);
       float corridor = exp(-sq((angle - beamTargetAngle) * 1.65));
       float shaft1 = sin(angle * 16.0 - u_time * 0.14) * 0.5 + 0.5;
       float shaft2 = sin(angle * 27.0 + u_time * 0.09 + 1.7) * 0.5 + 0.5;
@@ -275,6 +316,40 @@ export const ATMOSPHERE_FRAGMENT_SHADER = `
       vec3 beamTint = mix(u_beamColor.rgb, vec3(1.0, 0.97, 0.90), 0.25);
       float bAlpha = clamp(beamVal * u_beamOpacity * (0.45 + u_beamColor.a * 0.85), 0.0, 0.72);
       composePremul(outRgb, outA, beamTint, bAlpha, 0.74);
+    }
+
+    // 5b. Prismatic Rainbow Arc (primary + faint secondary bow)
+    if (u_rainbowOpacity > 0.01 && uv.y < 0.85) {
+      vec2 bowCenter = vec2(0.56, 0.96) + u_parallax * 0.008;
+      vec2 bp = vec2((uv.x - bowCenter.x) * aspect, uv.y - bowCenter.y);
+      float br = length(bp);
+      float primaryBand = (br - 0.68) / 0.078;
+      if (abs(primaryBand) < 1.35) {
+        float env = exp(-primaryBand * primaryBand * 2.2) * smoothstep(0.84, 0.42, uv.y);
+        float t = clamp(primaryBand * 0.5 + 0.5, 0.0, 1.0);
+        // Smooth spectral gradient: violet -> blue -> cyan -> green -> yellow -> orange -> red
+        vec3 prism = 0.54 + 0.46 * cos(6.28318 * (vec3(0.0, 0.33, 0.67) + (1.0 - t) * 0.78));
+        composePremul(outRgb, outA, prism, clamp(env * u_rainbowOpacity * 0.34, 0.0, 0.38), 0.65);
+      }
+      float secondaryBand = (br - 0.84) / 0.065;
+      if (abs(secondaryBand) < 1.25) {
+        float env2 = exp(-secondaryBand * secondaryBand * 2.4) * smoothstep(0.76, 0.35, uv.y);
+        float t2 = clamp(1.0 - (secondaryBand * 0.5 + 0.5), 0.0, 1.0);
+        vec3 prism2 = 0.54 + 0.46 * cos(6.28318 * (vec3(0.0, 0.33, 0.67) + (1.0 - t2) * 0.78));
+        composePremul(outRgb, outA, prism2, clamp(env2 * u_rainbowOpacity * 0.14, 0.0, 0.16), 0.65);
+      }
+    }
+
+    // 5c. Underwater shimmering caustic light bands & depth rays
+    if (u_isUnderwater > 0.5) {
+      vec2 cp = vec2((uv.x - 0.5) * aspect * 2.4, uv.y * 1.8);
+      vec2 caust1 = sampleNoise2(cp * 1.8 + vec2(u_time * 0.14, -u_time * 0.11));
+      vec2 caust2 = sampleNoise2(cp * 2.9 - vec2(u_time * 0.10, u_time * 0.15) + caust1 * 0.85);
+      float ridge = pow(max(0.0001, 1.0 - abs(caust2.x - 0.5) * 2.0), 3.2);
+      float surfaceFade = smoothstep(0.92, 0.04, uv.y);
+      float causticAlpha = clamp(ridge * surfaceFade * 0.34, 0.0, 0.42);
+      vec3 causticCol = mix(vec3(0.18, 0.76, 0.88), vec3(0.68, 0.97, 1.0), ridge);
+      composePremul(outRgb, outA, causticCol, causticAlpha, 0.72);
     }
 
     // 6. Horizon Mie scattering & twilight glow gradient
@@ -330,12 +405,24 @@ export const ATMOSPHERE_FRAGMENT_SHADER = `
       composePremul(outRgb, outA, baseMist, fAlpha, 0.08);
     }
 
-    // 8. Subtle indoor windowpane glass reflection sheen & cool edge vignette
-    if (u_isIndoor > 0.5) {
+    // 8. Indoor windowpane glass reflection sheen, moving vehicle cabin sheen & warm interior hearth glow
+    if (u_isIndoor > 0.5 || u_isVehicle > 0.5) {
       float edgeDist = length((uv - 0.5) * vec2(1.0, 1.0));
-      float edgeVignette = smoothstep(0.38, 0.78, edgeDist) * 0.085;
-      float diagSheen = exp(-sq((uv.x * 0.75 + uv.y * 0.65 - 0.58) * 5.5)) * 0.045;
+      float edgeVignette = smoothstep(0.38, 0.78, edgeDist) * (u_isVehicle > 0.5 ? 0.11 : 0.085);
+      float sheenSweep = u_isVehicle > 0.5 ? fract(u_time * 0.22) * 0.95 : 0.58;
+      float diagSheen = exp(-sq((uv.x * 0.75 + uv.y * 0.65 - sheenSweep) * 5.5)) * 0.045;
       composePremul(outRgb, outA, vec3(0.68, 0.80, 0.94), edgeVignette + diagSheen, 0.45);
+    }
+    if (u_indoorWarmth > 0.01) {
+      float hearthPulse = 0.86 + 0.14 * sin(u_time * 2.9) * cos(u_time * 1.7 + 0.8);
+      float bottomEdge = smoothstep(0.32, 0.98, uv.y) * (0.65 + 0.35 * smoothstep(0.28, 0.76, abs(uv.x - 0.5) * 2.0));
+      vec3 hearthAmber = mix(vec3(0.95, 0.52, 0.18), vec3(1.0, 0.76, 0.42), smoothstep(0.5, 1.0, uv.y));
+      composePremul(outRgb, outA, hearthAmber, clamp(bottomEdge * u_indoorWarmth * hearthPulse * 0.24, 0.0, 0.26), 0.68);
+    }
+    if (u_heatHaze > 0.01) {
+      float heatBand = smoothstep(0.45, 0.98, uv.y) * u_heatHaze;
+      vec3 heatTint = vec3(1.0, 0.78, 0.44);
+      composePremul(outRgb, outA, heatTint, clamp(heatBand * 0.18, 0.0, 0.22), 0.55);
     }
 
     // 9. Multi-zone lightning atmospheric flash & upper cloud-deck glow
@@ -608,19 +695,19 @@ export const SPRITE_FRAGMENT_SHADER = `
 `;
 
 /**
- * Helper GLSL snippet embedded in instanced sprite vertex shaders to map a 4x4 atlas
- * cell index (with 4px transparent padding on each side of a 64px cell in a 256x256 atlas)
+ * Helper GLSL snippet embedded in instanced sprite vertex shaders to map an 8x8 atlas
+ * cell index (with 4px transparent padding on each side of a 64px cell in a 512x512 atlas)
  * into UV space.
  */
 const ATLAS_CELL_UV_GLSL = `
   vec2 computeSpriteAtlasUv(float cellIdx, vec2 localUv, vec2 flipMask) {
     float c = floor(cellIdx + 0.5);
-    float col = mod(c, 4.0);
-    float row = floor(c * 0.25);
+    float col = mod(c, 8.0);
+    float row = floor(c * 0.125);
     vec2 uv = mix(localUv, 1.0 - localUv, flipMask);
-    float u0 = (col * 64.0 + 4.0) / 256.0;
-    float v0 = (row * 64.0 + 4.0) / 256.0;
-    float span = 56.0 / 256.0;
+    float u0 = (col * 64.0 + 4.0) / 512.0;
+    float v0 = (row * 64.0 + 4.0) / 512.0;
+    float span = 56.0 / 512.0;
     return vec2(u0 + uv.x * span, v0 + uv.y * span);
   }
 `;

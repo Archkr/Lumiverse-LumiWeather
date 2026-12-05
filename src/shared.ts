@@ -9,9 +9,11 @@ import {
 import { normalizeForecast } from "./forecast-utils";
 import type {
   ReducedMotionMode,
+  SidecarTriggerMode,
   SoundscapeBiomeOverride,
   SoundscapeHearthMode,
   TemperatureUnit,
+  WeatherCalendarMode,
   WeatherClockMode,
   WeatherCondition,
   WeatherExposure,
@@ -36,12 +38,21 @@ export {
 
 export const WEATHER_STATE_VAR = "weather_state_json";
 export const WEATHER_MANUAL_STATE_VAR = "weather_manual_state_json";
+export const WEATHER_WORLD_CONFIG_VAR = "lumi_weather_world_v1";
+export const WEATHER_LOCATION_MEMORY_VAR = "lumi_weather_location_memory_v1";
 export const WEATHER_TAG_NAME = "weather-state";
 
 export const WEATHER_CONDITIONS: WeatherCondition[] = ["clear", "cloudy", "rain", "storm", "snow", "fog"];
 export const WEATHER_LAYERS: WeatherLayerMode[] = ["back", "front", "both"];
 export const WEATHER_PALETTES: WeatherPalette[] = ["dawn", "day", "dusk", "night", "storm", "mist", "snow"];
-export const WEATHER_EXPOSURES: WeatherExposure[] = ["outdoor", "sheltered", "indoor", "underground"];
+export const WEATHER_EXPOSURES: WeatherExposure[] = [
+  "outdoor",
+  "sheltered",
+  "indoor",
+  "underground",
+  "underwater",
+  "vehicle",
+];
 export const WEATHER_PHENOMENA: WeatherPhenomenon[] = [
   "none",
   "aurora",
@@ -50,6 +61,25 @@ export const WEATHER_PHENOMENA: WeatherPhenomenon[] = [
   "ashfall",
   "fireflies",
   "sandstorm",
+  "autumn-leaves",
+  "meteor-shower",
+  "rainbow",
+  "eclipse",
+  "blood-moon",
+  "heat-haze",
+  "hail",
+];
+export const WEATHER_CALENDAR_MODES: WeatherCalendarMode[] = [
+  "gregorian",
+  "day-counter",
+  "fantasy",
+  "stardate",
+];
+export const SIDECAR_TRIGGER_MODES: SidecarTriggerMode[] = [
+  "every-turn",
+  "smart",
+  "every-n-turns",
+  "manual-only",
 ];
 export const WEATHER_WIND_DIRECTIONS: WeatherWindDirection[] = [
   "none",
@@ -85,6 +115,11 @@ export const DEFAULT_PREFS: WeatherPrefs = {
   trackingMode: "sidecar",
   sidecarConnectionId: null,
   sidecarModel: null,
+  sidecarTriggerMode: "every-turn",
+  sidecarIntervalTurns: 2,
+  includeSensoryCues: true,
+  indoorWarmthEnabled: true,
+  parallaxEnabled: true,
   soundEnabled: false,
   soundWarmthEnabled: true,
   soundBiomeOverride: "auto",
@@ -225,6 +260,12 @@ function normalizeTrackingMode(value: unknown, fallback: WeatherTrackingMode): W
     : fallback;
 }
 
+function normalizeSidecarTriggerMode(value: unknown, fallback: SidecarTriggerMode): SidecarTriggerMode {
+  return typeof value === "string" && SIDECAR_TRIGGER_MODES.includes(value as SidecarTriggerMode)
+    ? (value as SidecarTriggerMode)
+    : fallback;
+}
+
 function normalizeBiomeOverride(value: unknown, fallback: SoundscapeBiomeOverride): SoundscapeBiomeOverride {
   return typeof value === "string" && SOUNDSCAPE_BIOME_OVERRIDES.includes(value as SoundscapeBiomeOverride)
     ? (value as SoundscapeBiomeOverride)
@@ -276,6 +317,25 @@ const EXPOSURE_ALIASES: Record<string, WeatherExposure> = {
   basement: "underground",
   crypt: "underground",
   mine: "underground",
+  underwater: "underwater",
+  submerged: "underwater",
+  undersea: "underwater",
+  diving: "underwater",
+  "ocean floor": "underwater",
+  reef: "underwater",
+  abyss: "underwater",
+  aquatic: "underwater",
+  vehicle: "vehicle",
+  train: "vehicle",
+  carriage: "vehicle",
+  car: "vehicle",
+  bus: "vehicle",
+  coach: "vehicle",
+  cockpit: "vehicle",
+  airship: "vehicle",
+  subway: "vehicle",
+  tram: "vehicle",
+  "cabin window": "vehicle",
 };
 
 export function normalizeExposure(value: unknown, fallback: WeatherExposure = "outdoor"): WeatherExposure {
@@ -326,6 +386,41 @@ const PHENOMENON_ALIASES: Record<string, WeatherPhenomenon> = {
   haboob: "sandstorm",
   sand: "sandstorm",
   grit: "sandstorm",
+  "autumn leaves": "autumn-leaves",
+  "autumn-leaves": "autumn-leaves",
+  "falling leaves": "autumn-leaves",
+  leaves: "autumn-leaves",
+  "maple leaves": "autumn-leaves",
+  foliage: "autumn-leaves",
+  "meteor shower": "meteor-shower",
+  "meteor-shower": "meteor-shower",
+  meteors: "meteor-shower",
+  "shooting stars": "meteor-shower",
+  "falling stars": "meteor-shower",
+  starfall: "meteor-shower",
+  rainbow: "rainbow",
+  sunshower: "rainbow",
+  "double rainbow": "rainbow",
+  prism: "rainbow",
+  eclipse: "eclipse",
+  "solar eclipse": "eclipse",
+  totality: "eclipse",
+  "black sun": "eclipse",
+  "blood moon": "blood-moon",
+  "blood-moon": "blood-moon",
+  "lunar eclipse": "blood-moon",
+  "crimson moon": "blood-moon",
+  "red moon": "blood-moon",
+  "heat haze": "heat-haze",
+  "heat-haze": "heat-haze",
+  heatwave: "heat-haze",
+  mirage: "heat-haze",
+  "heat shimmer": "heat-haze",
+  shimmer: "heat-haze",
+  hail: "hail",
+  hailstorm: "hail",
+  sleet: "hail",
+  "ice pellets": "hail",
 };
 
 export function normalizePhenomenon(value: unknown, fallback: WeatherPhenomenon = "none"): WeatherPhenomenon {
@@ -368,7 +463,11 @@ export function makeDefaultWeatherState(now = Date.now()): WeatherState {
   };
 }
 
-export function normalizeWeatherState(input: unknown, previous?: WeatherState | null): WeatherState {
+export function normalizeWeatherState(
+  input: unknown,
+  previous?: WeatherState | null,
+  latitude?: number,
+): WeatherState {
   const fallback = previous ?? makeDefaultWeatherState();
   const source = isRecord(input) ? input : {};
   const candidateDate = normalizeText(source.date, fallback.date, 24);
@@ -388,7 +487,7 @@ export function normalizeWeatherState(input: unknown, previous?: WeatherState | 
   // day-to-day tag does not erase a multi-day outlook.
   const forecastValue = source.forecast ?? source.forecast_days ?? source.forecastDays ?? source.forecastdays;
   const forecast = forecastValue === undefined ? fallback.forecast : normalizeForecast(forecastValue);
-  const derivedSeason = seasonFromStoryDate(date, time);
+  const derivedSeason = seasonFromStoryDate(date, time, latitude);
   const seasonOverride = normalizeSeason(
     source.seasonOverride === undefined ? source.season : source.seasonOverride,
   );
@@ -495,6 +594,25 @@ export function normalizePrefs(input: unknown): WeatherPrefs {
       typeof source.sidecarModel === "string" && source.sidecarModel.trim()
         ? source.sidecarModel.trim()
         : null,
+    sidecarTriggerMode: normalizeSidecarTriggerMode(
+      source.sidecarTriggerMode,
+      DEFAULT_PREFS.sidecarTriggerMode ?? "every-turn",
+    ),
+    sidecarIntervalTurns: Math.round(
+      clamp(parseNumeric(source.sidecarIntervalTurns) ?? (DEFAULT_PREFS.sidecarIntervalTurns ?? 2), 2, 10),
+    ),
+    includeSensoryCues:
+      typeof source.includeSensoryCues === "boolean"
+        ? source.includeSensoryCues
+        : Boolean(DEFAULT_PREFS.includeSensoryCues ?? true),
+    indoorWarmthEnabled:
+      typeof source.indoorWarmthEnabled === "boolean"
+        ? source.indoorWarmthEnabled
+        : Boolean(DEFAULT_PREFS.indoorWarmthEnabled ?? true),
+    parallaxEnabled:
+      typeof source.parallaxEnabled === "boolean"
+        ? source.parallaxEnabled
+        : Boolean(DEFAULT_PREFS.parallaxEnabled ?? true),
     soundEnabled:
       typeof source.soundEnabled === "boolean" ? source.soundEnabled : Boolean(DEFAULT_PREFS.soundEnabled),
     soundWarmthEnabled:
