@@ -126,10 +126,17 @@ const AUDIO_SAMPLE_PATHS: Record<SoundscapeSampleKey, string> = {
 };
 
 const MAX_CUSTOM_TRACK_BYTES = 6 * 1024 * 1024;
+const BASE64_PAYLOAD_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 
 function customTrackStoragePath(chatId: string): string {
   const safe = chatId.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 80);
-  return `custom_tracks/${safe}.bin`;
+  return `custom_tracks/${safe}.b64`;
+}
+
+function estimateBase64ByteLength(cleaned: string): number {
+  if (!cleaned || cleaned.length % 4 !== 0 || !BASE64_PAYLOAD_RE.test(cleaned)) return 0;
+  const padding = cleaned.endsWith("==") ? 2 : cleaned.endsWith("=") ? 1 : 0;
+  return Math.max(0, Math.floor((cleaned.length * 3) / 4) - padding);
 }
 
 async function loadCustomTrackConfig(chatId: string): Promise<CustomAmbientTrackConfig | null> {
@@ -151,11 +158,11 @@ async function clearCustomTrackConfig(chatId: string): Promise<void> {
 }
 
 async function loadCustomTrackAudioBase64(chatId: string): Promise<string | null> {
-  if (typeof spindle.storage?.readBinary !== "function") return null;
+  if (typeof spindle.storage?.read !== "function") return null;
   try {
-    const bytes = await spindle.storage.readBinary(customTrackStoragePath(chatId));
-    if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) return null;
-    return Buffer.from(bytes).toString("base64");
+    const encoded = await spindle.storage.read(customTrackStoragePath(chatId));
+    const trimmed = typeof encoded === "string" ? encoded.trim() : "";
+    return trimmed.length > 0 ? trimmed : null;
   } catch {
     return null;
   }
@@ -1153,33 +1160,34 @@ spindle.onFrontendMessage(async (raw, userId) => {
           send(userId, { type: "error", message: "Open a chat before attaching a custom ambient track." });
           break;
         }
-        if (typeof spindle.storage?.writeBinary !== "function") {
-          send(userId, { type: "error", message: "This Lumiverse host does not support binary extension storage for custom audio." });
+        if (typeof spindle.storage?.write !== "function") {
+          send(userId, { type: "error", message: "This Lumiverse host does not support extension storage for custom audio." });
           break;
         }
         await runSerialized(`chat:${chatId}`, async () => {
-          const bytes = Buffer.from(message.base64, "base64");
-          if (bytes.byteLength === 0) {
-            send(userId, { type: "error", message: "Selected audio file is empty." });
+          const cleaned = typeof message.base64 === "string" ? message.base64.replace(/\s+/g, "") : "";
+          const byteLength = estimateBase64ByteLength(cleaned);
+          if (byteLength === 0) {
+            send(userId, { type: "error", message: "Selected audio file is empty or invalid." });
             return;
           }
-          if (bytes.byteLength > MAX_CUSTOM_TRACK_BYTES) {
+          if (byteLength > MAX_CUSTOM_TRACK_BYTES) {
             send(userId, { type: "error", message: "Custom ambient track must be 6 MB or smaller." });
             return;
           }
-          await spindle.storage.writeBinary(customTrackStoragePath(chatId), new Uint8Array(bytes));
+          await spindle.storage.write(customTrackStoragePath(chatId), cleaned);
           const existing = await loadCustomTrackConfig(chatId);
           const nextTrack = normalizeCustomAmbientTrackConfig({
             name: message.name,
             enabled: true,
             volume: existing?.volume ?? 0.65,
             routing: message.routing ?? existing?.routing ?? "room",
-            sizeBytes: bytes.byteLength,
+            sizeBytes: byteLength,
           });
           if (!nextTrack) return;
           await saveCustomTrackConfig(chatId, nextTrack);
           send(userId, { type: "custom_track_config", chatId, track: nextTrack });
-          send(userId, { type: "custom_track_audio", chatId, name: nextTrack.name, base64: message.base64 });
+          send(userId, { type: "custom_track_audio", chatId, name: nextTrack.name, base64: cleaned });
         });
         break;
       }
