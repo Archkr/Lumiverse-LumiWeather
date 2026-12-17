@@ -1,9 +1,8 @@
 import type {
   SpindleComponentsHelper,
   SpindleConnectionOrganizationSnapshot,
-  SpindleSelectOption,
 } from "lumiverse-spindle-types";
-import { buildPresetWeatherState, matchWeatherScenePreset, WEATHER_SCENE_PRESETS } from "../presets";
+import { buildPresetWeatherState, matchWeatherScenePreset, WEATHER_SCENE_PRESETS, type WeatherScenePreset } from "../presets";
 import { decodeForecastText, encodeForecastText, forecastTextHint } from "../forecast-text";
 import { MAX_FORECAST_DAYS, normalizeTemperatureToken } from "../forecast-utils";
 import {
@@ -40,7 +39,7 @@ import type {
   WeatherWorldConfig,
 } from "../types";
 import { describeActiveSoundscapeLayers, type SoundscapeProfile } from "../soundscape";
-import { formatSolarHour, hourFromStoryTime, resolveHudTimePhase, resolveSolarArc } from "../time-utils";
+import { formatSolarHour, hourFromStoryTime, resolveHudTimePhase, resolveSolarArc, type SolarArc } from "../time-utils";
 import { conditionIcon } from "../weather-icons";
 import { DEFAULT_WORLD_CONFIG, LATITUDE_PRESETS, formatWorldDate } from "../world-config";
 import {
@@ -50,10 +49,6 @@ import {
   createSliderControl,
   createStepperControl,
   createSwitchControl,
-  type ModelComboboxControl,
-  type SelectControl,
-  type SliderControl,
-  type StepperControl,
   type SwitchControl,
 } from "./controls";
 
@@ -62,14 +57,45 @@ const CONDITIONS: WeatherCondition[] = ["clear", "cloudy", "rain", "storm", "sno
 const PALETTES: WeatherPalette[] = ["dawn", "day", "dusk", "night", "storm", "mist", "snow"];
 
 const PALETTE_SWATCHES: Record<WeatherPalette, string> = {
-  dawn: "#f4a261",
-  day: "#60a5fa",
-  dusk: "#e76f51",
-  night: "#6366f1",
-  storm: "#64748b",
+  dawn: "#fb923c",
+  day: "#38bdf8",
+  dusk: "#f97316",
+  night: "#818cf8",
+  storm: "#94a3b8",
   mist: "#94a3b8",
-  snow: "#cbd5e1",
+  snow: "#7dd3fc",
 };
+
+const PHENOMENON_TINTS: Partial<Record<WeatherPhenomenon, string>> = {
+  aurora: "#34d399",
+  blossoms: "#f472b6",
+  embers: "#fb923c",
+  "autumn-leaves": "#f59e0b",
+  "meteor-shower": "#60a5fa",
+  "blood-moon": "#f87171",
+  rainbow: "#34d399",
+  eclipse: "#fbbf24",
+  "heat-haze": "#fb923c",
+  hail: "#bae6fd",
+};
+
+type PresetCategory = "all" | "weather" | "skies" | "places";
+
+function presetCategoryOf(preset: WeatherScenePreset): Exclude<PresetCategory, "all"> {
+  if (preset.state.exposure && preset.state.exposure !== "outdoor") return "places";
+  if ((preset.state.phenomenon && preset.state.phenomenon !== "none") || preset.id === "clear-night") return "skies";
+  return "weather";
+}
+
+function presetTintOf(preset: WeatherScenePreset): string {
+  if (preset.state.phenomenon && preset.state.phenomenon !== "none") {
+    return PHENOMENON_TINTS[preset.state.phenomenon] ?? PALETTE_SWATCHES[preset.state.palette];
+  }
+  if (preset.state.exposure === "underwater") return "#22d3ee";
+  if (preset.state.exposure === "indoor") return "#f59e0b";
+  if (preset.state.exposure === "vehicle") return "#fb923c";
+  return PALETTE_SWATCHES[preset.state.palette];
+}
 
 const GRANULAR_MACROS = [
   "{{weather_location}}",
@@ -87,6 +113,11 @@ const GRANULAR_MACROS = [
   "{{weather_sunset}}",
   "{{weather_days_elapsed}}",
 ] as const;
+
+const SYNC_ICON_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 0 1-15.5 6.36L3 16"/><path d="M3 12a9 9 0 0 1 15.5-6.36L21 8"/><path d="M21 3v5h-5"/><path d="M3 21v-5h5"/></svg>`;
+const LOCK_ICON_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`;
+const UNLOCK_ICON_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.6-1.7"/></svg>`;
+const CLOCK_ICON_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>`;
 
 type StudioTabId = "scene" | "atmosphere" | "tracking" | "world";
 
@@ -139,6 +170,65 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/**
+ * Render a live SVG solar/celestial horizon arc showing where the sun (or moon)
+ * currently sits between sunrise and sunset.
+ */
+function buildSolarArcSvg(solar: SolarArc, timeString: string): string {
+  const hour = hourFromStoryTime(timeString);
+  const isNight = solar.phase === "night";
+  let t = 0.5;
+  if (solar.polar === "day") {
+    t = hour !== null ? Math.min(1, Math.max(0, hour / 24)) : 0.5;
+  } else if (solar.polar === "night") {
+    t = 0.5;
+  } else if (
+    hour !== null &&
+    solar.sunriseHour !== null &&
+    solar.sunsetHour !== null &&
+    solar.sunsetHour > solar.sunriseHour
+  ) {
+    const sunrise = solar.sunriseHour;
+    const sunset = solar.sunsetHour;
+    if (!isNight) {
+      t = (hour - sunrise) / (sunset - sunrise);
+    } else {
+      const nightLen = 24 - (sunset - sunrise);
+      const afterSunset = hour >= sunset ? hour - sunset : hour + 24 - sunset;
+      t = nightLen > 0 ? afterSunset / nightLen : 0.5;
+    }
+  }
+  t = Math.min(1, Math.max(0, t));
+
+  // Quadratic Bezier from (10, 30) via control (100, -14) to (190, 30)
+  const x0 = 10;
+  const y0 = 30;
+  const cx = 100;
+  const cy = -14;
+  const x1 = 190;
+  const y1 = 30;
+  const u = 1 - t;
+  const orbX = u * u * x0 + 2 * u * t * cx + t * t * x1;
+  const orbY = u * u * y0 + 2 * u * t * cy + t * t * y1;
+
+  // Approximate path length for dash progress (~198 units)
+  const totalLen = 198;
+  const litLen = Math.max(0, Math.min(totalLen, t * totalLen));
+
+  const orbColor = isNight ? "#c7d2fe" : "var(--stage-accent)";
+  const trackOpacity = isNight ? "0.22" : "0.26";
+
+  return [
+    `<svg class="lws-solar-svg" viewBox="0 0 200 36" preserveAspectRatio="none" aria-hidden="true">`,
+    `<line x1="4" y1="30" x2="196" y2="30" stroke="currentColor" stroke-opacity="0.16" stroke-dasharray="2 3" stroke-width="1"/>`,
+    `<path d="M ${x0} ${y0} Q ${cx} ${cy} ${x1} ${y1}" fill="none" stroke="currentColor" stroke-opacity="${trackOpacity}" stroke-width="1.5" stroke-linecap="round"/>`,
+    `<path d="M ${x0} ${y0} Q ${cx} ${cy} ${x1} ${y1}" fill="none" stroke="${orbColor}" stroke-opacity="${isNight ? "0.55" : "0.85"}" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="${litLen.toFixed(1)} ${totalLen}"/>`,
+    `<circle cx="${orbX.toFixed(1)}" cy="${orbY.toFixed(1)}" r="6.5" fill="${orbColor}" fill-opacity="0.22"/>`,
+    `<circle cx="${orbX.toFixed(1)}" cy="${orbY.toFixed(1)}" r="3.2" fill="${orbColor}"/>`,
+    `</svg>`,
+  ].join("");
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -231,19 +321,16 @@ export function createSettingsUI(
   const shell = el("div", "lws-shell");
   root.appendChild(shell);
 
-  // Only render a title header when mounted outside the host drawer (e.g. legacy Settings Extensions fallback)
   let fallbackHeaderStatus: HTMLElement | null = null;
   if (!inDrawer) {
     const fallbackHeader = el("header", "lws-fallback-header");
-    const brand = el("div", "lws-fallback-brand");
     const title = el("h3", "lws-fallback-title", "LumiWeather Studio");
-    fallbackHeaderStatus = el("span", "lws-badge", "Waiting");
-    brand.append(title, fallbackHeaderStatus);
-    fallbackHeader.appendChild(brand);
+    fallbackHeaderStatus = el("span", "lws-badge-inline", "Waiting");
+    fallbackHeader.append(title, fallbackHeaderStatus);
     shell.appendChild(fallbackHeader);
   }
 
-  // Top-level dismissible notice banner (replaces hijacking the bottom Manual Scene error box)
+  // Top-level dismissible notice banner
   const noticeEl = el("div", "lws-notice");
   noticeEl.setAttribute("role", "alert");
   noticeEl.hidden = true;
@@ -258,7 +345,7 @@ export function createSettingsUI(
   noticeEl.append(noticeCopy, noticeDismiss);
   shell.appendChild(noticeEl);
 
-  // Sticky 4-Tab Segmented Bar
+  // Flush Underline 4-Tab Navigation Rail
   const tabBar = el("div", "lws-tabs");
   tabBar.setAttribute("role", "tablist");
   tabBar.setAttribute("aria-label", "LumiWeather sections");
@@ -308,7 +395,6 @@ export function createSettingsUI(
   }
   shell.appendChild(tabBar);
 
-  // Create the 4 tab panels
   const createPanel = (id: StudioTabId): HTMLElement => {
     const panel = el("div", "lws-panel-view");
     panel.setAttribute("role", "tabpanel");
@@ -323,35 +409,25 @@ export function createSettingsUI(
   const trackingPanel = createPanel("tracking");
   const worldPanel = createPanel("world");
 
-  // Reusable layout helpers
-  const makeCard = (titleText?: string, badge?: HTMLElement, rightControl?: HTMLElement) => {
-    const card = el("section", "lws-card");
-    if (titleText || badge || rightControl) {
-      const head = el("div", "lws-card-head");
-      const left = el("div", "lws-card-title-wrap");
-      if (titleText) left.appendChild(el("h4", "lws-card-title", titleText));
-      if (badge) left.appendChild(badge);
-      head.appendChild(left);
-      if (rightControl) head.appendChild(rightControl);
-      card.appendChild(head);
-    }
-    return card;
-  };
-
-  const makeDetailsCard = (titleText: string, defaultOpen: boolean, badgeEl?: HTMLElement) => {
-    const details = el("details", "lws-card-details");
+  // Layout primitives
+  const makeDisclosure = (titleText: string, defaultOpen: boolean) => {
+    const details = el("details", "lws-disclosure");
     details.open = defaultOpen;
     const summary = el("summary");
-    const titleSpan = el("span", "lws-details-title", titleText);
-    summary.appendChild(titleSpan);
-    if (badgeEl) {
-      const slot = el("span", "lws-summary-badge");
-      slot.appendChild(badgeEl);
-      summary.appendChild(slot);
-    }
-    const body = el("div", "lws-details-body");
+    const titleSpan = el("span", undefined, titleText);
+    const metaSpan = el("span", "lws-summary-meta");
+    summary.append(titleSpan, metaSpan);
+    const body = el("div", "lws-disclosure-body");
     details.append(summary, body);
-    return { details, body };
+    return {
+      details,
+      body,
+      setMeta(text: string, tone?: "warning" | "primary") {
+        metaSpan.textContent = text;
+        if (tone) metaSpan.dataset.tone = tone;
+        else delete metaSpan.dataset.tone;
+      },
+    };
   };
 
   const makeSwitchRow = (titleText: string, control: SwitchControl, hintText?: string) => {
@@ -375,25 +451,20 @@ export function createSettingsUI(
     return field;
   };
 
-  const makeBadge = (text: string, tone: "neutral" | "primary" | "success" | "warning" | "error" = "neutral") => {
-    const badge = el("span", "lws-badge");
-    if (tone !== "neutral") badge.dataset.tone = tone;
-    const dot = el("span", "lws-dot");
-    const label = el("span", undefined, text);
-    badge.append(dot, label);
+  const makeInlineBadge = (text: string) => {
+    const badge = el("span", "lws-badge-inline", text);
     return {
       el: badge,
-      set(nextText: string, nextTone: "neutral" | "primary" | "success" | "warning" | "error" = "neutral") {
-        label.textContent = nextText;
-        if (nextTone === "neutral") delete badge.dataset.tone;
-        else badge.dataset.tone = nextTone;
+      set(nextText: string, tone?: "primary" | "success" | "warning" | "error") {
+        badge.textContent = nextText;
+        if (tone) badge.dataset.tone = tone;
+        else delete badge.dataset.tone;
       },
     };
   };
 
   // Runtime state tracking
   let currentChatId: string | null = null;
-  let currentPrefs: WeatherPrefs | null = null;
   let currentState: WeatherState | null = null;
   let currentWorldConfig: WeatherWorldConfig = {
     ...DEFAULT_WORLD_CONFIG,
@@ -405,6 +476,7 @@ export function createSettingsUI(
   let explicitError: string | null = null;
   let manualDraftDirty = false;
   let worldDraftDirty = false;
+  let activePresetCategory: PresetCategory = "all";
   let intensitySaveTimer: number | null = null;
   let pendingIntensity: number | null = null;
   let modelSaveTimer: number | null = null;
@@ -425,63 +497,39 @@ export function createSettingsUI(
   };
 
   // =========================================================================
-  // TAB 1: SCENE (Live Scene Card + Time Steppers + Presets + Manual Editor)
+  // TAB 1: SCENE (Atmospheric Stage + Time Scrub + Compact Presets + Manual)
   // =========================================================================
 
-  const sceneStatusBadge = makeBadge("Waiting", "neutral");
-  const liveSceneCard = el("section", "lws-card lws-scene-card");
+  const stage = el("section", "lws-stage");
 
-  const sceneTopRow = el("div", "lws-scene-top");
-  const sceneIconWrap = el("div", "lws-scene-icon");
-  const sceneTitleCol = el("div", "lws-scene-title-col");
-  const sceneLocationEl = el("div", "lws-scene-location", "No active scene");
-  const sceneConditionLine = el("div", "lws-scene-condition", "Waiting for weather state");
-  sceneTitleCol.append(sceneLocationEl, sceneConditionLine);
-  const sceneTempEl = el("div", "lws-scene-temp", "--");
-  sceneTopRow.append(sceneIconWrap, sceneTitleCol, sceneTempEl);
+  // Top borderless status & quick action strip
+  const stageBar = el("div", "lws-stage-bar");
+  const stageStatus = el("div", "lws-stage-status");
+  const stageDot = el("span", "lws-stage-dot");
+  const stageStatusLabel = el("span", undefined, "Waiting for scene");
+  stageStatus.append(stageDot, stageStatusLabel);
 
-  const sceneSummaryEl = el("p", "lws-scene-summary");
-  const sceneMetaChips = el("div", "lws-meta-chips");
-  const sceneForecastStrip = el("div", "lws-forecast-strip");
-  sceneForecastStrip.hidden = true;
-
-  const sceneMetaFooter = el("div", "lws-scene-meta-footer");
-  const sceneSyncHint = el("span", "lws-hint");
-  sceneMetaFooter.append(sceneStatusBadge.el, sceneSyncHint);
-
-  const timeSteps: Array<{ step: WeatherTimeStep; label: string }> = [
-    { step: "+15m", label: "+15m" },
-    { step: "+1h", label: "+1h" },
-    { step: "+6h", label: "+6h" },
-    { step: "next-dawn", label: "Next dawn" },
-    { step: "next-day", label: "+1 day" },
-  ];
-  const stepperRow = el("div", "lws-stepper-row");
-  const stepperButtons: HTMLButtonElement[] = [];
-  for (const item of timeSteps) {
-    const btn = el("button", "lws-btn lws-btn-sm lws-step-btn", item.label);
-    btn.type = "button";
-    btn.addEventListener("click", () => {
-      explicitError = null;
-      syncNotice();
-      manualDraftDirty = false;
-      sendToBackend({ type: "step_time", step: item.step });
-    });
-    stepperButtons.push(btn);
-    stepperRow.appendChild(btn);
-  }
-
-  const sceneQuickActions = el("div", "lws-btn-row");
-  const sceneAnalyzeBtn = el("button", "lws-btn lws-btn-primary", "Analyze scene");
-  sceneAnalyzeBtn.type = "button";
-  sceneAnalyzeBtn.addEventListener("click", () => {
+  const stageTools = el("div", "lws-stage-tools");
+  const stageAnalyzeBtn = el("button", "lws-ghost-tool");
+  stageAnalyzeBtn.type = "button";
+  stageAnalyzeBtn.title = "Analyze current chat scene now";
+  const stageAnalyzeIcon = el("span");
+  stageAnalyzeIcon.innerHTML = SYNC_ICON_SVG;
+  const stageAnalyzeLabel = el("span", undefined, "Sync");
+  stageAnalyzeBtn.append(stageAnalyzeIcon, stageAnalyzeLabel);
+  stageAnalyzeBtn.addEventListener("click", () => {
     explicitError = null;
     syncNotice();
     sendToBackend({ type: "extract_now" });
   });
-  const sceneSyncToggleBtn = el("button", "lws-btn", "Resume story sync");
-  sceneSyncToggleBtn.type = "button";
-  sceneSyncToggleBtn.addEventListener("click", () => {
+
+  const stageLockBtn = el("button", "lws-ghost-tool");
+  stageLockBtn.type = "button";
+  const stageLockIcon = el("span");
+  stageLockIcon.innerHTML = LOCK_ICON_SVG;
+  const stageLockLabel = el("span", undefined, "Lock");
+  stageLockBtn.append(stageLockIcon, stageLockLabel);
+  stageLockBtn.addEventListener("click", () => {
     explicitError = null;
     syncNotice();
     manualDraftDirty = false;
@@ -491,35 +539,133 @@ export function createSettingsUI(
       sendToBackend({ type: "set_manual_state", state: { ...currentState, source: "manual" } });
     }
   });
-  sceneQuickActions.append(sceneAnalyzeBtn, sceneSyncToggleBtn);
+  stageTools.append(stageAnalyzeBtn, stageLockBtn);
+  stageBar.append(stageStatus, stageTools);
 
-  liveSceneCard.append(
-    sceneTopRow,
-    sceneSummaryEl,
-    sceneMetaChips,
-    sceneForecastStrip,
-    sceneMetaFooter,
-    stepperRow,
-    sceneQuickActions,
-  );
-  scenePanel.appendChild(liveSceneCard);
+  // Main editorial hero row
+  const stageHero = el("div", "lws-stage-hero");
+  const stageMain = el("div", "lws-stage-main");
+  const stageIconWrap = el("div", "lws-stage-icon");
+  const stageCopy = el("div", "lws-stage-copy");
+  const stageLocationEl = el("div", "lws-stage-location", "No active scene");
+  const stageSubEl = el("div", "lws-stage-sub", "Ready to track weather");
+  stageCopy.append(stageLocationEl, stageSubEl);
+  stageMain.append(stageIconWrap, stageCopy);
+  const stageTempEl = el("div", "lws-stage-temp", "--");
+  stageHero.append(stageMain, stageTempEl);
 
-  // Scene Presets (Collapsible card, open by default)
-  const presetsBadge = makeBadge(`${WEATHER_SCENE_PRESETS.length} presets`, "neutral");
-  const presetsSection = makeDetailsCard("Quick scene presets", true, presetsBadge.el);
+  const stageSummaryEl = el("p", "lws-stage-summary");
+
+  // Live Solar Horizon Arc
+  const solarWrap = el("div", "lws-solar-wrap");
+  const solarArcRow = el("div", "lws-solar-arc");
+  const sunriseCol = el("div", "lws-solar-end");
+  const sunriseVal = el("strong", undefined, "6:00 AM");
+  sunriseCol.append(el("span", undefined, "Sunrise"), sunriseVal);
+  const solarSvgSlot = el("div");
+  const sunsetCol = el("div", "lws-solar-end lws-solar-end--right");
+  const sunsetVal = el("strong", undefined, "6:00 PM");
+  sunsetCol.append(el("span", undefined, "Sunset"), sunsetVal);
+  solarArcRow.append(sunriseCol, solarSvgSlot, sunsetCol);
+  solarWrap.appendChild(solarArcRow);
+
+  // Borderless Telemetry Strip
+  const telemetryEl = el("div", "lws-telemetry");
+
+  // Integrated Flush 3-Day Forecast Rail
+  const forecastRail = el("div", "lws-forecast-rail");
+  forecastRail.hidden = true;
+
+  stage.append(stageBar, stageHero, stageSummaryEl, solarWrap, telemetryEl, forecastRail);
+  scenePanel.appendChild(stage);
+
+  // Unified Flush Time-Scrub Track
+  const timeBar = el("div", "lws-timebar");
+  const timeBarIcon = el("div", "lws-timebar-icon");
+  timeBarIcon.innerHTML = CLOCK_ICON_SVG;
+  timeBarIcon.title = "Step story time forward";
+  timeBar.appendChild(timeBarIcon);
+
+  const timeSteps: Array<{ step: WeatherTimeStep; label: string }> = [
+    { step: "+15m", label: "+15m" },
+    { step: "+1h", label: "+1h" },
+    { step: "+6h", label: "+6h" },
+    { step: "next-dawn", label: "Dawn" },
+    { step: "next-day", label: "+1d" },
+  ];
+  const timeBarButtons: HTMLButtonElement[] = [];
+  for (const item of timeSteps) {
+    const btn = el("button", "lws-timebar-btn", item.label);
+    btn.type = "button";
+    btn.title = item.step === "next-dawn" ? "Advance to next dawn" : `Advance story time by ${item.label}`;
+    btn.addEventListener("click", () => {
+      explicitError = null;
+      syncNotice();
+      manualDraftDirty = false;
+      sendToBackend({ type: "step_time", step: item.step });
+    });
+    timeBarButtons.push(btn);
+    timeBar.appendChild(btn);
+  }
+  scenePanel.appendChild(timeBar);
+
+  // Compact Atmospheric Preset Palette with Inline Mood Filters
+  const presetsBlock = el("section", "lws-section-block");
+  const presetsHead = el("div", "lws-section-head");
+  presetsHead.appendChild(el("h4", "lws-section-title", "Atmosphere presets"));
+
+  const filterStrip = el("div", "lws-filter-strip");
+  const filterDefs: Array<{ id: PresetCategory; label: string }> = [
+    { id: "all", label: "All" },
+    { id: "weather", label: "Weather" },
+    { id: "skies", label: "Skies" },
+    { id: "places", label: "Places" },
+  ];
+  const filterBtns = new Map<PresetCategory, HTMLButtonElement>();
   const presetGrid = el("div", "lws-preset-grid");
-  const presetButtons = new Map<string, HTMLButtonElement>();
+  const presetEntries: Array<{
+    preset: WeatherScenePreset;
+    category: Exclude<PresetCategory, "all">;
+    btn: HTMLButtonElement;
+    metaEl: HTMLSpanElement;
+  }> = [];
+
+  const applyPresetFilter = (category: PresetCategory) => {
+    activePresetCategory = category;
+    for (const [id, btn] of filterBtns) {
+      btn.setAttribute("aria-pressed", String(id === category));
+    }
+    for (const item of presetEntries) {
+      item.btn.hidden = category !== "all" && item.category !== category;
+    }
+  };
+
+  for (const def of filterDefs) {
+    const btn = el("button", "lws-filter-btn", def.label);
+    btn.type = "button";
+    btn.setAttribute("aria-pressed", String(def.id === activePresetCategory));
+    btn.addEventListener("click", () => applyPresetFilter(def.id));
+    filterBtns.set(def.id, btn);
+    filterStrip.appendChild(btn);
+  }
+  presetsHead.appendChild(filterStrip);
 
   for (const preset of WEATHER_SCENE_PRESETS) {
     const btn = el("button", "lws-preset");
     btn.type = "button";
-    const head = el("span", "lws-preset-head");
-    const swatch = el("span", "lws-preset-swatch");
-    swatch.style.background = PALETTE_SWATCHES[preset.state.palette] ?? "var(--lumiverse-primary)";
+    btn.title = preset.description;
+    btn.style.setProperty("--preset-tint", presetTintOf(preset));
+
+    const icon = el("span", "lws-preset-icon");
+    const phase = resolveHudTimePhase(preset.state.palette, hourFromStoryTime(preset.state.time));
+    icon.innerHTML = conditionIcon(preset.state.condition, phase);
+
+    const textCol = el("span", "lws-preset-text");
     const label = el("span", "lws-preset-label", preset.label);
-    head.append(swatch, label);
-    const copy = el("span", "lws-preset-copy", preset.description);
-    btn.append(head, copy);
+    const metaEl = el("span", "lws-preset-meta", `${preset.state.temperature} · ${formatLabelWords(preset.state.palette)}`);
+    textCol.append(label, metaEl);
+    btn.append(icon, textCol);
+
     btn.addEventListener("click", () => {
       const next = buildPresetWeatherState(preset.id, currentState);
       if (!next) return;
@@ -528,15 +674,16 @@ export function createSettingsUI(
       manualDraftDirty = false;
       sendToBackend({ type: "set_manual_state", state: next });
     });
-    presetButtons.set(preset.id, btn);
+
+    presetEntries.push({ preset, category: presetCategoryOf(preset), btn, metaEl });
     presetGrid.appendChild(btn);
   }
-  presetsSection.body.appendChild(presetGrid);
-  scenePanel.appendChild(presetsSection.details);
 
-  // Manual Scene Editor (Collapsible card)
-  const manualBadge = makeBadge("Story sync", "neutral");
-  const manualSection = makeDetailsCard("Manual scene editor", false, manualBadge.el);
+  presetsBlock.append(presetsHead, presetGrid);
+  scenePanel.appendChild(presetsBlock);
+
+  // Manual Scene Editor (Clean Hairline Disclosure)
+  const manualSection = makeDisclosure("Manual scene editor", false);
 
   const manualConditionSelect = track(
     createSelectControl(components, {
@@ -764,11 +911,7 @@ export function createSettingsUI(
   manualActions.append(applyManualBtn, resumeSyncBtn);
 
   manualSection.body.append(
-    makeSwitchRow(
-      "Manual override",
-      manualOverrideSwitch,
-      "Lock this chat to your custom scene instead of following story updates.",
-    ),
+    makeSwitchRow("Manual override", manualOverrideSwitch, "Lock this chat to custom weather values."),
     manualGrid,
     manualIntensitySlider.element,
     makeField("Forecast outlook", forecastInput),
@@ -778,12 +921,21 @@ export function createSettingsUI(
   scenePanel.appendChild(manualSection.details);
 
   // =========================================================================
-  // TAB 2: FX & AUDIO (Visual Effects + Soundscape Mixer + Custom Track)
+  // TAB 2: FX & AUDIO (Open Visual Controls + Soundscape Deck + Custom Loop)
   // =========================================================================
 
   const savePrefs = (patch: Partial<WeatherPrefs>) => {
     sendToBackend({ type: "save_prefs", prefs: patch });
   };
+
+  const visualSection = el("section", "lws-divider-section");
+  const visualHead = el("div", "lws-section-head");
+  const visualTitleGroup = el("div", "lws-deck-title-group");
+  visualTitleGroup.appendChild(el("h4", "lws-section-title", "Visual atmosphere"));
+  const efficiencyBadge = makeInlineBadge("Efficiency Mode");
+  efficiencyBadge.el.hidden = true;
+  efficiencyBadge.el.title = "Lumiverse Efficiency Mode is active; heavy motion and lightning are reduced automatically.";
+  visualTitleGroup.appendChild(efficiencyBadge.el);
 
   const effectsMasterSwitch = track(
     createSwitchControl(components, {
@@ -793,11 +945,7 @@ export function createSettingsUI(
       onChange: (checked) => savePrefs({ effectsEnabled: checked }),
     }),
   );
-  const efficiencyBadge = makeBadge("Efficiency Mode", "warning");
-  efficiencyBadge.el.hidden = true;
-  efficiencyBadge.el.title = "Lumiverse Efficiency Mode is active; heavy motion and lightning are reduced automatically.";
-
-  const effectsCard = makeCard("Visual atmosphere", efficiencyBadge.el, effectsMasterSwitch.element);
+  visualHead.append(visualTitleGroup, effectsMasterSwitch.element);
 
   const lightningSwitch = track(
     createSwitchControl(components, {
@@ -837,7 +985,7 @@ export function createSettingsUI(
   const forecastSwitch = track(
     createSwitchControl(components, {
       checked: true,
-      ariaLabel: "Show forecast outlook",
+      ariaLabel: "Show forecast on HUD",
       onChange: (checked) => savePrefs({ showForecast: checked }),
     }),
   );
@@ -937,8 +1085,8 @@ export function createSettingsUI(
     makeField("HUD clock", clockModeSelect.element),
   );
 
-  const fxSwitchStack = el("div", "lws-switch-stack");
-  fxSwitchStack.append(
+  const fxSwitchList = el("div", "lws-switch-list");
+  fxSwitchList.append(
     makeSwitchRow("Lightning flashes", lightningSwitch),
     makeSwitchRow("Indoor hearth glow", indoorWarmthSwitch),
     makeSwitchRow("Subtle depth parallax", parallaxSwitch),
@@ -947,16 +1095,27 @@ export function createSettingsUI(
     makeSwitchRow("Show forecast on HUD", forecastSwitch),
   );
 
-  const resetPositionBtn = el("button", "lws-btn lws-btn-sm", "Reset floating HUD position");
+  const resetPositionBtn = el("button", "lws-btn lws-btn-sm lws-btn-ghost", "Reset floating HUD position");
   resetPositionBtn.type = "button";
   resetPositionBtn.addEventListener("click", () => {
     sendToBackend({ type: "reset_widget_position" });
   });
 
-  effectsCard.append(intensitySlider.element, fxSelectGrid, fxSwitchStack, resetPositionBtn);
-  atmospherePanel.appendChild(effectsCard);
+  visualSection.append(visualHead, intensitySlider.element, fxSelectGrid, fxSwitchList, resetPositionBtn);
+  atmospherePanel.appendChild(visualSection);
 
-  // Soundscape Mixer Card
+  // Soundscape Deck
+  const soundDeck = el("section", "lws-deck");
+  const soundDeckHead = el("div", "lws-deck-head");
+  const soundDeckTitleGroup = el("div", "lws-deck-title-group");
+  const eqEl = el("span", "lws-eq");
+  eqEl.append(el("span"), el("span"), el("span"));
+  const soundDeckText = el("div");
+  const soundDeckTitle = el("h4", "lws-deck-title", "Soundscape mixer");
+  const soundDeckSub = el("div", "lws-deck-sub", "Muted");
+  soundDeckText.append(soundDeckTitle, soundDeckSub);
+  soundDeckTitleGroup.append(eqEl, soundDeckText);
+
   const soundEnabledSwitch = track(
     createSwitchControl(components, {
       checked: false,
@@ -965,16 +1124,9 @@ export function createSettingsUI(
       onChange: (checked) => savePrefs({ soundEnabled: checked }),
     }),
   );
-  const soundAcousticsBadge = makeBadge("Off", "neutral");
-  const soundCard = makeCard("Ambient soundscape", soundAcousticsBadge.el, soundEnabledSwitch.element);
+  soundDeckHead.append(soundDeckTitleGroup, soundEnabledSwitch.element);
 
-  const activeLayersBox = el("div", "lws-layer-panel");
-  const activeLayersHead = el("div", "lws-layer-head");
-  activeLayersHead.appendChild(el("span", "lws-section-label", "Active audio layers"));
-  const activeLayersAcoustics = el("span", "lws-hint");
-  activeLayersHead.appendChild(activeLayersAcoustics);
   const activeLayerChips = el("div", "lws-layer-chips");
-  activeLayersBox.append(activeLayersHead, activeLayerChips);
 
   const soundMixPresetSelect = track(
     createSelectControl(components, {
@@ -983,9 +1135,9 @@ export function createSettingsUI(
       searchThreshold: 99,
       options: [
         { value: "balanced", label: "Balanced" },
-        { value: "asmr", label: "ASMR (intimate & close)" },
-        { value: "cinematic", label: "Cinematic (wide & dramatic)" },
-        { value: "study", label: "Study (gentle background)" },
+        { value: "asmr", label: "ASMR (intimate)" },
+        { value: "cinematic", label: "Cinematic (wide)" },
+        { value: "study", label: "Study (gentle)" },
       ],
       onChange: (value) => savePrefs({ soundMixPreset: value as SoundscapeMixPreset }),
     }),
@@ -1066,7 +1218,7 @@ export function createSettingsUI(
       }),
     );
 
-  const masterVolSlider = makeVolumeSlider("soundVolume", "Master volume", 55);
+  const masterVolSlider = makeVolumeSlider("soundVolume", "Master", 55);
   const rainVolSlider = makeVolumeSlider("rainVolume", "Rain", 100);
   const windVolSlider = makeVolumeSlider("windVolume", "Wind", 100);
   const thunderVolSlider = makeVolumeSlider("thunderVolume", "Thunder", 100);
@@ -1081,10 +1233,7 @@ export function createSettingsUI(
     ambienceVolSlider.element,
   );
 
-  const soundOptionsDetails = el("details", "lws-sub-details");
-  const soundOptionsSummary = el("summary", undefined, "Acoustic & layer toggles");
-  const soundOptionsBody = el("div", "lws-details-body");
-
+  const soundOptionsDisclosure = makeDisclosure("Acoustic & layer options", false);
   const soundWarmthSwitch = track(
     createSwitchControl(components, {
       checked: true,
@@ -1095,7 +1244,7 @@ export function createSettingsUI(
   const soundDuckSwitch = track(
     createSwitchControl(components, {
       checked: true,
-      ariaLabel: "Duck during TTS / voice playback",
+      ariaLabel: "Duck during TTS / voice",
       onChange: (checked) => savePrefs({ soundDuckOnTts: checked }),
     }),
   );
@@ -1135,8 +1284,8 @@ export function createSettingsUI(
     }),
   );
 
-  const soundTogglesStack = el("div", "lws-switch-stack");
-  soundTogglesStack.append(
+  const soundTogglesList = el("div", "lws-switch-list");
+  soundTogglesList.append(
     makeSwitchRow("Soft ASMR warmth", soundWarmthSwitch),
     makeSwitchRow("Duck during TTS / voice", soundDuckSwitch),
     makeSwitchRow("Keep playing in background tabs", soundBackgroundSwitch),
@@ -1145,32 +1294,30 @@ export function createSettingsUI(
     makeSwitchRow("Air bed / room tone", airBedSwitch),
     makeSwitchRow("Phenomena & wind chimes", phenomenaAudioSwitch),
   );
-  soundOptionsBody.appendChild(soundTogglesStack);
-  soundOptionsDetails.append(soundOptionsSummary, soundOptionsBody);
+  soundOptionsDisclosure.body.appendChild(soundTogglesList);
 
-  soundCard.append(activeLayersBox, soundSelectGrid, volumeStack, soundOptionsDetails);
-  atmospherePanel.appendChild(soundCard);
+  soundDeck.append(soundDeckHead, activeLayerChips, soundSelectGrid, volumeStack, soundOptionsDisclosure.details);
+  atmospherePanel.appendChild(soundDeck);
 
-  // Per-Chat Custom Ambient Loop (Collapsible card)
-  const customTrackBadge = makeBadge("None", "neutral");
-  const customTrackSection = makeDetailsCard("Per-chat custom ambient loop", false, customTrackBadge.el);
-
-  const customTrackHint = el(
-    "p",
-    "lws-hint",
-    "Attach a personal MP3, OGG, or WAV loop (up to 6 MB) for this chat.",
-  );
+  // Per-Chat Custom Ambient Loop Dropzone
+  const customTrackDisclosure = makeDisclosure("Per-chat custom ambient loop", false);
   const customTrackFileInput = el("input");
   customTrackFileInput.type = "file";
   customTrackFileInput.accept = "audio/*";
   customTrackFileInput.hidden = true;
 
-  const customTrackBtnRow = el("div", "lws-btn-row");
-  const customTrackUploadBtn = el("button", "lws-btn", "Upload audio loop…");
+  const dropzone = el("div", "lws-dropzone");
+  const dropzoneCopy = el("div", "lws-dropzone-copy");
+  const customTrackTitle = el("div", "lws-dropzone-title", "No custom track attached");
+  const customTrackHint = el("span", "lws-hint", "MP3, OGG, or WAV up to 6 MB");
+  dropzoneCopy.append(customTrackTitle, customTrackHint);
+
+  const dropzoneActions = el("div", "lws-stage-tools");
+  const customTrackUploadBtn = el("button", "lws-btn lws-btn-sm", "Upload…");
   customTrackUploadBtn.type = "button";
   customTrackUploadBtn.addEventListener("click", () => customTrackFileInput.click());
 
-  const customTrackClearBtn = el("button", "lws-btn lws-btn-danger", "Remove");
+  const customTrackClearBtn = el("button", "lws-btn lws-btn-sm lws-btn-danger", "Remove");
   customTrackClearBtn.type = "button";
   customTrackClearBtn.hidden = true;
   customTrackClearBtn.addEventListener("click", () => {
@@ -1184,7 +1331,8 @@ export function createSettingsUI(
       sendToBackend({ type: "clear_custom_track" });
     });
   });
-  customTrackBtnRow.append(customTrackUploadBtn, customTrackClearBtn);
+  dropzoneActions.append(customTrackUploadBtn, customTrackClearBtn);
+  dropzone.append(dropzoneCopy, dropzoneActions);
 
   const customTrackControls = el("div", "lws-stack");
   customTrackControls.hidden = true;
@@ -1276,35 +1424,34 @@ export function createSettingsUI(
     makeField("Acoustic routing", customTrackRoutingSelect.element),
     customTrackVolumeSlider.element,
   );
-  customTrackSection.body.append(customTrackHint, customTrackFileInput, customTrackBtnRow, customTrackControls);
-  atmospherePanel.appendChild(customTrackSection.details);
+  customTrackDisclosure.body.append(customTrackFileInput, dropzone, customTrackControls);
+  atmospherePanel.appendChild(customTrackDisclosure.details);
 
   // =========================================================================
-  // TAB 3: TRACKING (Mode + Sidecar AI + Legacy Prompt + Reference Macros)
+  // TAB 3: TRACKING (Visual Mode Picker + Sidecar Config + Macros)
   // =========================================================================
 
-  const trackingCard = makeCard("Scene tracking");
+  const trackingModeSection = el("section", "lws-divider-section");
+  trackingModeSection.appendChild(el("h4", "lws-section-title", "Tracking mode"));
 
-  const trackingModeSelect = track(
-    createSelectControl(components, {
-      value: "sidecar",
-      ariaLabel: "Tracking mode",
-      searchThreshold: 99,
-      options: [
-        {
-          value: "sidecar",
-          label: "Background sidecar AI",
-          sublabel: "Prompt-cache friendly · zero tags in prose",
-        },
-        {
-          value: "tags",
-          label: "Legacy XML tags",
-          sublabel: "Main model emits <weather-state> tags",
-        },
-      ],
-      onChange: (value) => savePrefs({ trackingMode: value as WeatherTrackingMode }),
-    }),
+  const modeGrid = el("div", "lws-mode-grid");
+  const sidecarModeCard = el("button", "lws-mode-card");
+  sidecarModeCard.type = "button";
+  sidecarModeCard.append(
+    el("span", "lws-mode-card-title", "Background sidecar"),
+    el("span", "lws-mode-card-sub", "Cache-friendly · zero tags in prose"),
   );
+  sidecarModeCard.addEventListener("click", () => savePrefs({ trackingMode: "sidecar" as WeatherTrackingMode }));
+
+  const legacyModeCard = el("button", "lws-mode-card");
+  legacyModeCard.type = "button";
+  legacyModeCard.append(
+    el("span", "lws-mode-card-title", "Legacy XML tags"),
+    el("span", "lws-mode-card-sub", "Main model emits <weather-state>"),
+  );
+  legacyModeCard.addEventListener("click", () => savePrefs({ trackingMode: "tags" as WeatherTrackingMode }));
+
+  modeGrid.append(sidecarModeCard, legacyModeCard);
 
   const sensoryCuesSwitch = track(
     createSwitchControl(components, {
@@ -1314,24 +1461,22 @@ export function createSettingsUI(
     }),
   );
 
-  trackingCard.append(
-    makeField("Tracking mode", trackingModeSelect.element),
+  trackingModeSection.append(
+    modeGrid,
     makeSwitchRow(
-      "Include sensory & shift cues in prompt",
+      "Include sensory & shift cues",
       sensoryCuesSwitch,
-      "Adds compact weather transition deltas and atmospheric cues when the scene changes.",
+      "Adds compact weather transition deltas when the scene shifts.",
     ),
   );
-  trackingPanel.appendChild(trackingCard);
+  trackingPanel.appendChild(trackingModeSection);
 
-  // Sidecar AI Card
-  const sidecarStatusBadge = makeBadge("Ready", "success");
-  const sidecarCard = makeCard("Sidecar AI", sidecarStatusBadge.el);
-  const sidecarHint = el(
-    "p",
-    "lws-hint",
-    "Runs after each reply with reasoning off and injects only the current scene state at the end of context.",
-  );
+  // Sidecar AI Section
+  const sidecarSection = el("section", "lws-divider-section");
+  const sidecarHead = el("div", "lws-section-head");
+  sidecarHead.appendChild(el("h4", "lws-section-title", "Sidecar AI"));
+  const sidecarStatusBadge = makeInlineBadge("Ready");
+  sidecarHead.appendChild(sidecarStatusBadge.el);
 
   const sidecarConnectionSelect = track(
     createSelectControl(components, {
@@ -1424,14 +1569,13 @@ export function createSettingsUI(
   });
   sidecarActionRow.append(extractNowBtn, refreshProfilesBtn);
 
-  const migrationBox = el("div", "lws-inset-box");
   const migrationRow = el("div", "lws-row");
   const migrationCopy = el("div", "lws-row-copy");
   migrationCopy.append(
-    el("div", "lws-row-title", "Legacy tag migration"),
-    el("div", "lws-hint", "Move inline <weather-state> tags from older messages into hidden metadata."),
+    el("div", "lws-row-title", "Migrate legacy XML tags"),
+    el("div", "lws-hint", "Move inline tags in this chat into hidden metadata."),
   );
-  const migrateTagsBtn = el("button", "lws-btn lws-btn-sm", "Migrate chat");
+  const migrateTagsBtn = el("button", "lws-btn lws-btn-sm", "Migrate");
   migrateTagsBtn.type = "button";
   migrateTagsBtn.addEventListener("click", () => {
     explicitError = null;
@@ -1441,22 +1585,23 @@ export function createSettingsUI(
   migrationRow.append(migrationCopy, migrateTagsBtn);
   const migrationStatusText = el("p", "lws-hint");
   migrationStatusText.hidden = true;
-  migrationBox.append(migrationRow, migrationStatusText);
 
-  sidecarCard.append(
-    sidecarHint,
+  sidecarSection.append(
+    sidecarHead,
     makeField("Connection profile", sidecarConnectionSelect.element),
     makeField("Model override", sidecarModelControl.element, clearModelBtn),
     makeField("Extraction cadence", sidecarTriggerSelect.element),
     sidecarIntervalField,
     sidecarActionRow,
-    migrationBox,
+    migrationRow,
+    migrationStatusText,
   );
-  trackingPanel.appendChild(sidecarCard);
+  trackingPanel.appendChild(sidecarSection);
 
-  // Legacy Tag Prompt Card (shown only in Legacy XML mode)
-  const legacyPromptCard = makeCard("Legacy tag prompt snippet");
-  legacyPromptCard.hidden = true;
+  // Legacy Tag Prompt Snippet
+  const legacySection = el("section", "lws-divider-section");
+  legacySection.hidden = true;
+  legacySection.appendChild(el("h4", "lws-section-title", "Legacy prompt snippet"));
   const legacyCopyBtn = el("button", "lws-btn lws-btn-sm", "Copy");
   legacyCopyBtn.type = "button";
   legacyCopyBtn.addEventListener("click", () => {
@@ -1468,14 +1613,14 @@ export function createSettingsUI(
   });
   const legacyCodeRow = el("div", "lws-code-row");
   legacyCodeRow.append(el("code", "lws-code-pill", "{{weather_tracker}}"), legacyCopyBtn);
-  legacyPromptCard.append(
-    el("p", "lws-hint", "Place this in your active character or preset system prompt so the main model emits <weather-state> tags."),
+  legacySection.append(
+    el("p", "lws-hint", "Place this in your active system prompt so the main model emits <weather-state> tags."),
     legacyCodeRow,
   );
-  trackingPanel.appendChild(legacyPromptCard);
+  trackingPanel.appendChild(legacySection);
 
-  // Reference Macros (Collapsible, collapsed by default)
-  const macrosSection = makeDetailsCard("Reference macros", false);
+  // Reference Macros Disclosure
+  const macrosSection = makeDisclosure("Reference macros", false);
   const visualCopyBtn = el("button", "lws-btn lws-btn-sm", "Copy");
   visualCopyBtn.type = "button";
   visualCopyBtn.addEventListener("click", () => {
@@ -1496,11 +1641,10 @@ export function createSettingsUI(
     chip.addEventListener("click", () => {
       void copyTextToClipboard(macro).then((ok) => {
         if (!ok) return;
-        const original = macro;
         chip.textContent = "Copied!";
         chip.dataset.copied = "true";
         window.setTimeout(() => {
-          chip.textContent = original;
+          chip.textContent = macro;
           delete chip.dataset.copied;
         }, 1200);
       });
@@ -1508,18 +1652,39 @@ export function createSettingsUI(
     macroChipsWrap.appendChild(chip);
   }
   macrosSection.body.append(
-    el("p", "lws-hint", "Click any macro to copy it for prompts or image generation. Current scene state is injected automatically."),
+    el("p", "lws-hint", "Click any token to copy it for prompts or image generation."),
     visualRow,
     macroChipsWrap,
   );
   trackingPanel.appendChild(macrosSection.details);
 
   // =========================================================================
-  // TAB 4: WORLD & ALMANAC (World Config + Location Memory + Weather Chronicle)
+  // TAB 4: WORLD (Celestial Preview + Calendar/Climate + Locations + Timeline)
   // =========================================================================
 
-  const worldSaveBadge = makeBadge("Saved", "neutral");
-  const worldCard = makeCard("World, calendar & climate", worldSaveBadge.el);
+  // Live Celestial & Calendar Preview Strip
+  const celestialStrip = el("div", "lws-celestial-strip");
+  const celestialDateVal = el("span", "lws-celestial-v", "—");
+  const celestialSeasonVal = el("span", "lws-celestial-v", "—");
+  const celestialMoonVal = el("span", "lws-celestial-v", "—");
+  const makeCelestialCell = (k: string, valEl: HTMLElement) => {
+    const cell = el("div", "lws-celestial-cell");
+    cell.append(el("span", "lws-celestial-k", k), valEl);
+    return cell;
+  };
+  celestialStrip.append(
+    makeCelestialCell("Calendar", celestialDateVal),
+    makeCelestialCell("Season", celestialSeasonVal),
+    makeCelestialCell("Lunar", celestialMoonVal),
+  );
+  worldPanel.appendChild(celestialStrip);
+
+  // Astronomy & Climate Section
+  const worldSection = el("section", "lws-divider-section");
+  const worldHead = el("div", "lws-section-head");
+  worldHead.appendChild(el("h4", "lws-section-title", "Calendar & climate"));
+  const worldSaveBadge = makeInlineBadge("Saved");
+  worldHead.appendChild(worldSaveBadge.el);
 
   const markWorldDirty = () => {
     worldDraftDirty = true;
@@ -1544,7 +1709,7 @@ export function createSettingsUI(
   const latitudePresetSelect = track(
     createSelectControl(components, {
       value: "40",
-      ariaLabel: "Hemisphere / region preset",
+      ariaLabel: "Region preset",
       searchThreshold: 12,
       options: [
         ...LATITUDE_PRESETS.map((p) => ({ value: String(p.latitude), label: p.label })),
@@ -1653,20 +1818,19 @@ export function createSettingsUI(
     secondMoonField,
   );
 
-  worldCard.append(
-    el("p", "lws-hint", "Set per-chat hemisphere astronomy, custom calendars, lunar cycles, and climate rules."),
+  worldSection.append(
+    worldHead,
     worldGrid,
     makeSwitchRow("Enable twin fantasy moon", secondMoonSwitch),
     makeField("World climate rule", climateRuleInput),
     saveWorldBtn,
   );
-  worldPanel.appendChild(worldCard);
+  worldPanel.appendChild(worldSection);
 
-  // Remembered Locations (Collapsible)
-  const locationCountBadge = makeBadge("0 saved", "neutral");
-  const locationsSection = makeDetailsCard("Remembered locations", true, locationCountBadge.el);
-  const locationBar = el("div", "lws-row");
-  const locationBarHint = el("span", "lws-hint", "Locations remembered in this chat for climate continuity.");
+  // Remembered Locations
+  const locationsSection = el("section", "lws-divider-section");
+  const locationsHead = el("div", "lws-section-head");
+  locationsHead.appendChild(el("h4", "lws-section-title", "Remembered locations"));
   const clearLocationsBtn = el("button", "lws-link-btn", "Clear all");
   clearLocationsBtn.type = "button";
   clearLocationsBtn.addEventListener("click", () => {
@@ -1680,26 +1844,31 @@ export function createSettingsUI(
       sendToBackend({ type: "clear_location_memory" });
     });
   });
-  locationBar.append(locationBarHint, clearLocationsBtn);
+  locationsHead.appendChild(clearLocationsBtn);
   const locationMemoryList = el("div", "lws-chip-list");
-  locationsSection.body.append(locationBar, locationMemoryList);
-  worldPanel.appendChild(locationsSection.details);
+  locationsSection.append(locationsHead, locationMemoryList);
+  worldPanel.appendChild(locationsSection);
 
-  // Weather Chronicle / Almanac Card
-  const almanacRefreshBtn = el("button", "lws-btn lws-btn-sm", "Refresh");
+  // Vertical Weather Chronicle Timeline
+  const almanacSection = el("section", "lws-divider-section");
+  const almanacHead = el("div", "lws-section-head");
+  const almanacTitleWrap = el("div", "lws-deck-title-group");
+  almanacTitleWrap.appendChild(el("h4", "lws-section-title", "Weather chronicle"));
+  const almanacStatsBadge = makeInlineBadge("0 scenes");
+  almanacTitleWrap.appendChild(almanacStatsBadge.el);
+  const almanacRefreshBtn = el("button", "lws-btn lws-btn-sm lws-btn-ghost", "Refresh");
   almanacRefreshBtn.type = "button";
   almanacRefreshBtn.addEventListener("click", () => {
     sendToBackend({ type: "request_almanac" });
   });
-  const almanacStatsBadge = makeBadge("0 scenes", "neutral");
-  const almanacCard = makeCard("Weather chronicle", almanacStatsBadge.el, almanacRefreshBtn);
-  const almanacMetaText = el("p", "lws-hint", "Chronological weather log for this chat. Lock any entry to revisit it.");
-  const almanacList = el("div", "lws-almanac-list");
-  almanacCard.append(almanacMetaText, almanacList);
-  worldPanel.appendChild(almanacCard);
+  almanacHead.append(almanacTitleWrap, almanacRefreshBtn);
+
+  const almanacList = el("div", "lws-timeline");
+  almanacSection.append(almanacHead, almanacList);
+  worldPanel.appendChild(almanacSection);
 
   // =========================================================================
-  // Helpers to populate manual editor & sync state
+  // Sync Helpers
   // =========================================================================
 
   const applyStateToManualEditor = (state: WeatherState | null) => {
@@ -1737,7 +1906,7 @@ export function createSettingsUI(
     manualIntensitySlider.setValue(Math.round(state.intensity * 100));
   };
 
-  const renderLiveScene = (
+  const renderLiveStage = (
     prefs: WeatherPrefs,
     state: WeatherState | null,
     chatAvailable: boolean,
@@ -1748,89 +1917,110 @@ export function createSettingsUI(
     const displayTemp = state ? formatTemperatureForUnit(state.temperature, prefs.temperatureUnit) : "--";
     const phase = state ? resolveHudTimePhase(state.palette, hourFromStoryTime(state.time)) : "day";
 
-    sceneIconWrap.innerHTML = conditionIcon(state?.condition ?? "clear", phase);
-    sceneTempEl.textContent = displayTemp;
+    stage.dataset.palette = state?.palette ?? "day";
+    stage.dataset.condition = state?.condition ?? "clear";
+    stage.dataset.phenomenon = state?.phenomenon ?? "none";
+
+    stageIconWrap.innerHTML = conditionIcon(state?.condition ?? "clear", phase);
+    stageTempEl.textContent = displayTemp;
 
     if (!state) {
-      sceneLocationEl.textContent = chatAvailable ? "No scene tracked yet" : "No active chat";
-      sceneConditionLine.textContent = isSidecar ? "Background sidecar ready" : "Waiting for weather-state tag";
-      sceneSummaryEl.textContent = !chatAvailable
+      stageLocationEl.textContent = chatAvailable ? "No scene tracked yet" : "No active chat";
+      stageSubEl.textContent = isSidecar ? "Background sidecar ready" : "Waiting for weather-state tag";
+      stageSummaryEl.textContent = !chatAvailable
         ? "Open a chat to view or customize its weather scene."
         : isSidecar
-          ? "The sidecar will analyze the story after the next reply, or click Analyze scene below."
-          : "Add {{weather_tracker}} to your active prompt so the model emits <weather-state> tags.";
-      sceneMetaChips.innerHTML = "";
-      sceneForecastStrip.hidden = true;
-      sceneStatusBadge.set(chatAvailable ? "Waiting" : "No chat", "neutral");
-      sceneSyncHint.textContent = "";
+          ? "The sidecar analyzes weather automatically after replies, or tap Sync above."
+          : "Add {{weather_tracker}} to your prompt so the model emits weather tags.";
+      solarWrap.hidden = true;
+      telemetryEl.innerHTML = "";
+      forecastRail.hidden = true;
+      stageStatus.dataset.tone = "neutral";
+      stageStatusLabel.textContent = chatAvailable ? "Waiting" : "No chat";
+      celestialDateVal.textContent = "—";
+      celestialSeasonVal.textContent = "—";
+      celestialMoonVal.textContent = "—";
     } else {
       const displayDate = formatWorldDate(state.date, worldConfig, almanac?.firstDate);
       const lunar = resolveLunarPhase(state.date, state.time, worldConfig.lunarCycleDays);
       const solar = resolveSolarArc(state.date, state.time, worldConfig.latitude);
 
-      sceneLocationEl.textContent = state.location || "Current scene";
-      const condParts = [
+      stageLocationEl.textContent = state.location || "Current scene";
+      const subParts = [
         formatLabelWords(state.condition),
-        state.phenomenon && state.phenomenon !== "none" ? formatLabelWords(state.phenomenon) : null,
         state.exposure && state.exposure !== "outdoor" ? formatLabelWords(state.exposure) : null,
+        state.phenomenon && state.phenomenon !== "none" ? formatLabelWords(state.phenomenon) : null,
       ].filter(Boolean);
-      sceneConditionLine.textContent = condParts.join(" · ");
-      sceneSummaryEl.textContent = state.summary || "Ambient weather synced with the story.";
+      stageSubEl.textContent = subParts.join(" · ");
+      stageSummaryEl.textContent = state.summary || "Ambient weather synced with the story.";
 
-      sceneMetaChips.innerHTML = "";
-      const addChip = (text: string, accent = false) => {
-        const chip = el("span", `lws-meta-chip${accent ? " lws-meta-chip--accent" : ""}`, text);
-        sceneMetaChips.appendChild(chip);
+      // Live Solar Horizon Arc
+      solarWrap.hidden = false;
+      sunriseVal.textContent = formatSolarHour(solar.sunriseHour, solar.polar);
+      sunsetVal.textContent = formatSolarHour(solar.sunsetHour, solar.polar);
+      solarSvgSlot.innerHTML = buildSolarArcSvg(solar, state.time);
+
+      // Clean borderless telemetry line
+      telemetryEl.innerHTML = "";
+      const addTelemetry = (text: string) => {
+        telemetryEl.appendChild(el("span", "lws-telemetry-item", text));
       };
-      addChip(`${displayDate} · ${state.time}`);
+      addTelemetry(`${displayDate} · ${state.time}`);
       if (state.wind) {
-        addChip(state.windDirection && state.windDirection !== "none" ? `${state.wind} (${state.windDirection})` : state.wind);
+        addTelemetry(state.windDirection && state.windDirection !== "none" ? `${state.wind} (${state.windDirection})` : state.wind);
       }
-      addChip(formatLabelWords(state.exposure ?? "outdoor"));
-      if (state.phenomenon && state.phenomenon !== "none") {
-        addChip(formatLabelWords(state.phenomenon), true);
-      }
-      if (lunar) addChip(lunar.label);
-      if (solar) addChip(`☀ ${formatSolarHour(solar.sunriseHour, solar.polar)}–${formatSolarHour(solar.sunsetHour, solar.polar)}`);
+      if (lunar) addTelemetry(lunar.label);
 
+      // Flush integrated 3-day Forecast Rail
       if (state.forecast.length > 0) {
-        sceneForecastStrip.innerHTML = "";
+        forecastRail.innerHTML = "";
         for (const entry of state.forecast.slice(0, MAX_FORECAST_DAYS)) {
-          const btn = el("button", "lws-forecast-chip");
-          btn.type = "button";
-          btn.title = `Jump scene to ${entry.date}: ${entry.summary}`;
-          const icon = el("span", "lws-forecast-chip-icon");
+          const col = el("button", "lws-forecast-col");
+          col.type = "button";
+          col.title = `Jump scene to ${entry.date}: ${entry.summary}`;
+          const icon = el("span", "lws-forecast-icon");
           icon.innerHTML = conditionIcon(entry.condition, "day");
-          const dateEl = el("span", "lws-forecast-chip-date", entry.date.slice(5));
-          const tempEl = el("span", "lws-forecast-chip-temp", formatTemperatureForUnit(entry.temperature, prefs.temperatureUnit));
-          btn.append(icon, dateEl, tempEl);
-          btn.disabled = !chatAvailable;
-          btn.addEventListener("click", () => {
+          const dateEl = el("span", "lws-forecast-date", entry.date.slice(5));
+          const tempEl = el("span", "lws-forecast-temp", formatTemperatureForUnit(entry.temperature, prefs.temperatureUnit));
+          col.append(icon, dateEl, tempEl);
+          col.disabled = !chatAvailable;
+          col.addEventListener("click", () => {
             explicitError = null;
             syncNotice();
             manualDraftDirty = false;
             sendToBackend({ type: "apply_forecast_day", entry });
           });
-          sceneForecastStrip.appendChild(btn);
+          forecastRail.appendChild(col);
         }
-        sceneForecastStrip.hidden = false;
+        forecastRail.hidden = false;
       } else {
-        sceneForecastStrip.hidden = true;
+        forecastRail.hidden = true;
       }
 
+      const rel = formatRelativeTime(state.updatedAt);
       if (state.source === "manual") {
-        sceneStatusBadge.set("Manual lock", "warning");
+        stageStatus.dataset.tone = "warning";
+        stageStatusLabel.textContent = `Manual lock · ${rel}`;
       } else {
-        sceneStatusBadge.set("Story sync", "success");
+        stageStatus.dataset.tone = "success";
+        stageStatusLabel.textContent = `Story sync · ${rel}`;
       }
-      sceneSyncHint.textContent = `Synced ${formatRelativeTime(state.updatedAt)}`;
+
+      // Live Celestial Preview Strip on World Tab
+      celestialDateVal.textContent = displayDate;
+      celestialSeasonVal.textContent = formatLabelWords(state.seasonOverride ?? solar.season);
+      celestialMoonVal.textContent = lunar ? lunar.label : "—";
     }
 
-    sceneAnalyzeBtn.hidden = !isSidecar;
-    sceneAnalyzeBtn.disabled = !chatAvailable;
-    sceneSyncToggleBtn.textContent = state?.source === "manual" ? "Resume story sync" : "Lock current scene";
-    sceneSyncToggleBtn.disabled = !chatAvailable || !state;
-    for (const btn of stepperButtons) btn.disabled = !chatAvailable;
+    stageAnalyzeBtn.hidden = !isSidecar;
+    stageAnalyzeBtn.disabled = !chatAvailable;
+    const isManual = state?.source === "manual";
+    stageLockBtn.dataset.active = String(isManual);
+    stageLockIcon.innerHTML = isManual ? UNLOCK_ICON_SVG : LOCK_ICON_SVG;
+    stageLockLabel.textContent = isManual ? "Unlock" : "Lock";
+    stageLockBtn.title = isManual ? "Resume automatic story weather sync" : "Lock current weather scene";
+    stageLockBtn.disabled = !chatAvailable || !state;
+    for (const btn of timeBarButtons) btn.disabled = !chatAvailable;
 
     if (fallbackHeaderStatus) {
       fallbackHeaderStatus.textContent = state
@@ -1846,7 +2036,6 @@ export function createSettingsUI(
     sync(prefs, state, statusOverride, chatId = null, syncOpts) {
       const chatChanged = chatId !== currentChatId;
       currentChatId = chatId;
-      currentPrefs = prefs;
       currentState = state;
       currentStatusOverride = statusOverride;
 
@@ -1886,23 +2075,24 @@ export function createSettingsUI(
       }
 
       // --- Tab 1: Scene ---
-      renderLiveScene(prefs, state, chatAvailable, worldConfig, almanac);
+      renderLiveStage(prefs, state, chatAvailable, worldConfig, almanac);
 
       const matchedPresetId = matchWeatherScenePreset(state);
-      const matchedPreset = matchedPresetId
-        ? WEATHER_SCENE_PRESETS.find((preset) => preset.id === matchedPresetId) ?? null
-        : null;
-      presetsBadge.set(
-        matchedPreset ? matchedPreset.label : `${WEATHER_SCENE_PRESETS.length} presets`,
-        matchedPreset ? "primary" : "neutral",
-      );
-      for (const [presetId, btn] of presetButtons) {
-        btn.dataset.active = String(matchedPresetId === presetId);
-        btn.disabled = !chatAvailable;
+      for (const item of presetEntries) {
+        item.btn.dataset.active = String(matchedPresetId === item.preset.id);
+        item.btn.disabled = !chatAvailable;
+        const unitTemp = formatTemperatureForUnit(item.preset.state.temperature, prefs.temperatureUnit);
+        const tag =
+          item.preset.state.phenomenon && item.preset.state.phenomenon !== "none"
+            ? formatLabelWords(item.preset.state.phenomenon)
+            : item.preset.state.exposure && item.preset.state.exposure !== "outdoor"
+              ? formatLabelWords(item.preset.state.exposure)
+              : formatLabelWords(item.preset.state.palette);
+        item.metaEl.textContent = `${unitTemp} · ${tag}`;
       }
 
       const isManual = state?.source === "manual";
-      manualBadge.set(isManual ? "Manual lock" : "Story sync", isManual ? "warning" : "neutral");
+      manualSection.setMeta(isManual ? "Manual lock" : "Story sync", isManual ? "warning" : undefined);
       manualOverrideSwitch.setValue(isManual);
       manualOverrideSwitch.setDisabled(!chatAvailable);
       applyManualBtn.disabled = !chatAvailable;
@@ -1929,6 +2119,7 @@ export function createSettingsUI(
       // --- Tab 2: FX & Audio ---
       effectsMasterSwitch.setValue(prefs.effectsEnabled);
       efficiencyBadge.el.hidden = !syncOpts?.efficiencyMode;
+      if (syncOpts?.efficiencyMode) efficiencyBadge.set("Efficiency Mode", "warning");
       lightningSwitch.setValue(prefs.lightningFlashEnabled);
       indoorWarmthSwitch.setValue(prefs.indoorWarmthEnabled !== false);
       parallaxSwitch.setValue(prefs.parallaxEnabled !== false);
@@ -1945,6 +2136,7 @@ export function createSettingsUI(
 
       const soundOn = Boolean(prefs.soundEnabled);
       soundEnabledSwitch.setValue(soundOn);
+      eqEl.dataset.active = String(soundOn && Boolean(state) && Boolean(prefs.effectsEnabled));
       soundMixPresetSelect.setValue(prefs.soundMixPreset ?? "balanced");
       soundBiomeSelect.setValue(prefs.soundBiomeOverride ?? "auto");
       soundHearthSelect.setValue(prefs.soundHearthMode ?? "auto");
@@ -1965,16 +2157,15 @@ export function createSettingsUI(
       const activeSoundSummary = describeActiveSoundscapeLayers(soundProfile, customTrack);
       activeLayerChips.innerHTML = "";
       if (!soundOn) {
-        soundAcousticsBadge.set("Off", "neutral");
-        activeLayersAcoustics.textContent = "Muted";
-        activeLayerChips.appendChild(el("span", "lws-hint", "Enable Ambient soundscape to hear live weather & biome audio."));
+        soundDeckSub.textContent = "Muted · enable to mix weather & biome audio";
+        activeLayerChips.hidden = true;
       } else {
         const expLabel = formatLabelWords(state?.exposure ?? "outdoor");
         const mixLabel = formatLabelWords(prefs.soundMixPreset ?? "balanced");
-        soundAcousticsBadge.set("Live", "success");
-        activeLayersAcoustics.textContent = activeSoundSummary.acoustics || `${expLabel} · ${mixLabel}`;
+        soundDeckSub.textContent = activeSoundSummary.acoustics || `${expLabel} · ${mixLabel}`;
+        activeLayerChips.hidden = false;
         if (activeSoundSummary.layers.length === 0) {
-          activeLayerChips.appendChild(el("span", "lws-hint", "Quiet scene — waiting for weather or biome ambience."));
+          activeLayerChips.appendChild(el("span", "lws-hint", "Quiet scene — waiting for ambient layers."));
         } else {
           for (const layer of activeSoundSummary.layers) {
             const chip = el("span", "lws-layer-chip", layer.label);
@@ -1987,8 +2178,9 @@ export function createSettingsUI(
       customTrackUploadBtn.disabled = !chatAvailable;
       if (customTrack) {
         const kb = Math.max(1, Math.round(customTrack.sizeBytes / 1024));
-        customTrackBadge.set(customTrack.enabled ? "Active" : "Paused", customTrack.enabled ? "primary" : "neutral");
-        customTrackHint.textContent = `${customTrack.name} (${kb >= 1024 ? `${(kb / 1024).toFixed(1)} MB` : `${kb} KB`})`;
+        customTrackDisclosure.setMeta(customTrack.enabled ? "Active" : "Paused", customTrack.enabled ? "primary" : undefined);
+        customTrackTitle.textContent = customTrack.name;
+        customTrackHint.textContent = kb >= 1024 ? `${(kb / 1024).toFixed(1)} MB` : `${kb} KB`;
         customTrackClearBtn.hidden = false;
         customTrackClearBtn.disabled = !chatAvailable;
         customTrackControls.hidden = false;
@@ -2001,17 +2193,19 @@ export function createSettingsUI(
         }
         customTrackVolumeSlider.setDisabled(!chatAvailable);
       } else {
-        customTrackBadge.set("None", "neutral");
-        customTrackHint.textContent = "Attach a personal MP3, OGG, or WAV loop (up to 6 MB) for this chat.";
+        customTrackDisclosure.setMeta("None");
+        customTrackTitle.textContent = "No custom track attached";
+        customTrackHint.textContent = "MP3, OGG, or WAV up to 6 MB";
         customTrackClearBtn.hidden = true;
         customTrackControls.hidden = true;
       }
 
       // --- Tab 3: Tracking ---
-      trackingModeSelect.setValue(isSidecar ? "sidecar" : "tags");
+      sidecarModeCard.setAttribute("aria-pressed", String(isSidecar));
+      legacyModeCard.setAttribute("aria-pressed", String(!isSidecar));
       sensoryCuesSwitch.setValue(prefs.includeSensoryCues !== false);
-      sidecarCard.hidden = !isSidecar;
-      legacyPromptCard.hidden = isSidecar;
+      sidecarSection.hidden = !isSidecar;
+      legacySection.hidden = isSidecar;
 
       if (syncOpts?.connections) currentConnections = syncOpts.connections;
       if (syncOpts && "connectionOrganization" in syncOpts) {
@@ -2048,12 +2242,12 @@ export function createSettingsUI(
       }
       extractNowBtn.disabled = !chatAvailable || extractionStatus === "running";
       extractNowBtn.textContent = extractionStatus === "running" ? "Analyzing…" : "Analyze scene now";
-      sceneAnalyzeBtn.disabled = !chatAvailable || extractionStatus === "running";
-      sceneAnalyzeBtn.textContent = extractionStatus === "running" ? "Analyzing…" : "Analyze scene";
+      stageAnalyzeBtn.disabled = !chatAvailable || extractionStatus === "running";
+      stageAnalyzeLabel.textContent = extractionStatus === "running" ? "Syncing…" : "Sync";
 
       const migrationStatus = syncOpts?.migrationStatus ?? "idle";
       migrateTagsBtn.disabled = !chatAvailable || migrationStatus === "running";
-      migrateTagsBtn.textContent = migrationStatus === "running" ? "Migrating…" : "Migrate chat";
+      migrateTagsBtn.textContent = migrationStatus === "running" ? "Migrating…" : "Migrate";
       if (syncOpts?.migrationDetail) {
         migrationStatusText.textContent = syncOpts.migrationDetail;
         migrationStatusText.hidden = false;
@@ -2064,9 +2258,9 @@ export function createSettingsUI(
         migrationStatusText.hidden = true;
       }
 
-      // --- Tab 4: World & Almanac ---
+      // --- Tab 4: World ---
       if (!worldDraftDirty) {
-        worldSaveBadge.set("Saved", "neutral");
+        worldSaveBadge.set("Saved");
         latitudeStepper.setValue(worldConfig.latitude);
         syncLatitudePresetFromValue();
         calendarModeSelect.setValue(worldConfig.calendarMode);
@@ -2093,7 +2287,6 @@ export function createSettingsUI(
       saveWorldBtn.disabled = !chatAvailable;
 
       // Remembered locations
-      locationCountBadge.set(`${locationMemory.length} saved`, locationMemory.length > 0 ? "primary" : "neutral");
       clearLocationsBtn.hidden = locationMemory.length === 0;
       clearLocationsBtn.disabled = !chatAvailable;
       locationMemoryList.innerHTML = "";
@@ -2117,26 +2310,22 @@ export function createSettingsUI(
         }
       }
 
-      // Weather Chronicle / Almanac
+      // Vertical Almanac Timeline
       almanacRefreshBtn.disabled = !chatAvailable;
       const entries = almanac?.entries ?? [];
       const daysElapsed = almanac?.daysElapsed ?? 0;
       almanacStatsBadge.set(
         entries.length === 0 ? "0 scenes" : `${daysElapsed}d · ${entries.length}`,
-        entries.length > 0 ? "primary" : "neutral",
+        entries.length > 0 ? "primary" : undefined,
       );
-      almanacMetaText.textContent =
-        entries.length === 0
-          ? "No weather milestones logged in this chat yet."
-          : `${daysElapsed} story day${daysElapsed === 1 ? "" : "s"} elapsed across ${entries.length} tracked scene${entries.length === 1 ? "" : "s"}.`;
       almanacList.innerHTML = "";
       if (entries.length === 0) {
         almanacList.appendChild(el("span", "lws-hint", "Milestones appear automatically as your story's weather shifts."));
       } else {
         for (const entry of [...entries].reverse()) {
           const row = el("div", "lws-almanac-row");
-          const icon = el("span", "lws-almanac-icon");
-          icon.innerHTML = conditionIcon(entry.condition, "day");
+          const node = el("span", "lws-almanac-node");
+          node.innerHTML = conditionIcon(entry.condition, "day");
           const main = el("div", "lws-almanac-main");
           const top = el("div", "lws-almanac-top", `${entry.displayDate} · ${entry.time} · ${entry.location}`);
           const temp = formatTemperatureForUnit(entry.temperature, prefs.temperatureUnit);
@@ -2147,7 +2336,7 @@ export function createSettingsUI(
           );
           main.append(top, sub);
 
-          const lockBtn = el("button", "lws-btn lws-btn-sm", "Lock");
+          const lockBtn = el("button", "lws-btn lws-btn-sm lws-btn-ghost", "Lock");
           lockBtn.type = "button";
           lockBtn.title = "Lock this chat to this historical scene";
           lockBtn.disabled = !chatAvailable;
@@ -2158,7 +2347,7 @@ export function createSettingsUI(
             sendToBackend({ type: "set_manual_state", state: { ...entry.state, source: "manual" } });
           });
 
-          row.append(icon, main, lockBtn);
+          row.append(node, main, lockBtn);
           almanacList.appendChild(row);
         }
       }

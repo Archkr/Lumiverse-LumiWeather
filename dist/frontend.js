@@ -9695,14 +9695,45 @@ var MAX_CUSTOM_TRACK_BYTES = 6 * 1024 * 1024;
 var CONDITIONS = ["clear", "cloudy", "rain", "storm", "snow", "fog"];
 var PALETTES = ["dawn", "day", "dusk", "night", "storm", "mist", "snow"];
 var PALETTE_SWATCHES = {
-  dawn: "#f4a261",
-  day: "#60a5fa",
-  dusk: "#e76f51",
-  night: "#6366f1",
-  storm: "#64748b",
+  dawn: "#fb923c",
+  day: "#38bdf8",
+  dusk: "#f97316",
+  night: "#818cf8",
+  storm: "#94a3b8",
   mist: "#94a3b8",
-  snow: "#cbd5e1"
+  snow: "#7dd3fc"
 };
+var PHENOMENON_TINTS = {
+  aurora: "#34d399",
+  blossoms: "#f472b6",
+  embers: "#fb923c",
+  "autumn-leaves": "#f59e0b",
+  "meteor-shower": "#60a5fa",
+  "blood-moon": "#f87171",
+  rainbow: "#34d399",
+  eclipse: "#fbbf24",
+  "heat-haze": "#fb923c",
+  hail: "#bae6fd"
+};
+function presetCategoryOf(preset) {
+  if (preset.state.exposure && preset.state.exposure !== "outdoor")
+    return "places";
+  if (preset.state.phenomenon && preset.state.phenomenon !== "none" || preset.id === "clear-night")
+    return "skies";
+  return "weather";
+}
+function presetTintOf(preset) {
+  if (preset.state.phenomenon && preset.state.phenomenon !== "none") {
+    return PHENOMENON_TINTS[preset.state.phenomenon] ?? PALETTE_SWATCHES[preset.state.palette];
+  }
+  if (preset.state.exposure === "underwater")
+    return "#22d3ee";
+  if (preset.state.exposure === "indoor")
+    return "#f59e0b";
+  if (preset.state.exposure === "vehicle")
+    return "#fb923c";
+  return PALETTE_SWATCHES[preset.state.palette];
+}
 var GRANULAR_MACROS = [
   "{{weather_location}}",
   "{{weather_date}}",
@@ -9719,6 +9750,10 @@ var GRANULAR_MACROS = [
   "{{weather_sunset}}",
   "{{weather_days_elapsed}}"
 ];
+var SYNC_ICON_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 0 1-15.5 6.36L3 16"/><path d="M3 12a9 9 0 0 1 15.5-6.36L21 8"/><path d="M21 3v5h-5"/><path d="M3 21v-5h5"/></svg>`;
+var LOCK_ICON_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`;
+var UNLOCK_ICON_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.6-1.7"/></svg>`;
+var CLOCK_ICON_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>`;
 function arrayBufferToBase64(buffer) {
   const bytes = new Uint8Array(buffer);
   const chunkSize = 32768;
@@ -9764,6 +9799,49 @@ async function copyTextToClipboard(text) {
     return false;
   }
 }
+function buildSolarArcSvg(solar, timeString) {
+  const hour = hourFromStoryTime(timeString);
+  const isNight = solar.phase === "night";
+  let t = 0.5;
+  if (solar.polar === "day") {
+    t = hour !== null ? Math.min(1, Math.max(0, hour / 24)) : 0.5;
+  } else if (solar.polar === "night") {
+    t = 0.5;
+  } else if (hour !== null && solar.sunriseHour !== null && solar.sunsetHour !== null && solar.sunsetHour > solar.sunriseHour) {
+    const sunrise = solar.sunriseHour;
+    const sunset = solar.sunsetHour;
+    if (!isNight) {
+      t = (hour - sunrise) / (sunset - sunrise);
+    } else {
+      const nightLen = 24 - (sunset - sunrise);
+      const afterSunset = hour >= sunset ? hour - sunset : hour + 24 - sunset;
+      t = nightLen > 0 ? afterSunset / nightLen : 0.5;
+    }
+  }
+  t = Math.min(1, Math.max(0, t));
+  const x0 = 10;
+  const y0 = 30;
+  const cx = 100;
+  const cy = -14;
+  const x1 = 190;
+  const y1 = 30;
+  const u = 1 - t;
+  const orbX = u * u * x0 + 2 * u * t * cx + t * t * x1;
+  const orbY = u * u * y0 + 2 * u * t * cy + t * t * y1;
+  const totalLen = 198;
+  const litLen = Math.max(0, Math.min(totalLen, t * totalLen));
+  const orbColor = isNight ? "#c7d2fe" : "var(--stage-accent)";
+  const trackOpacity = isNight ? "0.22" : "0.26";
+  return [
+    `<svg class="lws-solar-svg" viewBox="0 0 200 36" preserveAspectRatio="none" aria-hidden="true">`,
+    `<line x1="4" y1="30" x2="196" y2="30" stroke="currentColor" stroke-opacity="0.16" stroke-dasharray="2 3" stroke-width="1"/>`,
+    `<path d="M ${x0} ${y0} Q ${cx} ${cy} ${x1} ${y1}" fill="none" stroke="currentColor" stroke-opacity="${trackOpacity}" stroke-width="1.5" stroke-linecap="round"/>`,
+    `<path d="M ${x0} ${y0} Q ${cx} ${cy} ${x1} ${y1}" fill="none" stroke="${orbColor}" stroke-opacity="${isNight ? "0.55" : "0.85"}" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="${litLen.toFixed(1)} ${totalLen}"/>`,
+    `<circle cx="${orbX.toFixed(1)}" cy="${orbY.toFixed(1)}" r="6.5" fill="${orbColor}" fill-opacity="0.22"/>`,
+    `<circle cx="${orbX.toFixed(1)}" cy="${orbY.toFixed(1)}" r="3.2" fill="${orbColor}"/>`,
+    `</svg>`
+  ].join("");
+}
 function el(tag, className, text) {
   const node = document.createElement(tag);
   if (className)
@@ -9802,11 +9880,9 @@ function createSettingsUI(sendToBackend, options) {
   let fallbackHeaderStatus = null;
   if (!inDrawer) {
     const fallbackHeader = el("header", "lws-fallback-header");
-    const brand = el("div", "lws-fallback-brand");
     const title = el("h3", "lws-fallback-title", "LumiWeather Studio");
-    fallbackHeaderStatus = el("span", "lws-badge", "Waiting");
-    brand.append(title, fallbackHeaderStatus);
-    fallbackHeader.appendChild(brand);
+    fallbackHeaderStatus = el("span", "lws-badge-inline", "Waiting");
+    fallbackHeader.append(title, fallbackHeaderStatus);
     shell.appendChild(fallbackHeader);
   }
   const noticeEl = el("div", "lws-notice");
@@ -9879,36 +9955,26 @@ function createSettingsUI(sendToBackend, options) {
   const atmospherePanel = createPanel("atmosphere");
   const trackingPanel = createPanel("tracking");
   const worldPanel = createPanel("world");
-  const makeCard = (titleText, badge, rightControl) => {
-    const card = el("section", "lws-card");
-    if (titleText || badge || rightControl) {
-      const head = el("div", "lws-card-head");
-      const left = el("div", "lws-card-title-wrap");
-      if (titleText)
-        left.appendChild(el("h4", "lws-card-title", titleText));
-      if (badge)
-        left.appendChild(badge);
-      head.appendChild(left);
-      if (rightControl)
-        head.appendChild(rightControl);
-      card.appendChild(head);
-    }
-    return card;
-  };
-  const makeDetailsCard = (titleText, defaultOpen, badgeEl) => {
-    const details = el("details", "lws-card-details");
+  const makeDisclosure = (titleText, defaultOpen) => {
+    const details = el("details", "lws-disclosure");
     details.open = defaultOpen;
     const summary = el("summary");
-    const titleSpan = el("span", "lws-details-title", titleText);
-    summary.appendChild(titleSpan);
-    if (badgeEl) {
-      const slot = el("span", "lws-summary-badge");
-      slot.appendChild(badgeEl);
-      summary.appendChild(slot);
-    }
-    const body = el("div", "lws-details-body");
+    const titleSpan = el("span", undefined, titleText);
+    const metaSpan = el("span", "lws-summary-meta");
+    summary.append(titleSpan, metaSpan);
+    const body = el("div", "lws-disclosure-body");
     details.append(summary, body);
-    return { details, body };
+    return {
+      details,
+      body,
+      setMeta(text, tone) {
+        metaSpan.textContent = text;
+        if (tone)
+          metaSpan.dataset.tone = tone;
+        else
+          delete metaSpan.dataset.tone;
+      }
+    };
   };
   const makeSwitchRow = (titleText, control, hintText) => {
     const row = el("div", "lws-row");
@@ -9930,26 +9996,20 @@ function createSettingsUI(sendToBackend, options) {
     }
     return field;
   };
-  const makeBadge = (text, tone = "neutral") => {
-    const badge = el("span", "lws-badge");
-    if (tone !== "neutral")
-      badge.dataset.tone = tone;
-    const dot = el("span", "lws-dot");
-    const label = el("span", undefined, text);
-    badge.append(dot, label);
+  const makeInlineBadge = (text) => {
+    const badge = el("span", "lws-badge-inline", text);
     return {
       el: badge,
-      set(nextText, nextTone = "neutral") {
-        label.textContent = nextText;
-        if (nextTone === "neutral")
-          delete badge.dataset.tone;
+      set(nextText, tone) {
+        badge.textContent = nextText;
+        if (tone)
+          badge.dataset.tone = tone;
         else
-          badge.dataset.tone = nextTone;
+          delete badge.dataset.tone;
       }
     };
   };
   let currentChatId = null;
-  let currentPrefs = null;
   let currentState = null;
   let currentWorldConfig = {
     ...DEFAULT_WORLD_CONFIG,
@@ -9961,6 +10021,7 @@ function createSettingsUI(sendToBackend, options) {
   let explicitError = null;
   let manualDraftDirty = false;
   let worldDraftDirty = false;
+  let activePresetCategory = "all";
   let intensitySaveTimer = null;
   let pendingIntensity = null;
   let modelSaveTimer = null;
@@ -9978,55 +10039,32 @@ function createSettingsUI(sendToBackend, options) {
     noticeDismiss.hidden = !explicitError;
     noticeEl.hidden = false;
   };
-  const sceneStatusBadge = makeBadge("Waiting", "neutral");
-  const liveSceneCard = el("section", "lws-card lws-scene-card");
-  const sceneTopRow = el("div", "lws-scene-top");
-  const sceneIconWrap = el("div", "lws-scene-icon");
-  const sceneTitleCol = el("div", "lws-scene-title-col");
-  const sceneLocationEl = el("div", "lws-scene-location", "No active scene");
-  const sceneConditionLine = el("div", "lws-scene-condition", "Waiting for weather state");
-  sceneTitleCol.append(sceneLocationEl, sceneConditionLine);
-  const sceneTempEl = el("div", "lws-scene-temp", "--");
-  sceneTopRow.append(sceneIconWrap, sceneTitleCol, sceneTempEl);
-  const sceneSummaryEl = el("p", "lws-scene-summary");
-  const sceneMetaChips = el("div", "lws-meta-chips");
-  const sceneForecastStrip = el("div", "lws-forecast-strip");
-  sceneForecastStrip.hidden = true;
-  const sceneMetaFooter = el("div", "lws-scene-meta-footer");
-  const sceneSyncHint = el("span", "lws-hint");
-  sceneMetaFooter.append(sceneStatusBadge.el, sceneSyncHint);
-  const timeSteps = [
-    { step: "+15m", label: "+15m" },
-    { step: "+1h", label: "+1h" },
-    { step: "+6h", label: "+6h" },
-    { step: "next-dawn", label: "Next dawn" },
-    { step: "next-day", label: "+1 day" }
-  ];
-  const stepperRow = el("div", "lws-stepper-row");
-  const stepperButtons = [];
-  for (const item of timeSteps) {
-    const btn = el("button", "lws-btn lws-btn-sm lws-step-btn", item.label);
-    btn.type = "button";
-    btn.addEventListener("click", () => {
-      explicitError = null;
-      syncNotice();
-      manualDraftDirty = false;
-      sendToBackend({ type: "step_time", step: item.step });
-    });
-    stepperButtons.push(btn);
-    stepperRow.appendChild(btn);
-  }
-  const sceneQuickActions = el("div", "lws-btn-row");
-  const sceneAnalyzeBtn = el("button", "lws-btn lws-btn-primary", "Analyze scene");
-  sceneAnalyzeBtn.type = "button";
-  sceneAnalyzeBtn.addEventListener("click", () => {
+  const stage = el("section", "lws-stage");
+  const stageBar = el("div", "lws-stage-bar");
+  const stageStatus = el("div", "lws-stage-status");
+  const stageDot = el("span", "lws-stage-dot");
+  const stageStatusLabel = el("span", undefined, "Waiting for scene");
+  stageStatus.append(stageDot, stageStatusLabel);
+  const stageTools = el("div", "lws-stage-tools");
+  const stageAnalyzeBtn = el("button", "lws-ghost-tool");
+  stageAnalyzeBtn.type = "button";
+  stageAnalyzeBtn.title = "Analyze current chat scene now";
+  const stageAnalyzeIcon = el("span");
+  stageAnalyzeIcon.innerHTML = SYNC_ICON_SVG;
+  const stageAnalyzeLabel = el("span", undefined, "Sync");
+  stageAnalyzeBtn.append(stageAnalyzeIcon, stageAnalyzeLabel);
+  stageAnalyzeBtn.addEventListener("click", () => {
     explicitError = null;
     syncNotice();
     sendToBackend({ type: "extract_now" });
   });
-  const sceneSyncToggleBtn = el("button", "lws-btn", "Resume story sync");
-  sceneSyncToggleBtn.type = "button";
-  sceneSyncToggleBtn.addEventListener("click", () => {
+  const stageLockBtn = el("button", "lws-ghost-tool");
+  stageLockBtn.type = "button";
+  const stageLockIcon = el("span");
+  stageLockIcon.innerHTML = LOCK_ICON_SVG;
+  const stageLockLabel = el("span", undefined, "Lock");
+  stageLockBtn.append(stageLockIcon, stageLockLabel);
+  stageLockBtn.addEventListener("click", () => {
     explicitError = null;
     syncNotice();
     manualDraftDirty = false;
@@ -10036,23 +10074,106 @@ function createSettingsUI(sendToBackend, options) {
       sendToBackend({ type: "set_manual_state", state: { ...currentState, source: "manual" } });
     }
   });
-  sceneQuickActions.append(sceneAnalyzeBtn, sceneSyncToggleBtn);
-  liveSceneCard.append(sceneTopRow, sceneSummaryEl, sceneMetaChips, sceneForecastStrip, sceneMetaFooter, stepperRow, sceneQuickActions);
-  scenePanel.appendChild(liveSceneCard);
-  const presetsBadge = makeBadge(`${WEATHER_SCENE_PRESETS.length} presets`, "neutral");
-  const presetsSection = makeDetailsCard("Quick scene presets", true, presetsBadge.el);
+  stageTools.append(stageAnalyzeBtn, stageLockBtn);
+  stageBar.append(stageStatus, stageTools);
+  const stageHero = el("div", "lws-stage-hero");
+  const stageMain = el("div", "lws-stage-main");
+  const stageIconWrap = el("div", "lws-stage-icon");
+  const stageCopy = el("div", "lws-stage-copy");
+  const stageLocationEl = el("div", "lws-stage-location", "No active scene");
+  const stageSubEl = el("div", "lws-stage-sub", "Ready to track weather");
+  stageCopy.append(stageLocationEl, stageSubEl);
+  stageMain.append(stageIconWrap, stageCopy);
+  const stageTempEl = el("div", "lws-stage-temp", "--");
+  stageHero.append(stageMain, stageTempEl);
+  const stageSummaryEl = el("p", "lws-stage-summary");
+  const solarWrap = el("div", "lws-solar-wrap");
+  const solarArcRow = el("div", "lws-solar-arc");
+  const sunriseCol = el("div", "lws-solar-end");
+  const sunriseVal = el("strong", undefined, "6:00 AM");
+  sunriseCol.append(el("span", undefined, "Sunrise"), sunriseVal);
+  const solarSvgSlot = el("div");
+  const sunsetCol = el("div", "lws-solar-end lws-solar-end--right");
+  const sunsetVal = el("strong", undefined, "6:00 PM");
+  sunsetCol.append(el("span", undefined, "Sunset"), sunsetVal);
+  solarArcRow.append(sunriseCol, solarSvgSlot, sunsetCol);
+  solarWrap.appendChild(solarArcRow);
+  const telemetryEl = el("div", "lws-telemetry");
+  const forecastRail = el("div", "lws-forecast-rail");
+  forecastRail.hidden = true;
+  stage.append(stageBar, stageHero, stageSummaryEl, solarWrap, telemetryEl, forecastRail);
+  scenePanel.appendChild(stage);
+  const timeBar = el("div", "lws-timebar");
+  const timeBarIcon = el("div", "lws-timebar-icon");
+  timeBarIcon.innerHTML = CLOCK_ICON_SVG;
+  timeBarIcon.title = "Step story time forward";
+  timeBar.appendChild(timeBarIcon);
+  const timeSteps = [
+    { step: "+15m", label: "+15m" },
+    { step: "+1h", label: "+1h" },
+    { step: "+6h", label: "+6h" },
+    { step: "next-dawn", label: "Dawn" },
+    { step: "next-day", label: "+1d" }
+  ];
+  const timeBarButtons = [];
+  for (const item of timeSteps) {
+    const btn = el("button", "lws-timebar-btn", item.label);
+    btn.type = "button";
+    btn.title = item.step === "next-dawn" ? "Advance to next dawn" : `Advance story time by ${item.label}`;
+    btn.addEventListener("click", () => {
+      explicitError = null;
+      syncNotice();
+      manualDraftDirty = false;
+      sendToBackend({ type: "step_time", step: item.step });
+    });
+    timeBarButtons.push(btn);
+    timeBar.appendChild(btn);
+  }
+  scenePanel.appendChild(timeBar);
+  const presetsBlock = el("section", "lws-section-block");
+  const presetsHead = el("div", "lws-section-head");
+  presetsHead.appendChild(el("h4", "lws-section-title", "Atmosphere presets"));
+  const filterStrip = el("div", "lws-filter-strip");
+  const filterDefs = [
+    { id: "all", label: "All" },
+    { id: "weather", label: "Weather" },
+    { id: "skies", label: "Skies" },
+    { id: "places", label: "Places" }
+  ];
+  const filterBtns = new Map;
   const presetGrid = el("div", "lws-preset-grid");
-  const presetButtons = new Map;
+  const presetEntries = [];
+  const applyPresetFilter = (category) => {
+    activePresetCategory = category;
+    for (const [id, btn] of filterBtns) {
+      btn.setAttribute("aria-pressed", String(id === category));
+    }
+    for (const item of presetEntries) {
+      item.btn.hidden = category !== "all" && item.category !== category;
+    }
+  };
+  for (const def of filterDefs) {
+    const btn = el("button", "lws-filter-btn", def.label);
+    btn.type = "button";
+    btn.setAttribute("aria-pressed", String(def.id === activePresetCategory));
+    btn.addEventListener("click", () => applyPresetFilter(def.id));
+    filterBtns.set(def.id, btn);
+    filterStrip.appendChild(btn);
+  }
+  presetsHead.appendChild(filterStrip);
   for (const preset of WEATHER_SCENE_PRESETS) {
     const btn = el("button", "lws-preset");
     btn.type = "button";
-    const head = el("span", "lws-preset-head");
-    const swatch = el("span", "lws-preset-swatch");
-    swatch.style.background = PALETTE_SWATCHES[preset.state.palette] ?? "var(--lumiverse-primary)";
+    btn.title = preset.description;
+    btn.style.setProperty("--preset-tint", presetTintOf(preset));
+    const icon = el("span", "lws-preset-icon");
+    const phase = resolveHudTimePhase(preset.state.palette, hourFromStoryTime(preset.state.time));
+    icon.innerHTML = conditionIcon(preset.state.condition, phase);
+    const textCol = el("span", "lws-preset-text");
     const label = el("span", "lws-preset-label", preset.label);
-    head.append(swatch, label);
-    const copy = el("span", "lws-preset-copy", preset.description);
-    btn.append(head, copy);
+    const metaEl = el("span", "lws-preset-meta", `${preset.state.temperature} · ${formatLabelWords(preset.state.palette)}`);
+    textCol.append(label, metaEl);
+    btn.append(icon, textCol);
     btn.addEventListener("click", () => {
       const next = buildPresetWeatherState(preset.id, currentState);
       if (!next)
@@ -10062,13 +10183,12 @@ function createSettingsUI(sendToBackend, options) {
       manualDraftDirty = false;
       sendToBackend({ type: "set_manual_state", state: next });
     });
-    presetButtons.set(preset.id, btn);
+    presetEntries.push({ preset, category: presetCategoryOf(preset), btn, metaEl });
     presetGrid.appendChild(btn);
   }
-  presetsSection.body.appendChild(presetGrid);
-  scenePanel.appendChild(presetsSection.details);
-  const manualBadge = makeBadge("Story sync", "neutral");
-  const manualSection = makeDetailsCard("Manual scene editor", false, manualBadge.el);
+  presetsBlock.append(presetsHead, presetGrid);
+  scenePanel.appendChild(presetsBlock);
+  const manualSection = makeDisclosure("Manual scene editor", false);
   const manualConditionSelect = track(createSelectControl(components, {
     value: "clear",
     ariaLabel: "Condition",
@@ -10267,21 +10387,26 @@ function createSettingsUI(sendToBackend, options) {
     sendToBackend({ type: "clear_manual_override" });
   });
   manualActions.append(applyManualBtn, resumeSyncBtn);
-  manualSection.body.append(makeSwitchRow("Manual override", manualOverrideSwitch, "Lock this chat to your custom scene instead of following story updates."), manualGrid, manualIntensitySlider.element, makeField("Forecast outlook", forecastInput), el("p", "lws-hint", forecastTextHint()), manualActions);
+  manualSection.body.append(makeSwitchRow("Manual override", manualOverrideSwitch, "Lock this chat to custom weather values."), manualGrid, manualIntensitySlider.element, makeField("Forecast outlook", forecastInput), el("p", "lws-hint", forecastTextHint()), manualActions);
   scenePanel.appendChild(manualSection.details);
   const savePrefs = (patch) => {
     sendToBackend({ type: "save_prefs", prefs: patch });
   };
+  const visualSection = el("section", "lws-divider-section");
+  const visualHead = el("div", "lws-section-head");
+  const visualTitleGroup = el("div", "lws-deck-title-group");
+  visualTitleGroup.appendChild(el("h4", "lws-section-title", "Visual atmosphere"));
+  const efficiencyBadge = makeInlineBadge("Efficiency Mode");
+  efficiencyBadge.el.hidden = true;
+  efficiencyBadge.el.title = "Lumiverse Efficiency Mode is active; heavy motion and lightning are reduced automatically.";
+  visualTitleGroup.appendChild(efficiencyBadge.el);
   const effectsMasterSwitch = track(createSwitchControl(components, {
     checked: true,
     size: "md",
     ariaLabel: "Animated effects",
     onChange: (checked) => savePrefs({ effectsEnabled: checked })
   }));
-  const efficiencyBadge = makeBadge("Efficiency Mode", "warning");
-  efficiencyBadge.el.hidden = true;
-  efficiencyBadge.el.title = "Lumiverse Efficiency Mode is active; heavy motion and lightning are reduced automatically.";
-  const effectsCard = makeCard("Visual atmosphere", efficiencyBadge.el, effectsMasterSwitch.element);
+  visualHead.append(visualTitleGroup, effectsMasterSwitch.element);
   const lightningSwitch = track(createSwitchControl(components, {
     checked: true,
     ariaLabel: "Lightning flashes",
@@ -10309,7 +10434,7 @@ function createSettingsUI(sendToBackend, options) {
   }));
   const forecastSwitch = track(createSwitchControl(components, {
     checked: true,
-    ariaLabel: "Show forecast outlook",
+    ariaLabel: "Show forecast on HUD",
     onChange: (checked) => savePrefs({ showForecast: checked })
   }));
   const layerModeSelect = track(createSelectControl(components, {
@@ -10388,39 +10513,42 @@ function createSettingsUI(sendToBackend, options) {
   }));
   const fxSelectGrid = el("div", "lws-grid-2");
   fxSelectGrid.append(makeField("Effect placement", layerModeSelect.element), makeField("Temperature unit", unitSelect.element), makeField("Reduced motion", reducedMotionSelect.element), makeField("HUD clock", clockModeSelect.element));
-  const fxSwitchStack = el("div", "lws-switch-stack");
-  fxSwitchStack.append(makeSwitchRow("Lightning flashes", lightningSwitch), makeSwitchRow("Indoor hearth glow", indoorWarmthSwitch), makeSwitchRow("Subtle depth parallax", parallaxSwitch), makeSwitchRow("Blend scene changes", transitionsSwitch), makeSwitchRow("Pause motion", pauseSwitch), makeSwitchRow("Show forecast on HUD", forecastSwitch));
-  const resetPositionBtn = el("button", "lws-btn lws-btn-sm", "Reset floating HUD position");
+  const fxSwitchList = el("div", "lws-switch-list");
+  fxSwitchList.append(makeSwitchRow("Lightning flashes", lightningSwitch), makeSwitchRow("Indoor hearth glow", indoorWarmthSwitch), makeSwitchRow("Subtle depth parallax", parallaxSwitch), makeSwitchRow("Blend scene changes", transitionsSwitch), makeSwitchRow("Pause motion", pauseSwitch), makeSwitchRow("Show forecast on HUD", forecastSwitch));
+  const resetPositionBtn = el("button", "lws-btn lws-btn-sm lws-btn-ghost", "Reset floating HUD position");
   resetPositionBtn.type = "button";
   resetPositionBtn.addEventListener("click", () => {
     sendToBackend({ type: "reset_widget_position" });
   });
-  effectsCard.append(intensitySlider.element, fxSelectGrid, fxSwitchStack, resetPositionBtn);
-  atmospherePanel.appendChild(effectsCard);
+  visualSection.append(visualHead, intensitySlider.element, fxSelectGrid, fxSwitchList, resetPositionBtn);
+  atmospherePanel.appendChild(visualSection);
+  const soundDeck = el("section", "lws-deck");
+  const soundDeckHead = el("div", "lws-deck-head");
+  const soundDeckTitleGroup = el("div", "lws-deck-title-group");
+  const eqEl = el("span", "lws-eq");
+  eqEl.append(el("span"), el("span"), el("span"));
+  const soundDeckText = el("div");
+  const soundDeckTitle = el("h4", "lws-deck-title", "Soundscape mixer");
+  const soundDeckSub = el("div", "lws-deck-sub", "Muted");
+  soundDeckText.append(soundDeckTitle, soundDeckSub);
+  soundDeckTitleGroup.append(eqEl, soundDeckText);
   const soundEnabledSwitch = track(createSwitchControl(components, {
     checked: false,
     size: "md",
     ariaLabel: "Ambient soundscape",
     onChange: (checked) => savePrefs({ soundEnabled: checked })
   }));
-  const soundAcousticsBadge = makeBadge("Off", "neutral");
-  const soundCard = makeCard("Ambient soundscape", soundAcousticsBadge.el, soundEnabledSwitch.element);
-  const activeLayersBox = el("div", "lws-layer-panel");
-  const activeLayersHead = el("div", "lws-layer-head");
-  activeLayersHead.appendChild(el("span", "lws-section-label", "Active audio layers"));
-  const activeLayersAcoustics = el("span", "lws-hint");
-  activeLayersHead.appendChild(activeLayersAcoustics);
+  soundDeckHead.append(soundDeckTitleGroup, soundEnabledSwitch.element);
   const activeLayerChips = el("div", "lws-layer-chips");
-  activeLayersBox.append(activeLayersHead, activeLayerChips);
   const soundMixPresetSelect = track(createSelectControl(components, {
     value: "balanced",
     ariaLabel: "Acoustic mix preset",
     searchThreshold: 99,
     options: [
       { value: "balanced", label: "Balanced" },
-      { value: "asmr", label: "ASMR (intimate & close)" },
-      { value: "cinematic", label: "Cinematic (wide & dramatic)" },
-      { value: "study", label: "Study (gentle background)" }
+      { value: "asmr", label: "ASMR (intimate)" },
+      { value: "cinematic", label: "Cinematic (wide)" },
+      { value: "study", label: "Study (gentle)" }
     ],
     onChange: (value) => savePrefs({ soundMixPreset: value })
   }));
@@ -10483,16 +10611,14 @@ function createSettingsUI(sendToBackend, options) {
       savePrefs({ [channel]: next / 100 });
     }
   }));
-  const masterVolSlider = makeVolumeSlider("soundVolume", "Master volume", 55);
+  const masterVolSlider = makeVolumeSlider("soundVolume", "Master", 55);
   const rainVolSlider = makeVolumeSlider("rainVolume", "Rain", 100);
   const windVolSlider = makeVolumeSlider("windVolume", "Wind", 100);
   const thunderVolSlider = makeVolumeSlider("thunderVolume", "Thunder", 100);
   const ambienceVolSlider = makeVolumeSlider("ambienceVolume", "Ambience & phenomena", 100);
   const volumeStack = el("div", "lws-slider-stack");
   volumeStack.append(masterVolSlider.element, rainVolSlider.element, windVolSlider.element, thunderVolSlider.element, ambienceVolSlider.element);
-  const soundOptionsDetails = el("details", "lws-sub-details");
-  const soundOptionsSummary = el("summary", undefined, "Acoustic & layer toggles");
-  const soundOptionsBody = el("div", "lws-details-body");
+  const soundOptionsDisclosure = makeDisclosure("Acoustic & layer options", false);
   const soundWarmthSwitch = track(createSwitchControl(components, {
     checked: true,
     ariaLabel: "Soft ASMR warmth",
@@ -10500,7 +10626,7 @@ function createSettingsUI(sendToBackend, options) {
   }));
   const soundDuckSwitch = track(createSwitchControl(components, {
     checked: true,
-    ariaLabel: "Duck during TTS / voice playback",
+    ariaLabel: "Duck during TTS / voice",
     onChange: (checked) => savePrefs({ soundDuckOnTts: checked })
   }));
   const soundBackgroundSwitch = track(createSwitchControl(components, {
@@ -10528,24 +10654,26 @@ function createSettingsUI(sendToBackend, options) {
     ariaLabel: "Phenomena & wind chimes",
     onChange: (checked) => savePrefs({ phenomenaAudioEnabled: checked })
   }));
-  const soundTogglesStack = el("div", "lws-switch-stack");
-  soundTogglesStack.append(makeSwitchRow("Soft ASMR warmth", soundWarmthSwitch), makeSwitchRow("Duck during TTS / voice", soundDuckSwitch), makeSwitchRow("Keep playing in background tabs", soundBackgroundSwitch), makeSwitchRow("Ocean & brook water", waterSwitch), makeSwitchRow("Wildlife & nature calls", wildlifeSwitch), makeSwitchRow("Air bed / room tone", airBedSwitch), makeSwitchRow("Phenomena & wind chimes", phenomenaAudioSwitch));
-  soundOptionsBody.appendChild(soundTogglesStack);
-  soundOptionsDetails.append(soundOptionsSummary, soundOptionsBody);
-  soundCard.append(activeLayersBox, soundSelectGrid, volumeStack, soundOptionsDetails);
-  atmospherePanel.appendChild(soundCard);
-  const customTrackBadge = makeBadge("None", "neutral");
-  const customTrackSection = makeDetailsCard("Per-chat custom ambient loop", false, customTrackBadge.el);
-  const customTrackHint = el("p", "lws-hint", "Attach a personal MP3, OGG, or WAV loop (up to 6 MB) for this chat.");
+  const soundTogglesList = el("div", "lws-switch-list");
+  soundTogglesList.append(makeSwitchRow("Soft ASMR warmth", soundWarmthSwitch), makeSwitchRow("Duck during TTS / voice", soundDuckSwitch), makeSwitchRow("Keep playing in background tabs", soundBackgroundSwitch), makeSwitchRow("Ocean & brook water", waterSwitch), makeSwitchRow("Wildlife & nature calls", wildlifeSwitch), makeSwitchRow("Air bed / room tone", airBedSwitch), makeSwitchRow("Phenomena & wind chimes", phenomenaAudioSwitch));
+  soundOptionsDisclosure.body.appendChild(soundTogglesList);
+  soundDeck.append(soundDeckHead, activeLayerChips, soundSelectGrid, volumeStack, soundOptionsDisclosure.details);
+  atmospherePanel.appendChild(soundDeck);
+  const customTrackDisclosure = makeDisclosure("Per-chat custom ambient loop", false);
   const customTrackFileInput = el("input");
   customTrackFileInput.type = "file";
   customTrackFileInput.accept = "audio/*";
   customTrackFileInput.hidden = true;
-  const customTrackBtnRow = el("div", "lws-btn-row");
-  const customTrackUploadBtn = el("button", "lws-btn", "Upload audio loop…");
+  const dropzone = el("div", "lws-dropzone");
+  const dropzoneCopy = el("div", "lws-dropzone-copy");
+  const customTrackTitle = el("div", "lws-dropzone-title", "No custom track attached");
+  const customTrackHint = el("span", "lws-hint", "MP3, OGG, or WAV up to 6 MB");
+  dropzoneCopy.append(customTrackTitle, customTrackHint);
+  const dropzoneActions = el("div", "lws-stage-tools");
+  const customTrackUploadBtn = el("button", "lws-btn lws-btn-sm", "Upload…");
   customTrackUploadBtn.type = "button";
   customTrackUploadBtn.addEventListener("click", () => customTrackFileInput.click());
-  const customTrackClearBtn = el("button", "lws-btn lws-btn-danger", "Remove");
+  const customTrackClearBtn = el("button", "lws-btn lws-btn-sm lws-btn-danger", "Remove");
   customTrackClearBtn.type = "button";
   customTrackClearBtn.hidden = true;
   customTrackClearBtn.addEventListener("click", () => {
@@ -10560,7 +10688,8 @@ function createSettingsUI(sendToBackend, options) {
       sendToBackend({ type: "clear_custom_track" });
     });
   });
-  customTrackBtnRow.append(customTrackUploadBtn, customTrackClearBtn);
+  dropzoneActions.append(customTrackUploadBtn, customTrackClearBtn);
+  dropzone.append(dropzoneCopy, dropzoneActions);
   const customTrackControls = el("div", "lws-stack");
   customTrackControls.hidden = true;
   const customTrackEnabledSwitch = track(createSwitchControl(components, {
@@ -10635,37 +10764,32 @@ function createSettingsUI(sendToBackend, options) {
     });
   });
   customTrackControls.append(makeSwitchRow("Play custom track", customTrackEnabledSwitch), makeField("Acoustic routing", customTrackRoutingSelect.element), customTrackVolumeSlider.element);
-  customTrackSection.body.append(customTrackHint, customTrackFileInput, customTrackBtnRow, customTrackControls);
-  atmospherePanel.appendChild(customTrackSection.details);
-  const trackingCard = makeCard("Scene tracking");
-  const trackingModeSelect = track(createSelectControl(components, {
-    value: "sidecar",
-    ariaLabel: "Tracking mode",
-    searchThreshold: 99,
-    options: [
-      {
-        value: "sidecar",
-        label: "Background sidecar AI",
-        sublabel: "Prompt-cache friendly · zero tags in prose"
-      },
-      {
-        value: "tags",
-        label: "Legacy XML tags",
-        sublabel: "Main model emits <weather-state> tags"
-      }
-    ],
-    onChange: (value) => savePrefs({ trackingMode: value })
-  }));
+  customTrackDisclosure.body.append(customTrackFileInput, dropzone, customTrackControls);
+  atmospherePanel.appendChild(customTrackDisclosure.details);
+  const trackingModeSection = el("section", "lws-divider-section");
+  trackingModeSection.appendChild(el("h4", "lws-section-title", "Tracking mode"));
+  const modeGrid = el("div", "lws-mode-grid");
+  const sidecarModeCard = el("button", "lws-mode-card");
+  sidecarModeCard.type = "button";
+  sidecarModeCard.append(el("span", "lws-mode-card-title", "Background sidecar"), el("span", "lws-mode-card-sub", "Cache-friendly · zero tags in prose"));
+  sidecarModeCard.addEventListener("click", () => savePrefs({ trackingMode: "sidecar" }));
+  const legacyModeCard = el("button", "lws-mode-card");
+  legacyModeCard.type = "button";
+  legacyModeCard.append(el("span", "lws-mode-card-title", "Legacy XML tags"), el("span", "lws-mode-card-sub", "Main model emits <weather-state>"));
+  legacyModeCard.addEventListener("click", () => savePrefs({ trackingMode: "tags" }));
+  modeGrid.append(sidecarModeCard, legacyModeCard);
   const sensoryCuesSwitch = track(createSwitchControl(components, {
     checked: true,
     ariaLabel: "Include sensory and shift cues in prompt",
     onChange: (checked) => savePrefs({ includeSensoryCues: checked })
   }));
-  trackingCard.append(makeField("Tracking mode", trackingModeSelect.element), makeSwitchRow("Include sensory & shift cues in prompt", sensoryCuesSwitch, "Adds compact weather transition deltas and atmospheric cues when the scene changes."));
-  trackingPanel.appendChild(trackingCard);
-  const sidecarStatusBadge = makeBadge("Ready", "success");
-  const sidecarCard = makeCard("Sidecar AI", sidecarStatusBadge.el);
-  const sidecarHint = el("p", "lws-hint", "Runs after each reply with reasoning off and injects only the current scene state at the end of context.");
+  trackingModeSection.append(modeGrid, makeSwitchRow("Include sensory & shift cues", sensoryCuesSwitch, "Adds compact weather transition deltas when the scene shifts."));
+  trackingPanel.appendChild(trackingModeSection);
+  const sidecarSection = el("section", "lws-divider-section");
+  const sidecarHead = el("div", "lws-section-head");
+  sidecarHead.appendChild(el("h4", "lws-section-title", "Sidecar AI"));
+  const sidecarStatusBadge = makeInlineBadge("Ready");
+  sidecarHead.appendChild(sidecarStatusBadge.el);
   const sidecarConnectionSelect = track(createSelectControl(components, {
     value: "",
     ariaLabel: "Sidecar connection profile",
@@ -10743,11 +10867,10 @@ function createSettingsUI(sendToBackend, options) {
     sendToBackend({ type: "refresh_connections" });
   });
   sidecarActionRow.append(extractNowBtn, refreshProfilesBtn);
-  const migrationBox = el("div", "lws-inset-box");
   const migrationRow = el("div", "lws-row");
   const migrationCopy = el("div", "lws-row-copy");
-  migrationCopy.append(el("div", "lws-row-title", "Legacy tag migration"), el("div", "lws-hint", "Move inline <weather-state> tags from older messages into hidden metadata."));
-  const migrateTagsBtn = el("button", "lws-btn lws-btn-sm", "Migrate chat");
+  migrationCopy.append(el("div", "lws-row-title", "Migrate legacy XML tags"), el("div", "lws-hint", "Move inline tags in this chat into hidden metadata."));
+  const migrateTagsBtn = el("button", "lws-btn lws-btn-sm", "Migrate");
   migrateTagsBtn.type = "button";
   migrateTagsBtn.addEventListener("click", () => {
     explicitError = null;
@@ -10757,11 +10880,11 @@ function createSettingsUI(sendToBackend, options) {
   migrationRow.append(migrationCopy, migrateTagsBtn);
   const migrationStatusText = el("p", "lws-hint");
   migrationStatusText.hidden = true;
-  migrationBox.append(migrationRow, migrationStatusText);
-  sidecarCard.append(sidecarHint, makeField("Connection profile", sidecarConnectionSelect.element), makeField("Model override", sidecarModelControl.element, clearModelBtn), makeField("Extraction cadence", sidecarTriggerSelect.element), sidecarIntervalField, sidecarActionRow, migrationBox);
-  trackingPanel.appendChild(sidecarCard);
-  const legacyPromptCard = makeCard("Legacy tag prompt snippet");
-  legacyPromptCard.hidden = true;
+  sidecarSection.append(sidecarHead, makeField("Connection profile", sidecarConnectionSelect.element), makeField("Model override", sidecarModelControl.element, clearModelBtn), makeField("Extraction cadence", sidecarTriggerSelect.element), sidecarIntervalField, sidecarActionRow, migrationRow, migrationStatusText);
+  trackingPanel.appendChild(sidecarSection);
+  const legacySection = el("section", "lws-divider-section");
+  legacySection.hidden = true;
+  legacySection.appendChild(el("h4", "lws-section-title", "Legacy prompt snippet"));
   const legacyCopyBtn = el("button", "lws-btn lws-btn-sm", "Copy");
   legacyCopyBtn.type = "button";
   legacyCopyBtn.addEventListener("click", () => {
@@ -10776,9 +10899,9 @@ function createSettingsUI(sendToBackend, options) {
   });
   const legacyCodeRow = el("div", "lws-code-row");
   legacyCodeRow.append(el("code", "lws-code-pill", "{{weather_tracker}}"), legacyCopyBtn);
-  legacyPromptCard.append(el("p", "lws-hint", "Place this in your active character or preset system prompt so the main model emits <weather-state> tags."), legacyCodeRow);
-  trackingPanel.appendChild(legacyPromptCard);
-  const macrosSection = makeDetailsCard("Reference macros", false);
+  legacySection.append(el("p", "lws-hint", "Place this in your active system prompt so the main model emits <weather-state> tags."), legacyCodeRow);
+  trackingPanel.appendChild(legacySection);
+  const macrosSection = makeDisclosure("Reference macros", false);
   const visualCopyBtn = el("button", "lws-btn lws-btn-sm", "Copy");
   visualCopyBtn.type = "button";
   visualCopyBtn.addEventListener("click", () => {
@@ -10802,21 +10925,34 @@ function createSettingsUI(sendToBackend, options) {
       copyTextToClipboard(macro).then((ok) => {
         if (!ok)
           return;
-        const original = macro;
         chip.textContent = "Copied!";
         chip.dataset.copied = "true";
         window.setTimeout(() => {
-          chip.textContent = original;
+          chip.textContent = macro;
           delete chip.dataset.copied;
         }, 1200);
       });
     });
     macroChipsWrap.appendChild(chip);
   }
-  macrosSection.body.append(el("p", "lws-hint", "Click any macro to copy it for prompts or image generation. Current scene state is injected automatically."), visualRow, macroChipsWrap);
+  macrosSection.body.append(el("p", "lws-hint", "Click any token to copy it for prompts or image generation."), visualRow, macroChipsWrap);
   trackingPanel.appendChild(macrosSection.details);
-  const worldSaveBadge = makeBadge("Saved", "neutral");
-  const worldCard = makeCard("World, calendar & climate", worldSaveBadge.el);
+  const celestialStrip = el("div", "lws-celestial-strip");
+  const celestialDateVal = el("span", "lws-celestial-v", "—");
+  const celestialSeasonVal = el("span", "lws-celestial-v", "—");
+  const celestialMoonVal = el("span", "lws-celestial-v", "—");
+  const makeCelestialCell = (k, valEl) => {
+    const cell = el("div", "lws-celestial-cell");
+    cell.append(el("span", "lws-celestial-k", k), valEl);
+    return cell;
+  };
+  celestialStrip.append(makeCelestialCell("Calendar", celestialDateVal), makeCelestialCell("Season", celestialSeasonVal), makeCelestialCell("Lunar", celestialMoonVal));
+  worldPanel.appendChild(celestialStrip);
+  const worldSection = el("section", "lws-divider-section");
+  const worldHead = el("div", "lws-section-head");
+  worldHead.appendChild(el("h4", "lws-section-title", "Calendar & climate"));
+  const worldSaveBadge = makeInlineBadge("Saved");
+  worldHead.appendChild(worldSaveBadge.el);
   const markWorldDirty = () => {
     worldDraftDirty = true;
     worldSaveBadge.set("Unsaved", "warning");
@@ -10835,7 +10971,7 @@ function createSettingsUI(sendToBackend, options) {
   }));
   const latitudePresetSelect = track(createSelectControl(components, {
     value: "40",
-    ariaLabel: "Hemisphere / region preset",
+    ariaLabel: "Region preset",
     searchThreshold: 12,
     options: [
       ...LATITUDE_PRESETS.map((p) => ({ value: String(p.latitude), label: p.label })),
@@ -10922,12 +11058,11 @@ function createSettingsUI(sendToBackend, options) {
   });
   const worldGrid = el("div", "lws-grid-2");
   worldGrid.append(makeField("Region preset", latitudePresetSelect.element), makeField("Latitude (°)", latitudeStepper.element), makeField("Calendar display", calendarModeSelect.element), makeField("Era / prefix label", eraLabelInput), makeField("Lunar cycle (days)", lunarCycleInput), secondMoonField);
-  worldCard.append(el("p", "lws-hint", "Set per-chat hemisphere astronomy, custom calendars, lunar cycles, and climate rules."), worldGrid, makeSwitchRow("Enable twin fantasy moon", secondMoonSwitch), makeField("World climate rule", climateRuleInput), saveWorldBtn);
-  worldPanel.appendChild(worldCard);
-  const locationCountBadge = makeBadge("0 saved", "neutral");
-  const locationsSection = makeDetailsCard("Remembered locations", true, locationCountBadge.el);
-  const locationBar = el("div", "lws-row");
-  const locationBarHint = el("span", "lws-hint", "Locations remembered in this chat for climate continuity.");
+  worldSection.append(worldHead, worldGrid, makeSwitchRow("Enable twin fantasy moon", secondMoonSwitch), makeField("World climate rule", climateRuleInput), saveWorldBtn);
+  worldPanel.appendChild(worldSection);
+  const locationsSection = el("section", "lws-divider-section");
+  const locationsHead = el("div", "lws-section-head");
+  locationsHead.appendChild(el("h4", "lws-section-title", "Remembered locations"));
   const clearLocationsBtn = el("button", "lws-link-btn", "Clear all");
   clearLocationsBtn.type = "button";
   clearLocationsBtn.addEventListener("click", () => {
@@ -10942,21 +11077,25 @@ function createSettingsUI(sendToBackend, options) {
       sendToBackend({ type: "clear_location_memory" });
     });
   });
-  locationBar.append(locationBarHint, clearLocationsBtn);
+  locationsHead.appendChild(clearLocationsBtn);
   const locationMemoryList = el("div", "lws-chip-list");
-  locationsSection.body.append(locationBar, locationMemoryList);
-  worldPanel.appendChild(locationsSection.details);
-  const almanacRefreshBtn = el("button", "lws-btn lws-btn-sm", "Refresh");
+  locationsSection.append(locationsHead, locationMemoryList);
+  worldPanel.appendChild(locationsSection);
+  const almanacSection = el("section", "lws-divider-section");
+  const almanacHead = el("div", "lws-section-head");
+  const almanacTitleWrap = el("div", "lws-deck-title-group");
+  almanacTitleWrap.appendChild(el("h4", "lws-section-title", "Weather chronicle"));
+  const almanacStatsBadge = makeInlineBadge("0 scenes");
+  almanacTitleWrap.appendChild(almanacStatsBadge.el);
+  const almanacRefreshBtn = el("button", "lws-btn lws-btn-sm lws-btn-ghost", "Refresh");
   almanacRefreshBtn.type = "button";
   almanacRefreshBtn.addEventListener("click", () => {
     sendToBackend({ type: "request_almanac" });
   });
-  const almanacStatsBadge = makeBadge("0 scenes", "neutral");
-  const almanacCard = makeCard("Weather chronicle", almanacStatsBadge.el, almanacRefreshBtn);
-  const almanacMetaText = el("p", "lws-hint", "Chronological weather log for this chat. Lock any entry to revisit it.");
-  const almanacList = el("div", "lws-almanac-list");
-  almanacCard.append(almanacMetaText, almanacList);
-  worldPanel.appendChild(almanacCard);
+  almanacHead.append(almanacTitleWrap, almanacRefreshBtn);
+  const almanacList = el("div", "lws-timeline");
+  almanacSection.append(almanacHead, almanacList);
+  worldPanel.appendChild(almanacSection);
   const applyStateToManualEditor = (state) => {
     if (!state) {
       manualConditionSelect.setValue("clear");
@@ -10997,85 +11136,98 @@ function createSettingsUI(sendToBackend, options) {
       forecastInput.value = encodeForecastText(state.forecast);
     manualIntensitySlider.setValue(Math.round(state.intensity * 100));
   };
-  const renderLiveScene = (prefs, state, chatAvailable, worldConfig, almanac) => {
+  const renderLiveStage = (prefs, state, chatAvailable, worldConfig, almanac) => {
     const isSidecar = (prefs.trackingMode ?? "sidecar") === "sidecar";
     const displayTemp = state ? formatTemperatureForUnit(state.temperature, prefs.temperatureUnit) : "--";
     const phase = state ? resolveHudTimePhase(state.palette, hourFromStoryTime(state.time)) : "day";
-    sceneIconWrap.innerHTML = conditionIcon(state?.condition ?? "clear", phase);
-    sceneTempEl.textContent = displayTemp;
+    stage.dataset.palette = state?.palette ?? "day";
+    stage.dataset.condition = state?.condition ?? "clear";
+    stage.dataset.phenomenon = state?.phenomenon ?? "none";
+    stageIconWrap.innerHTML = conditionIcon(state?.condition ?? "clear", phase);
+    stageTempEl.textContent = displayTemp;
     if (!state) {
-      sceneLocationEl.textContent = chatAvailable ? "No scene tracked yet" : "No active chat";
-      sceneConditionLine.textContent = isSidecar ? "Background sidecar ready" : "Waiting for weather-state tag";
-      sceneSummaryEl.textContent = !chatAvailable ? "Open a chat to view or customize its weather scene." : isSidecar ? "The sidecar will analyze the story after the next reply, or click Analyze scene below." : "Add {{weather_tracker}} to your active prompt so the model emits <weather-state> tags.";
-      sceneMetaChips.innerHTML = "";
-      sceneForecastStrip.hidden = true;
-      sceneStatusBadge.set(chatAvailable ? "Waiting" : "No chat", "neutral");
-      sceneSyncHint.textContent = "";
+      stageLocationEl.textContent = chatAvailable ? "No scene tracked yet" : "No active chat";
+      stageSubEl.textContent = isSidecar ? "Background sidecar ready" : "Waiting for weather-state tag";
+      stageSummaryEl.textContent = !chatAvailable ? "Open a chat to view or customize its weather scene." : isSidecar ? "The sidecar analyzes weather automatically after replies, or tap Sync above." : "Add {{weather_tracker}} to your prompt so the model emits weather tags.";
+      solarWrap.hidden = true;
+      telemetryEl.innerHTML = "";
+      forecastRail.hidden = true;
+      stageStatus.dataset.tone = "neutral";
+      stageStatusLabel.textContent = chatAvailable ? "Waiting" : "No chat";
+      celestialDateVal.textContent = "—";
+      celestialSeasonVal.textContent = "—";
+      celestialMoonVal.textContent = "—";
     } else {
       const displayDate = formatWorldDate(state.date, worldConfig, almanac?.firstDate);
       const lunar = resolveLunarPhase(state.date, state.time, worldConfig.lunarCycleDays);
       const solar = resolveSolarArc(state.date, state.time, worldConfig.latitude);
-      sceneLocationEl.textContent = state.location || "Current scene";
-      const condParts = [
+      stageLocationEl.textContent = state.location || "Current scene";
+      const subParts = [
         formatLabelWords(state.condition),
-        state.phenomenon && state.phenomenon !== "none" ? formatLabelWords(state.phenomenon) : null,
-        state.exposure && state.exposure !== "outdoor" ? formatLabelWords(state.exposure) : null
+        state.exposure && state.exposure !== "outdoor" ? formatLabelWords(state.exposure) : null,
+        state.phenomenon && state.phenomenon !== "none" ? formatLabelWords(state.phenomenon) : null
       ].filter(Boolean);
-      sceneConditionLine.textContent = condParts.join(" · ");
-      sceneSummaryEl.textContent = state.summary || "Ambient weather synced with the story.";
-      sceneMetaChips.innerHTML = "";
-      const addChip = (text, accent = false) => {
-        const chip = el("span", `lws-meta-chip${accent ? " lws-meta-chip--accent" : ""}`, text);
-        sceneMetaChips.appendChild(chip);
+      stageSubEl.textContent = subParts.join(" · ");
+      stageSummaryEl.textContent = state.summary || "Ambient weather synced with the story.";
+      solarWrap.hidden = false;
+      sunriseVal.textContent = formatSolarHour(solar.sunriseHour, solar.polar);
+      sunsetVal.textContent = formatSolarHour(solar.sunsetHour, solar.polar);
+      solarSvgSlot.innerHTML = buildSolarArcSvg(solar, state.time);
+      telemetryEl.innerHTML = "";
+      const addTelemetry = (text) => {
+        telemetryEl.appendChild(el("span", "lws-telemetry-item", text));
       };
-      addChip(`${displayDate} · ${state.time}`);
+      addTelemetry(`${displayDate} · ${state.time}`);
       if (state.wind) {
-        addChip(state.windDirection && state.windDirection !== "none" ? `${state.wind} (${state.windDirection})` : state.wind);
-      }
-      addChip(formatLabelWords(state.exposure ?? "outdoor"));
-      if (state.phenomenon && state.phenomenon !== "none") {
-        addChip(formatLabelWords(state.phenomenon), true);
+        addTelemetry(state.windDirection && state.windDirection !== "none" ? `${state.wind} (${state.windDirection})` : state.wind);
       }
       if (lunar)
-        addChip(lunar.label);
-      if (solar)
-        addChip(`☀ ${formatSolarHour(solar.sunriseHour, solar.polar)}–${formatSolarHour(solar.sunsetHour, solar.polar)}`);
+        addTelemetry(lunar.label);
       if (state.forecast.length > 0) {
-        sceneForecastStrip.innerHTML = "";
+        forecastRail.innerHTML = "";
         for (const entry of state.forecast.slice(0, MAX_FORECAST_DAYS)) {
-          const btn = el("button", "lws-forecast-chip");
-          btn.type = "button";
-          btn.title = `Jump scene to ${entry.date}: ${entry.summary}`;
-          const icon = el("span", "lws-forecast-chip-icon");
+          const col = el("button", "lws-forecast-col");
+          col.type = "button";
+          col.title = `Jump scene to ${entry.date}: ${entry.summary}`;
+          const icon = el("span", "lws-forecast-icon");
           icon.innerHTML = conditionIcon(entry.condition, "day");
-          const dateEl = el("span", "lws-forecast-chip-date", entry.date.slice(5));
-          const tempEl = el("span", "lws-forecast-chip-temp", formatTemperatureForUnit(entry.temperature, prefs.temperatureUnit));
-          btn.append(icon, dateEl, tempEl);
-          btn.disabled = !chatAvailable;
-          btn.addEventListener("click", () => {
+          const dateEl = el("span", "lws-forecast-date", entry.date.slice(5));
+          const tempEl = el("span", "lws-forecast-temp", formatTemperatureForUnit(entry.temperature, prefs.temperatureUnit));
+          col.append(icon, dateEl, tempEl);
+          col.disabled = !chatAvailable;
+          col.addEventListener("click", () => {
             explicitError = null;
             syncNotice();
             manualDraftDirty = false;
             sendToBackend({ type: "apply_forecast_day", entry });
           });
-          sceneForecastStrip.appendChild(btn);
+          forecastRail.appendChild(col);
         }
-        sceneForecastStrip.hidden = false;
+        forecastRail.hidden = false;
       } else {
-        sceneForecastStrip.hidden = true;
+        forecastRail.hidden = true;
       }
+      const rel = formatRelativeTime(state.updatedAt);
       if (state.source === "manual") {
-        sceneStatusBadge.set("Manual lock", "warning");
+        stageStatus.dataset.tone = "warning";
+        stageStatusLabel.textContent = `Manual lock · ${rel}`;
       } else {
-        sceneStatusBadge.set("Story sync", "success");
+        stageStatus.dataset.tone = "success";
+        stageStatusLabel.textContent = `Story sync · ${rel}`;
       }
-      sceneSyncHint.textContent = `Synced ${formatRelativeTime(state.updatedAt)}`;
+      celestialDateVal.textContent = displayDate;
+      celestialSeasonVal.textContent = formatLabelWords(state.seasonOverride ?? solar.season);
+      celestialMoonVal.textContent = lunar ? lunar.label : "—";
     }
-    sceneAnalyzeBtn.hidden = !isSidecar;
-    sceneAnalyzeBtn.disabled = !chatAvailable;
-    sceneSyncToggleBtn.textContent = state?.source === "manual" ? "Resume story sync" : "Lock current scene";
-    sceneSyncToggleBtn.disabled = !chatAvailable || !state;
-    for (const btn of stepperButtons)
+    stageAnalyzeBtn.hidden = !isSidecar;
+    stageAnalyzeBtn.disabled = !chatAvailable;
+    const isManual = state?.source === "manual";
+    stageLockBtn.dataset.active = String(isManual);
+    stageLockIcon.innerHTML = isManual ? UNLOCK_ICON_SVG : LOCK_ICON_SVG;
+    stageLockLabel.textContent = isManual ? "Unlock" : "Lock";
+    stageLockBtn.title = isManual ? "Resume automatic story weather sync" : "Lock current weather scene";
+    stageLockBtn.disabled = !chatAvailable || !state;
+    for (const btn of timeBarButtons)
       btn.disabled = !chatAvailable;
     if (fallbackHeaderStatus) {
       fallbackHeaderStatus.textContent = state ? `${formatLabelWords(state.condition)} ${displayTemp}` : chatAvailable ? "Waiting" : "No chat";
@@ -11086,7 +11238,6 @@ function createSettingsUI(sendToBackend, options) {
     sync(prefs, state, statusOverride, chatId = null, syncOpts) {
       const chatChanged = chatId !== currentChatId;
       currentChatId = chatId;
-      currentPrefs = prefs;
       currentState = state;
       currentStatusOverride = statusOverride;
       if (chatChanged) {
@@ -11119,16 +11270,17 @@ function createSettingsUI(sendToBackend, options) {
         trackingDot.hidden = st !== "running" && st !== "error";
         trackingDot.dataset.tone = st === "error" ? "error" : "primary";
       }
-      renderLiveScene(prefs, state, chatAvailable, worldConfig, almanac);
+      renderLiveStage(prefs, state, chatAvailable, worldConfig, almanac);
       const matchedPresetId = matchWeatherScenePreset(state);
-      const matchedPreset = matchedPresetId ? WEATHER_SCENE_PRESETS.find((preset) => preset.id === matchedPresetId) ?? null : null;
-      presetsBadge.set(matchedPreset ? matchedPreset.label : `${WEATHER_SCENE_PRESETS.length} presets`, matchedPreset ? "primary" : "neutral");
-      for (const [presetId, btn] of presetButtons) {
-        btn.dataset.active = String(matchedPresetId === presetId);
-        btn.disabled = !chatAvailable;
+      for (const item of presetEntries) {
+        item.btn.dataset.active = String(matchedPresetId === item.preset.id);
+        item.btn.disabled = !chatAvailable;
+        const unitTemp = formatTemperatureForUnit(item.preset.state.temperature, prefs.temperatureUnit);
+        const tag = item.preset.state.phenomenon && item.preset.state.phenomenon !== "none" ? formatLabelWords(item.preset.state.phenomenon) : item.preset.state.exposure && item.preset.state.exposure !== "outdoor" ? formatLabelWords(item.preset.state.exposure) : formatLabelWords(item.preset.state.palette);
+        item.metaEl.textContent = `${unitTemp} · ${tag}`;
       }
       const isManual = state?.source === "manual";
-      manualBadge.set(isManual ? "Manual lock" : "Story sync", isManual ? "warning" : "neutral");
+      manualSection.setMeta(isManual ? "Manual lock" : "Story sync", isManual ? "warning" : undefined);
       manualOverrideSwitch.setValue(isManual);
       manualOverrideSwitch.setDisabled(!chatAvailable);
       applyManualBtn.disabled = !chatAvailable;
@@ -11152,6 +11304,8 @@ function createSettingsUI(sendToBackend, options) {
       }
       effectsMasterSwitch.setValue(prefs.effectsEnabled);
       efficiencyBadge.el.hidden = !syncOpts?.efficiencyMode;
+      if (syncOpts?.efficiencyMode)
+        efficiencyBadge.set("Efficiency Mode", "warning");
       lightningSwitch.setValue(prefs.lightningFlashEnabled);
       indoorWarmthSwitch.setValue(prefs.indoorWarmthEnabled !== false);
       parallaxSwitch.setValue(prefs.parallaxEnabled !== false);
@@ -11167,6 +11321,7 @@ function createSettingsUI(sendToBackend, options) {
       }
       const soundOn = Boolean(prefs.soundEnabled);
       soundEnabledSwitch.setValue(soundOn);
+      eqEl.dataset.active = String(soundOn && Boolean(state) && Boolean(prefs.effectsEnabled));
       soundMixPresetSelect.setValue(prefs.soundMixPreset ?? "balanced");
       soundBiomeSelect.setValue(prefs.soundBiomeOverride ?? "auto");
       soundHearthSelect.setValue(prefs.soundHearthMode ?? "auto");
@@ -11190,16 +11345,15 @@ function createSettingsUI(sendToBackend, options) {
       const activeSoundSummary = describeActiveSoundscapeLayers(soundProfile, customTrack);
       activeLayerChips.innerHTML = "";
       if (!soundOn) {
-        soundAcousticsBadge.set("Off", "neutral");
-        activeLayersAcoustics.textContent = "Muted";
-        activeLayerChips.appendChild(el("span", "lws-hint", "Enable Ambient soundscape to hear live weather & biome audio."));
+        soundDeckSub.textContent = "Muted · enable to mix weather & biome audio";
+        activeLayerChips.hidden = true;
       } else {
         const expLabel = formatLabelWords(state?.exposure ?? "outdoor");
         const mixLabel = formatLabelWords(prefs.soundMixPreset ?? "balanced");
-        soundAcousticsBadge.set("Live", "success");
-        activeLayersAcoustics.textContent = activeSoundSummary.acoustics || `${expLabel} · ${mixLabel}`;
+        soundDeckSub.textContent = activeSoundSummary.acoustics || `${expLabel} · ${mixLabel}`;
+        activeLayerChips.hidden = false;
         if (activeSoundSummary.layers.length === 0) {
-          activeLayerChips.appendChild(el("span", "lws-hint", "Quiet scene — waiting for weather or biome ambience."));
+          activeLayerChips.appendChild(el("span", "lws-hint", "Quiet scene — waiting for ambient layers."));
         } else {
           for (const layer of activeSoundSummary.layers) {
             const chip = el("span", "lws-layer-chip", layer.label);
@@ -11211,8 +11365,9 @@ function createSettingsUI(sendToBackend, options) {
       customTrackUploadBtn.disabled = !chatAvailable;
       if (customTrack) {
         const kb = Math.max(1, Math.round(customTrack.sizeBytes / 1024));
-        customTrackBadge.set(customTrack.enabled ? "Active" : "Paused", customTrack.enabled ? "primary" : "neutral");
-        customTrackHint.textContent = `${customTrack.name} (${kb >= 1024 ? `${(kb / 1024).toFixed(1)} MB` : `${kb} KB`})`;
+        customTrackDisclosure.setMeta(customTrack.enabled ? "Active" : "Paused", customTrack.enabled ? "primary" : undefined);
+        customTrackTitle.textContent = customTrack.name;
+        customTrackHint.textContent = kb >= 1024 ? `${(kb / 1024).toFixed(1)} MB` : `${kb} KB`;
         customTrackClearBtn.hidden = false;
         customTrackClearBtn.disabled = !chatAvailable;
         customTrackControls.hidden = false;
@@ -11225,15 +11380,17 @@ function createSettingsUI(sendToBackend, options) {
         }
         customTrackVolumeSlider.setDisabled(!chatAvailable);
       } else {
-        customTrackBadge.set("None", "neutral");
-        customTrackHint.textContent = "Attach a personal MP3, OGG, or WAV loop (up to 6 MB) for this chat.";
+        customTrackDisclosure.setMeta("None");
+        customTrackTitle.textContent = "No custom track attached";
+        customTrackHint.textContent = "MP3, OGG, or WAV up to 6 MB";
         customTrackClearBtn.hidden = true;
         customTrackControls.hidden = true;
       }
-      trackingModeSelect.setValue(isSidecar ? "sidecar" : "tags");
+      sidecarModeCard.setAttribute("aria-pressed", String(isSidecar));
+      legacyModeCard.setAttribute("aria-pressed", String(!isSidecar));
       sensoryCuesSwitch.setValue(prefs.includeSensoryCues !== false);
-      sidecarCard.hidden = !isSidecar;
-      legacyPromptCard.hidden = isSidecar;
+      sidecarSection.hidden = !isSidecar;
+      legacySection.hidden = isSidecar;
       if (syncOpts?.connections)
         currentConnections = syncOpts.connections;
       if (syncOpts && "connectionOrganization" in syncOpts) {
@@ -11264,11 +11421,11 @@ function createSettingsUI(sendToBackend, options) {
       }
       extractNowBtn.disabled = !chatAvailable || extractionStatus === "running";
       extractNowBtn.textContent = extractionStatus === "running" ? "Analyzing…" : "Analyze scene now";
-      sceneAnalyzeBtn.disabled = !chatAvailable || extractionStatus === "running";
-      sceneAnalyzeBtn.textContent = extractionStatus === "running" ? "Analyzing…" : "Analyze scene";
+      stageAnalyzeBtn.disabled = !chatAvailable || extractionStatus === "running";
+      stageAnalyzeLabel.textContent = extractionStatus === "running" ? "Syncing…" : "Sync";
       const migrationStatus = syncOpts?.migrationStatus ?? "idle";
       migrateTagsBtn.disabled = !chatAvailable || migrationStatus === "running";
-      migrateTagsBtn.textContent = migrationStatus === "running" ? "Migrating…" : "Migrate chat";
+      migrateTagsBtn.textContent = migrationStatus === "running" ? "Migrating…" : "Migrate";
       if (syncOpts?.migrationDetail) {
         migrationStatusText.textContent = syncOpts.migrationDetail;
         migrationStatusText.hidden = false;
@@ -11279,7 +11436,7 @@ function createSettingsUI(sendToBackend, options) {
         migrationStatusText.hidden = true;
       }
       if (!worldDraftDirty) {
-        worldSaveBadge.set("Saved", "neutral");
+        worldSaveBadge.set("Saved");
         latitudeStepper.setValue(worldConfig.latitude);
         syncLatitudePresetFromValue();
         calendarModeSelect.setValue(worldConfig.calendarMode);
@@ -11305,7 +11462,6 @@ function createSettingsUI(sendToBackend, options) {
       secondMoonInput.disabled = !chatAvailable;
       climateRuleInput.disabled = !chatAvailable;
       saveWorldBtn.disabled = !chatAvailable;
-      locationCountBadge.set(`${locationMemory.length} saved`, locationMemory.length > 0 ? "primary" : "neutral");
       clearLocationsBtn.hidden = locationMemory.length === 0;
       clearLocationsBtn.disabled = !chatAvailable;
       locationMemoryList.innerHTML = "";
@@ -11331,22 +11487,21 @@ function createSettingsUI(sendToBackend, options) {
       almanacRefreshBtn.disabled = !chatAvailable;
       const entries = almanac?.entries ?? [];
       const daysElapsed = almanac?.daysElapsed ?? 0;
-      almanacStatsBadge.set(entries.length === 0 ? "0 scenes" : `${daysElapsed}d · ${entries.length}`, entries.length > 0 ? "primary" : "neutral");
-      almanacMetaText.textContent = entries.length === 0 ? "No weather milestones logged in this chat yet." : `${daysElapsed} story day${daysElapsed === 1 ? "" : "s"} elapsed across ${entries.length} tracked scene${entries.length === 1 ? "" : "s"}.`;
+      almanacStatsBadge.set(entries.length === 0 ? "0 scenes" : `${daysElapsed}d · ${entries.length}`, entries.length > 0 ? "primary" : undefined);
       almanacList.innerHTML = "";
       if (entries.length === 0) {
         almanacList.appendChild(el("span", "lws-hint", "Milestones appear automatically as your story's weather shifts."));
       } else {
         for (const entry of [...entries].reverse()) {
           const row = el("div", "lws-almanac-row");
-          const icon = el("span", "lws-almanac-icon");
-          icon.innerHTML = conditionIcon(entry.condition, "day");
+          const node = el("span", "lws-almanac-node");
+          node.innerHTML = conditionIcon(entry.condition, "day");
           const main = el("div", "lws-almanac-main");
           const top = el("div", "lws-almanac-top", `${entry.displayDate} · ${entry.time} · ${entry.location}`);
           const temp = formatTemperatureForUnit(entry.temperature, prefs.temperatureUnit);
           const sub = el("div", "lws-almanac-sub", `${formatLabelWords(entry.condition)} ${temp}${entry.deltaSummary ? ` · ${entry.deltaSummary}` : ` · ${entry.summary}`}`);
           main.append(top, sub);
-          const lockBtn = el("button", "lws-btn lws-btn-sm", "Lock");
+          const lockBtn = el("button", "lws-btn lws-btn-sm lws-btn-ghost", "Lock");
           lockBtn.type = "button";
           lockBtn.title = "Lock this chat to this historical scene";
           lockBtn.disabled = !chatAvailable;
@@ -11356,7 +11511,7 @@ function createSettingsUI(sendToBackend, options) {
             manualDraftDirty = false;
             sendToBackend({ type: "set_manual_state", state: { ...entry.state, source: "manual" } });
           });
-          row.append(icon, main, lockBtn);
+          row.append(node, main, lockBtn);
           almanacList.appendChild(row);
         }
       }
@@ -11498,17 +11653,17 @@ var LUMIWEATHER_GUIDE = {
 
 // src/ui/studio-styles.ts
 var STUDIO_DRAWER_CSS = `
-/* ── LumiWeather Studio — Native Lumiverse Drawer Surface ── */
+/* ── LumiWeather Studio — Bespoke Atmospheric Surface ── */
 
 .lws-root {
   box-sizing: border-box;
   container: lws / inline-size;
   width: 100%;
-  padding: 4px 2px 20px;
+  padding: 0 2px 24px;
   color: var(--lumiverse-text);
   font-family: var(--lumiverse-font-family, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
   font-size: calc(13px * var(--lumiverse-font-scale, 1));
-  line-height: 1.5;
+  line-height: 1.48;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -11524,7 +11679,7 @@ var STUDIO_DRAWER_CSS = `
 
 .lws-shell {
   display: grid;
-  gap: 12px;
+  gap: 14px;
   max-width: 720px;
   margin: 0 auto;
 }
@@ -11534,19 +11689,12 @@ var STUDIO_DRAWER_CSS = `
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 2px 0 4px;
-}
-
-.lws-fallback-brand {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
+  padding: 4px 0 2px;
 }
 
 .lws-fallback-title {
   margin: 0;
-  font-size: calc(17px * var(--lumiverse-font-scale, 1));
+  font-size: calc(16px * var(--lumiverse-font-scale, 1));
   font-weight: 650;
   letter-spacing: -0.02em;
 }
@@ -11559,22 +11707,23 @@ var STUDIO_DRAWER_CSS = `
   justify-content: space-between;
   gap: 8px;
   padding: 9px 11px;
-  border: 1px solid var(--lumiverse-border);
-  border-left: 3px solid var(--lumiverse-primary);
   border-radius: var(--lumiverse-radius, 8px);
-  background: var(--lumiverse-surface-raised, var(--lumiverse-bg-elevated));
+  border-left: 3px solid var(--lumiverse-primary);
+  background: color-mix(in srgb, var(--lumiverse-primary) 10%, var(--lumiverse-surface-raised, var(--lumiverse-bg-elevated)));
   color: var(--lumiverse-text);
   font-size: calc(12px * var(--lumiverse-font-scale, 1));
-  line-height: 1.45;
+  line-height: 1.42;
   overflow-wrap: anywhere;
 }
 
 .lws-notice[data-tone="error"] {
   border-left-color: var(--lumiverse-danger);
+  background: color-mix(in srgb, var(--lumiverse-danger) 12%, var(--lumiverse-surface-raised, var(--lumiverse-bg-elevated)));
 }
 
 .lws-notice[data-tone="warning"] {
   border-left-color: var(--lumiverse-warning);
+  background: color-mix(in srgb, var(--lumiverse-warning) 11%, var(--lumiverse-surface-raised, var(--lumiverse-bg-elevated)));
 }
 
 .lws-notice-copy {
@@ -11590,7 +11739,7 @@ var STUDIO_DRAWER_CSS = `
   height: 24px;
   flex: none;
   padding: 0;
-  border: 1px solid transparent;
+  border: 0;
   border-radius: var(--lumiverse-radius-sm, 6px);
   background: transparent;
   color: var(--lumiverse-text-muted);
@@ -11606,24 +11755,23 @@ var STUDIO_DRAWER_CSS = `
   background: var(--lumiverse-fill-hover);
 }
 
-/* ── Sticky 4-Tab Segmented Navigation ── */
+/* ── Flush Underline Navigation Rail ── */
 
 .lws-tabs {
   position: sticky;
   top: 0;
-  z-index: 4;
+  z-index: 6;
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 2px;
-  padding: 3px;
-  border: 1px solid var(--lumiverse-border);
-  border-radius: var(--lumiverse-radius-md, 10px);
-  background: var(--lumiverse-surface-raised, var(--lumiverse-bg-elevated));
+  margin: 0 -2px;
+  padding: 2px 2px 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--lumiverse-border) 75%, transparent);
+  background: color-mix(in srgb, var(--lumiverse-surface, var(--lumiverse-bg)) 88%, transparent);
 }
 
 html[data-glass] .lws-tabs {
-  background: var(--lcs-glass-bg, var(--lumiverse-surface-raised));
-  border-color: var(--lcs-glass-border, var(--lumiverse-border));
+  background: color-mix(in srgb, var(--lcs-glass-bg, var(--lumiverse-surface)) 82%, transparent);
   backdrop-filter: blur(var(--lcs-glass-blur, 8px)) saturate(var(--lcs-liquid-saturation, 1)) var(--lcs-liquid-filter, );
   -webkit-backdrop-filter: blur(var(--lcs-glass-blur, 8px)) saturate(var(--lcs-liquid-saturation, 1)) var(--lcs-liquid-filter, );
 }
@@ -11634,28 +11782,44 @@ html[data-glass] .lws-tabs {
   align-items: center;
   justify-content: center;
   min-width: 0;
-  min-height: 32px;
-  padding: 5px 6px;
+  height: 36px;
+  padding: 0 4px 2px;
   border: 0;
-  border-radius: calc(var(--lumiverse-radius, 8px) - 1px);
   background: transparent;
   color: var(--lumiverse-text-muted);
   font: inherit;
   font-size: calc(12px * var(--lumiverse-font-scale, 1));
-  font-weight: 600;
+  font-weight: 550;
   cursor: pointer;
-  transition: background var(--lumiverse-transition-fast, 150ms ease), color var(--lumiverse-transition-fast, 150ms ease);
+  transition: color var(--lumiverse-transition-fast, 150ms ease);
+}
+
+.lws-tab::after {
+  content: "";
+  position: absolute;
+  left: 14%;
+  right: 14%;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--lumiverse-primary);
+  transform: scaleX(0);
+  opacity: 0;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease;
 }
 
 .lws-tab:hover {
   color: var(--lumiverse-text);
-  background: var(--lumiverse-fill-hover);
 }
 
 .lws-tab[aria-selected="true"] {
-  color: var(--lumiverse-primary-text);
-  background: var(--lumiverse-primary-soft);
-  box-shadow: inset 0 0 0 1px var(--lumiverse-primary-muted);
+  color: var(--lumiverse-text);
+  font-weight: 650;
+}
+
+.lws-tab[aria-selected="true"]::after {
+  transform: scaleX(1);
+  opacity: 1;
 }
 
 .lws-tab-content {
@@ -11674,8 +11838,8 @@ html[data-glass] .lws-tabs {
 
 .lws-tab-dot {
   flex: none;
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
   border-radius: 50%;
   background: var(--lumiverse-primary);
 }
@@ -11694,60 +11858,590 @@ html[data-glass] .lws-tabs {
 
 .lws-panel-view {
   display: grid;
-  gap: 12px;
+  gap: 16px;
   align-content: start;
 }
 
-/* ── Cards & Collapsible Disclosure Cards ── */
+/* ── Atmospheric Stage (Live Sky Hero) ── */
 
-.lws-card {
+.lws-stage {
+  --stage-glow-a: color-mix(in srgb, var(--lumiverse-primary) 24%, transparent);
+  --stage-glow-b: color-mix(in srgb, var(--lumiverse-primary) 10%, transparent);
+  --stage-accent: var(--lumiverse-primary-text, var(--lumiverse-primary));
+  position: relative;
+  overflow: hidden;
   display: grid;
   gap: 12px;
-  padding: 13px;
-  border: 1px solid var(--lumiverse-border);
-  border-radius: var(--lumiverse-radius-lg, 12px);
-  background: var(--lumiverse-surface-raised, var(--lumiverse-bg-elevated));
+  padding: 14px 15px 0;
+  border-radius: var(--lumiverse-radius-xl, 16px);
+  border: 1px solid color-mix(in srgb, var(--stage-accent) 20%, var(--lumiverse-border));
+  background:
+    radial-gradient(120% 90% at 88% -10%, var(--stage-glow-a), transparent 62%),
+    radial-gradient(95% 80% at 6% 18%, var(--stage-glow-b), transparent 60%),
+    linear-gradient(180deg, color-mix(in srgb, var(--lumiverse-surface-raised, var(--lumiverse-bg-elevated)) 92%, transparent), var(--lumiverse-surface-raised, var(--lumiverse-bg-elevated)));
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 8%, transparent);
 }
 
-.lws-card-head {
+/* Palette & Phenomenon Atmospheric Washes (subtle, theme-safe for dark & light) */
+.lws-stage[data-palette="day"] {
+  --stage-glow-a: rgba(251, 191, 36, 0.22);
+  --stage-glow-b: rgba(56, 189, 248, 0.16);
+  --stage-accent: #f59e0b;
+}
+.lws-stage[data-palette="dawn"] {
+  --stage-glow-a: rgba(251, 146, 60, 0.26);
+  --stage-glow-b: rgba(244, 114, 182, 0.16);
+  --stage-accent: #fb923c;
+}
+.lws-stage[data-palette="dusk"] {
+  --stage-glow-a: rgba(249, 115, 22, 0.26);
+  --stage-glow-b: rgba(139, 92, 246, 0.18);
+  --stage-accent: #f97316;
+}
+.lws-stage[data-palette="night"] {
+  --stage-glow-a: rgba(99, 102, 241, 0.24);
+  --stage-glow-b: rgba(56, 189, 248, 0.12);
+  --stage-accent: #818cf8;
+}
+.lws-stage[data-palette="storm"] {
+  --stage-glow-a: rgba(100, 116, 139, 0.28);
+  --stage-glow-b: rgba(99, 102, 241, 0.18);
+  --stage-accent: #94a3b8;
+}
+.lws-stage[data-palette="mist"] {
+  --stage-glow-a: rgba(148, 163, 184, 0.22);
+  --stage-glow-b: rgba(103, 232, 249, 0.12);
+  --stage-accent: #94a3b8;
+}
+.lws-stage[data-palette="snow"] {
+  --stage-glow-a: rgba(186, 230, 253, 0.24);
+  --stage-glow-b: rgba(147, 197, 253, 0.14);
+  --stage-accent: #7dd3fc;
+}
+.lws-stage[data-phenomenon="aurora"] {
+  --stage-glow-a: rgba(52, 211, 153, 0.26);
+  --stage-glow-b: rgba(129, 140, 248, 0.2);
+  --stage-accent: #34d399;
+}
+.lws-stage[data-phenomenon="blood-moon"] {
+  --stage-glow-a: rgba(239, 68, 68, 0.26);
+  --stage-glow-b: rgba(127, 29, 29, 0.2);
+  --stage-accent: #f87171;
+}
+.lws-stage[data-phenomenon="blossoms"] {
+  --stage-glow-a: rgba(244, 114, 182, 0.24);
+  --stage-glow-b: rgba(251, 191, 36, 0.12);
+  --stage-accent: #f472b6;
+}
+.lws-stage[data-phenomenon="embers"],
+.lws-stage[data-phenomenon="autumn-leaves"] {
+  --stage-glow-a: rgba(249, 115, 22, 0.26);
+  --stage-glow-b: rgba(234, 88, 12, 0.16);
+  --stage-accent: #fb923c;
+}
+
+.lws-stage-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
 }
 
-.lws-card-title-wrap {
-  display: flex;
+.lws-stage-status {
+  display: inline-flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 7px;
+  gap: 6px;
+  font-size: calc(11px * var(--lumiverse-font-scale, 1));
+  font-weight: 550;
+  color: var(--lumiverse-text-muted);
   min-width: 0;
 }
 
-.lws-card-title {
-  margin: 0;
-  font-size: calc(13.5px * var(--lumiverse-font-scale, 1));
-  font-weight: 650;
-  letter-spacing: -0.01em;
+.lws-stage-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--lumiverse-text-muted);
+}
+
+.lws-stage-status[data-tone="success"] .lws-stage-dot {
+  background: var(--lumiverse-success);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--lumiverse-success) 65%, transparent);
+}
+
+.lws-stage-status[data-tone="warning"] .lws-stage-dot {
+  background: var(--lumiverse-warning);
+}
+
+.lws-stage-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.lws-ghost-tool {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--lumiverse-fill-subtle) 80%, transparent);
+  color: var(--lumiverse-text-muted);
+  font: inherit;
+  font-size: calc(11px * var(--lumiverse-font-scale, 1));
+  font-weight: 600;
+  cursor: pointer;
+  transition: background var(--lumiverse-transition-fast, 150ms ease), color var(--lumiverse-transition-fast, 150ms ease);
+}
+
+.lws-ghost-tool:hover:not(:disabled) {
+  background: var(--lumiverse-fill-hover);
   color: var(--lumiverse-text);
 }
 
-.lws-section-label {
-  font-size: calc(11px * var(--lumiverse-font-scale, 1));
+.lws-ghost-tool[data-active="true"] {
+  background: color-mix(in srgb, var(--lumiverse-warning) 18%, transparent);
+  color: var(--lumiverse-warning);
+}
+
+.lws-ghost-tool:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.lws-ghost-tool svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.lws-stage-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.lws-stage-main {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.lws-stage-icon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--stage-accent) 16%, transparent);
+  color: var(--stage-accent);
+}
+
+.lws-stage-icon svg {
+  width: 25px;
+  height: 25px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.85;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.lws-stage-copy {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.lws-stage-location {
+  font-size: calc(15.5px * var(--lumiverse-font-scale, 1));
+  font-weight: 680;
+  letter-spacing: -0.02em;
+  color: var(--lumiverse-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lws-stage-sub {
+  font-size: calc(12px * var(--lumiverse-font-scale, 1));
+  color: var(--lumiverse-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lws-stage-temp {
+  flex: none;
+  font-size: calc(30px * var(--lumiverse-font-scale, 1));
+  font-weight: 650;
+  line-height: 1;
+  letter-spacing: -0.04em;
+  color: var(--lumiverse-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.lws-stage-summary {
+  margin: 0;
+  font-size: calc(12.5px * var(--lumiverse-font-scale, 1));
+  line-height: 1.48;
+  color: color-mix(in srgb, var(--lumiverse-text) 88%, var(--lumiverse-text-muted));
+}
+
+/* Live Solar Horizon Arc */
+.lws-solar-wrap {
+  display: grid;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.lws-solar-arc {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+}
+
+.lws-solar-end {
+  display: grid;
+  gap: 1px;
+  font-size: calc(10.5px * var(--lumiverse-font-scale, 1));
+  color: var(--lumiverse-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.lws-solar-end strong {
+  font-weight: 600;
+  color: var(--lumiverse-text);
+}
+
+.lws-solar-end--right {
+  text-align: right;
+}
+
+.lws-solar-svg {
+  width: 100%;
+  height: 36px;
+  display: block;
+  overflow: visible;
+}
+
+/* Borderless Telemetry Strip (no pill borders!) */
+.lws-telemetry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  font-size: calc(11.5px * var(--lumiverse-font-scale, 1));
+  color: var(--lumiverse-text-muted);
+  padding-bottom: 12px;
+}
+
+.lws-telemetry-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.lws-telemetry-item + .lws-telemetry-item::before {
+  content: "·";
+  margin-right: 6px;
+  opacity: 0.45;
+}
+
+/* Integrated Flush 3-Day Forecast Rail */
+.lws-forecast-rail {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 0 -15px;
+  border-top: 1px solid color-mix(in srgb, var(--lumiverse-border) 65%, transparent);
+  background: color-mix(in srgb, var(--lumiverse-fill-subtle) 55%, transparent);
+}
+
+.lws-forecast-col {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 9px 6px;
+  border: 0;
+  background: transparent;
+  color: var(--lumiverse-text);
+  font: inherit;
+  font-size: calc(11.5px * var(--lumiverse-font-scale, 1));
+  cursor: pointer;
+  transition: background var(--lumiverse-transition-fast, 150ms ease);
+}
+
+.lws-forecast-col + .lws-forecast-col {
+  border-left: 1px solid color-mix(in srgb, var(--lumiverse-border) 55%, transparent);
+}
+
+.lws-forecast-col:hover:not(:disabled) {
+  background: var(--lumiverse-fill-hover);
+}
+
+.lws-forecast-col:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.lws-forecast-icon {
+  display: inline-flex;
+  width: 15px;
+  height: 15px;
+  color: var(--stage-accent);
+}
+
+.lws-forecast-icon svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.lws-forecast-date {
+  color: var(--lumiverse-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.lws-forecast-temp {
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Unified Flush Time-Scrub Track ── */
+
+.lws-timebar {
+  display: grid;
+  grid-template-columns: 30px repeat(5, minmax(0, 1fr));
+  align-items: stretch;
+  border-radius: var(--lumiverse-radius-md, 10px);
+  background: var(--lumiverse-fill-subtle);
+  border: 1px solid color-mix(in srgb, var(--lumiverse-border) 75%, transparent);
+  overflow: hidden;
+}
+
+.lws-timebar-icon {
+  display: grid;
+  place-items: center;
+  color: var(--lumiverse-text-muted);
+}
+
+.lws-timebar-icon svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.lws-timebar-btn {
+  appearance: none;
+  height: 31px;
+  padding: 0 4px;
+  border: 0;
+  border-left: 1px solid color-mix(in srgb, var(--lumiverse-border) 55%, transparent);
+  background: transparent;
+  color: var(--lumiverse-text);
+  font: inherit;
+  font-size: calc(11.5px * var(--lumiverse-font-scale, 1));
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background var(--lumiverse-transition-fast, 150ms ease), color var(--lumiverse-transition-fast, 150ms ease);
+}
+
+.lws-timebar-btn:hover:not(:disabled) {
+  background: var(--lumiverse-fill-hover);
+  color: var(--lumiverse-primary-text);
+}
+
+.lws-timebar-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* ── Compact Atmospheric Preset Palette ── */
+
+.lws-section-block {
+  display: grid;
+  gap: 10px;
+}
+
+.lws-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lws-section-title {
+  margin: 0;
+  font-size: calc(11.5px * var(--lumiverse-font-scale, 1));
   font-weight: 650;
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--lumiverse-text-muted);
 }
 
-.lws-card-details {
-  border: 1px solid var(--lumiverse-border);
-  border-radius: var(--lumiverse-radius-lg, 12px);
-  background: var(--lumiverse-surface-raised, var(--lumiverse-bg-elevated));
-  padding: 0 13px;
+.lws-filter-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
 }
 
-.lws-card-details > summary {
+.lws-filter-btn {
+  appearance: none;
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--lumiverse-text-muted);
+  font: inherit;
+  font-size: calc(11px * var(--lumiverse-font-scale, 1));
+  font-weight: 600;
+  cursor: pointer;
+  transition: background var(--lumiverse-transition-fast, 150ms ease), color var(--lumiverse-transition-fast, 150ms ease);
+}
+
+.lws-filter-btn:hover {
+  color: var(--lumiverse-text);
+}
+
+.lws-filter-btn[aria-pressed="true"] {
+  background: var(--lumiverse-primary-soft);
+  color: var(--lumiverse-primary-text);
+}
+
+.lws-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.lws-preset {
+  --preset-tint: var(--lumiverse-primary);
+  appearance: none;
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 10px;
+  text-align: left;
+  border: 1px solid transparent;
+  border-radius: var(--lumiverse-radius-md, 10px);
+  background:
+    radial-gradient(85% 110% at 0% 0%, color-mix(in srgb, var(--preset-tint) 16%, transparent), transparent 72%),
+    var(--lumiverse-surface-raised, var(--lumiverse-bg-elevated));
+  color: var(--lumiverse-text);
+  font: inherit;
+  cursor: pointer;
+  transition: transform 140ms ease, border-color 140ms ease, background 160ms ease, box-shadow 160ms ease;
+}
+
+.lws-preset:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--preset-tint) 42%, var(--lumiverse-border));
+  background:
+    radial-gradient(95% 120% at 0% 0%, color-mix(in srgb, var(--preset-tint) 24%, transparent), transparent 75%),
+    var(--lumiverse-surface-hover, var(--lumiverse-bg-hover));
+}
+
+.lws-preset[data-active="true"] {
+  border-color: var(--lumiverse-primary);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lumiverse-primary) 35%, transparent);
+}
+
+.lws-preset:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.lws-preset-icon {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--preset-tint) 16%, transparent);
+  color: var(--preset-tint);
+}
+
+.lws-preset-icon svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.lws-preset-text {
+  min-width: 0;
+  display: grid;
+  gap: 1px;
+}
+
+.lws-preset-label {
+  font-size: calc(12.5px * var(--lumiverse-font-scale, 1));
+  font-weight: 600;
+  color: var(--lumiverse-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lws-preset-meta {
+  font-size: calc(11px * var(--lumiverse-font-scale, 1));
+  color: var(--lumiverse-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── Open Sections & Clean Disclosures (Zero Box-in-Box Clutter) ── */
+
+.lws-divider-section {
+  display: grid;
+  gap: 12px;
+  padding-top: 14px;
+  border-top: 1px solid color-mix(in srgb, var(--lumiverse-border) 65%, transparent);
+}
+
+.lws-divider-section:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.lws-disclosure {
+  border-top: 1px solid color-mix(in srgb, var(--lumiverse-border) 65%, transparent);
+}
+
+.lws-disclosure > summary {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -11759,14 +12453,14 @@ html[data-glass] .lws-tabs {
   color: var(--lumiverse-text);
 }
 
-.lws-card-details > summary::-webkit-details-marker {
+.lws-disclosure > summary::-webkit-details-marker {
   display: none;
 }
 
-.lws-card-details > summary::after {
+.lws-disclosure > summary::after {
   content: "";
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   margin-left: 4px;
   flex: none;
   border-right: 1.5px solid var(--lumiverse-text-muted);
@@ -11775,320 +12469,258 @@ html[data-glass] .lws-tabs {
   transition: transform var(--lumiverse-transition-fast, 150ms ease);
 }
 
-.lws-card-details[open] > summary::after {
+.lws-disclosure[open] > summary::after {
   transform: rotate(225deg) translate(-2px, -1px);
 }
 
-.lws-details-title {
-  min-width: 0;
-}
-
-.lws-summary-badge {
+.lws-summary-meta {
   margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-}
-
-.lws-details-body {
-  display: grid;
-  gap: 11px;
-  padding: 0 0 13px;
-}
-
-.lws-sub-details {
-  border-top: 1px solid var(--lumiverse-border);
-  padding-top: 2px;
-}
-
-.lws-sub-details > summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 9px 0 4px;
-  list-style: none;
-  cursor: pointer;
-  font-size: calc(12px * var(--lumiverse-font-scale, 1));
-  font-weight: 600;
+  font-size: calc(11px * var(--lumiverse-font-scale, 1));
+  font-weight: 550;
   color: var(--lumiverse-text-muted);
 }
 
-.lws-sub-details > summary::-webkit-details-marker {
-  display: none;
+.lws-summary-meta[data-tone="warning"] {
+  color: var(--lumiverse-warning);
 }
 
-.lws-sub-details > summary::after {
-  content: "";
-  width: 6px;
-  height: 6px;
-  margin-right: 3px;
-  border-right: 1.5px solid var(--lumiverse-text-muted);
-  border-bottom: 1.5px solid var(--lumiverse-text-muted);
-  transform: rotate(45deg) translateY(-2px);
+.lws-summary-meta[data-tone="primary"] {
+  color: var(--lumiverse-primary-text);
 }
 
-.lws-sub-details[open] > summary::after {
-  transform: rotate(225deg) translate(-1px, -1px);
+.lws-disclosure-body {
+  display: grid;
+  gap: 12px;
+  padding-bottom: 12px;
 }
 
-.lws-sub-details > .lws-details-body {
-  padding: 8px 0 2px;
+/* ── Soundscape Deck & Animated Equalizer ── */
+
+.lws-deck {
+  display: grid;
+  gap: 13px;
+  padding: 14px;
+  border-radius: var(--lumiverse-radius-lg, 12px);
+  background: var(--lumiverse-surface-raised, var(--lumiverse-bg-elevated));
+  border: 1px solid color-mix(in srgb, var(--lumiverse-border) 75%, transparent);
 }
 
-/* ── Live Scene Hero Card ── */
-
-.lws-scene-card {
+.lws-deck-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 10px;
 }
 
-.lws-scene-top {
+.lws-deck-title-group {
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 9px;
+  min-width: 0;
 }
 
-.lws-scene-icon {
-  display: grid;
-  place-items: center;
-  width: 40px;
-  height: 40px;
+.lws-eq {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  width: 14px;
+  height: 14px;
   flex: none;
-  border-radius: var(--lumiverse-radius-md, 10px);
+}
+
+.lws-eq span {
+  width: 3px;
+  border-radius: 2px;
+  background: var(--lumiverse-text-dim, var(--lumiverse-text-muted));
+  height: 4px;
+  transition: background 180ms ease;
+}
+
+.lws-eq[data-active="true"] span {
+  background: var(--lumiverse-success);
+  animation: lws-eq-bounce 1.1s ease-in-out infinite;
+}
+
+.lws-eq[data-active="true"] span:nth-child(2) {
+  animation-delay: 0.22s;
+}
+
+.lws-eq[data-active="true"] span:nth-child(3) {
+  animation-delay: 0.44s;
+}
+
+@keyframes lws-eq-bounce {
+  0%, 100% { height: 4px; }
+  50% { height: 13px; }
+}
+
+.lws-deck-title {
+  margin: 0;
+  font-size: calc(13.5px * var(--lumiverse-font-scale, 1));
+  font-weight: 650;
+  color: var(--lumiverse-text);
+}
+
+.lws-deck-sub {
+  font-size: calc(11.5px * var(--lumiverse-font-scale, 1));
+  color: var(--lumiverse-text-muted);
+}
+
+.lws-layer-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.lws-layer-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--lumiverse-fill-subtle);
+  color: var(--lumiverse-text-muted);
+  font-size: calc(11px * var(--lumiverse-font-scale, 1));
+  font-weight: 550;
+}
+
+.lws-layer-chip[data-kind="weather"] {
   background: var(--lumiverse-primary-soft);
   color: var(--lumiverse-primary-text);
-  border: 1px solid var(--lumiverse-primary-muted);
 }
 
-.lws-scene-icon svg {
-  width: 22px;
-  height: 22px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.85;
-  stroke-linecap: round;
-  stroke-linejoin: round;
+.lws-layer-chip[data-kind="biome"] {
+  background: color-mix(in srgb, var(--lumiverse-success) 14%, transparent);
+  color: var(--lumiverse-success);
 }
 
-.lws-scene-title-col {
-  flex: 1 1 auto;
+.lws-layer-chip[data-kind="phenomenon"] {
+  background: color-mix(in srgb, var(--lumiverse-warning) 14%, transparent);
+  color: var(--lumiverse-warning);
+}
+
+.lws-layer-chip[data-kind="custom"] {
+  background: color-mix(in srgb, var(--lumiverse-primary) 18%, transparent);
+  color: var(--lumiverse-primary-text);
+}
+
+.lws-dropzone {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--lumiverse-radius, 8px);
+  border: 1px dashed color-mix(in srgb, var(--lumiverse-border-hover, var(--lumiverse-border)) 90%, transparent);
+  background: color-mix(in srgb, var(--lumiverse-fill-subtle) 65%, transparent);
+}
+
+.lws-dropzone-copy {
   min-width: 0;
   display: grid;
   gap: 1px;
 }
 
-.lws-scene-location {
-  font-size: calc(14.5px * var(--lumiverse-font-scale, 1));
-  font-weight: 650;
-  letter-spacing: -0.015em;
-  color: var(--lumiverse-text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.lws-scene-condition {
+.lws-dropzone-title {
   font-size: calc(12px * var(--lumiverse-font-scale, 1));
-  color: var(--lumiverse-text-muted);
+  font-weight: 600;
+  color: var(--lumiverse-text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.lws-scene-temp {
-  flex: none;
-  font-size: calc(20px * var(--lumiverse-font-scale, 1));
-  font-weight: 700;
-  letter-spacing: -0.03em;
-  color: var(--lumiverse-text);
-  font-variant-numeric: tabular-nums;
-}
+/* ── Tracking Visual Mode Selector ── */
 
-.lws-scene-summary {
-  margin: 0;
-  font-size: calc(12.5px * var(--lumiverse-font-scale, 1));
-  line-height: 1.48;
-  color: var(--lumiverse-text);
-}
-
-.lws-meta-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-
-.lws-meta-chip {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border: 1px solid var(--lumiverse-border);
-  border-radius: 999px;
-  background: var(--lumiverse-fill-subtle);
-  color: var(--lumiverse-text-muted);
-  font-size: calc(11px * var(--lumiverse-font-scale, 1));
-  line-height: 1.4;
-}
-
-.lws-meta-chip--accent {
-  border-color: var(--lumiverse-primary-muted);
-  background: var(--lumiverse-primary-soft);
-  color: var(--lumiverse-primary-text);
-}
-
-.lws-forecast-strip {
+.lws-mode-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
 }
 
-.lws-forecast-chip {
+.lws-mode-card {
   appearance: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  min-height: 30px;
-  padding: 4px 7px;
-  border: 1px solid var(--lumiverse-border);
-  border-radius: var(--lumiverse-radius, 8px);
-  background: var(--lumiverse-fill-subtle);
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  padding: 11px 12px;
+  text-align: left;
+  border: 1px solid color-mix(in srgb, var(--lumiverse-border) 75%, transparent);
+  border-radius: var(--lumiverse-radius-md, 10px);
+  background: var(--lumiverse-surface-raised, var(--lumiverse-bg-elevated));
   color: var(--lumiverse-text);
   font: inherit;
-  font-size: calc(11px * var(--lumiverse-font-scale, 1));
   cursor: pointer;
-  transition: background var(--lumiverse-transition-fast, 150ms ease), border-color var(--lumiverse-transition-fast, 150ms ease);
+  transition: border-color 150ms ease, background 150ms ease;
 }
 
-.lws-forecast-chip:hover:not(:disabled) {
-  background: var(--lumiverse-fill-hover);
-  border-color: var(--lumiverse-primary-muted);
+.lws-mode-card:hover {
+  background: var(--lumiverse-surface-hover, var(--lumiverse-bg-hover));
 }
 
-.lws-forecast-chip:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
+.lws-mode-card[aria-pressed="true"] {
+  border-color: var(--lumiverse-primary);
+  background: color-mix(in srgb, var(--lumiverse-primary) 10%, var(--lumiverse-surface-raised, var(--lumiverse-bg-elevated)));
 }
 
-.lws-forecast-chip-icon {
-  display: inline-flex;
-  width: 14px;
-  height: 14px;
-  color: var(--lumiverse-primary-text);
+.lws-mode-card-title {
+  font-size: calc(12.5px * var(--lumiverse-font-scale, 1));
+  font-weight: 650;
+  color: var(--lumiverse-text);
 }
 
-.lws-forecast-chip-icon svg {
-  width: 14px;
-  height: 14px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.9;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
-.lws-forecast-chip-date {
-  color: var(--lumiverse-text-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.lws-forecast-chip-temp {
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-
-.lws-scene-meta-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.lws-stepper-row {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 5px;
-}
-
-.lws-step-btn {
-  padding: 4px 5px;
+.lws-mode-card-sub {
   font-size: calc(11px * var(--lumiverse-font-scale, 1));
-}
-
-/* ── Badges & Pills ── */
-
-.lws-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-height: 20px;
-  padding: 1px 8px;
-  border: 1px solid var(--lumiverse-border);
-  border-radius: 999px;
-  background: var(--lumiverse-fill-subtle);
+  line-height: 1.38;
   color: var(--lumiverse-text-muted);
-  font-size: calc(10.5px * var(--lumiverse-font-scale, 1));
+}
+
+/* ── Celestial Preview Strip (World Tab) ── */
+
+.lws-celestial-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 11px 12px;
+  border-radius: var(--lumiverse-radius-md, 10px);
+  background: var(--lumiverse-surface-raised, var(--lumiverse-bg-elevated));
+}
+
+.lws-celestial-cell {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.lws-celestial-k {
+  font-size: calc(10px * var(--lumiverse-font-scale, 1));
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--lumiverse-text-dim, var(--lumiverse-text-muted));
+}
+
+.lws-celestial-v {
+  font-size: calc(12px * var(--lumiverse-font-scale, 1));
   font-weight: 600;
+  color: var(--lumiverse-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.lws-badge[data-tone="primary"] {
-  border-color: var(--lumiverse-primary-muted);
-  background: var(--lumiverse-primary-soft);
-  color: var(--lumiverse-primary-text);
-}
-
-.lws-badge[data-tone="success"] {
-  border-color: var(--lumiverse-success-050, var(--lumiverse-success));
-  background: var(--lumiverse-success-015, transparent);
-  color: var(--lumiverse-success);
-}
-
-.lws-badge[data-tone="warning"] {
-  border-color: var(--lumiverse-warning-050, var(--lumiverse-warning));
-  background: var(--lumiverse-warning-015, transparent);
-  color: var(--lumiverse-warning);
-}
-
-.lws-badge[data-tone="error"] {
-  border-color: var(--lumiverse-danger-050, var(--lumiverse-danger));
-  background: var(--lumiverse-danger-015, transparent);
-  color: var(--lumiverse-danger);
-}
-
-.lws-dot {
-  width: 6px;
-  height: 6px;
-  flex: none;
-  border-radius: 50%;
-  background: var(--lumiverse-text-muted);
-}
-
-.lws-badge[data-tone="primary"] .lws-dot {
-  background: var(--lumiverse-primary);
-}
-
-.lws-badge[data-tone="success"] .lws-dot {
-  background: var(--lumiverse-success);
-}
-
-.lws-badge[data-tone="warning"] .lws-dot {
-  background: var(--lumiverse-warning);
-}
-
-.lws-badge[data-tone="error"] .lws-dot {
-  background: var(--lumiverse-danger);
 }
 
 /* ── Rows, Fields, Inputs & Controls ── */
 
 .lws-stack {
   display: grid;
-  gap: 10px;
+  gap: 11px;
 }
 
-.lws-switch-stack {
+.lws-switch-list {
   display: grid;
-  gap: 4px;
+}
+
+.lws-switch-list > .lws-row + .lws-row {
+  border-top: 1px solid color-mix(in srgb, var(--lumiverse-border) 48%, transparent);
 }
 
 .lws-slider-stack {
@@ -12101,7 +12733,8 @@ html[data-glass] .lws-tabs {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  min-height: 32px;
+  min-height: 36px;
+  padding: 4px 0;
 }
 
 .lws-row-copy {
@@ -12118,7 +12751,7 @@ html[data-glass] .lws-tabs {
 .lws-hint {
   margin: 0;
   font-size: calc(11.5px * var(--lumiverse-font-scale, 1));
-  line-height: 1.45;
+  line-height: 1.44;
   color: var(--lumiverse-text-muted);
 }
 
@@ -12162,7 +12795,7 @@ html[data-glass] .lws-tabs {
   width: 100%;
   min-height: 35px;
   padding: 7px 10px;
-  border: 1px solid var(--lumiverse-border);
+  border: 1px solid color-mix(in srgb, var(--lumiverse-border) 85%, transparent);
   border-radius: var(--lumiverse-radius, 8px);
   background: var(--lumiverse-input-bg, var(--lumiverse-fill));
   color: var(--lumiverse-text);
@@ -12187,17 +12820,17 @@ html[data-glass] .lws-tabs {
 .lws-input:disabled,
 .lws-textarea:disabled,
 .lws-select:disabled {
-  opacity: 0.5;
+  opacity: 0.48;
   cursor: not-allowed;
 }
 
 .lws-textarea {
-  min-height: 68px;
+  min-height: 66px;
   resize: vertical;
   line-height: 1.45;
 }
 
-/* Fallback switch / slider for non-host environments */
+/* Fallback switch / slider */
 .lws-fallback-switch {
   position: relative;
   display: inline-flex;
@@ -12217,16 +12850,15 @@ html[data-glass] .lws-tabs {
   width: 34px;
   height: 20px;
   border-radius: 999px;
-  border: 1px solid var(--lumiverse-border);
   background: var(--lumiverse-fill-medium, var(--lumiverse-fill));
-  transition: background var(--lumiverse-transition-fast, 150ms ease), border-color var(--lumiverse-transition-fast, 150ms ease);
+  transition: background var(--lumiverse-transition-fast, 150ms ease);
 }
 
 .lws-fallback-switch-track::after {
   content: "";
   position: absolute;
-  top: 2px;
-  left: 2px;
+  top: 3px;
+  left: 3px;
   width: 14px;
   height: 14px;
   border-radius: 50%;
@@ -12236,7 +12868,6 @@ html[data-glass] .lws-tabs {
 
 .lws-fallback-switch input:checked + .lws-fallback-switch-track {
   background: var(--lumiverse-primary);
-  border-color: var(--lumiverse-primary);
 }
 
 .lws-fallback-switch input:checked + .lws-fallback-switch-track::after {
@@ -12246,7 +12877,7 @@ html[data-glass] .lws-tabs {
 
 .lws-fallback-slider {
   display: grid;
-  gap: 5px;
+  gap: 4px;
 }
 
 .lws-fallback-slider-head {
@@ -12268,12 +12899,12 @@ html[data-glass] .lws-tabs {
   accent-color: var(--lumiverse-primary);
 }
 
-/* ── Buttons ── */
+/* ── Buttons (Solid Primary CTA + Clean Borderless Secondary) ── */
 
 .lws-btn-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 7px;
+  gap: 8px;
 }
 
 .lws-btn-row > .lws-btn {
@@ -12287,8 +12918,8 @@ html[data-glass] .lws-tabs {
   justify-content: center;
   gap: 6px;
   min-height: 34px;
-  padding: 6px 12px;
-  border: 1px solid var(--lumiverse-border);
+  padding: 6px 13px;
+  border: 0;
   border-radius: var(--lumiverse-radius, 8px);
   background: var(--lumiverse-fill-subtle);
   color: var(--lumiverse-text);
@@ -12297,45 +12928,50 @@ html[data-glass] .lws-tabs {
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
-  transition: background var(--lumiverse-transition-fast, 150ms ease), border-color var(--lumiverse-transition-fast, 150ms ease), color var(--lumiverse-transition-fast, 150ms ease);
+  transition: background var(--lumiverse-transition-fast, 150ms ease), color var(--lumiverse-transition-fast, 150ms ease), opacity var(--lumiverse-transition-fast, 150ms ease);
 }
 
 .lws-btn:hover:not(:disabled) {
   background: var(--lumiverse-fill-hover);
-  border-color: var(--lumiverse-border-hover);
 }
 
 .lws-btn-primary {
-  border-color: var(--lumiverse-primary-muted);
-  background: var(--lumiverse-primary-soft);
-  color: var(--lumiverse-primary-text);
+  background: var(--lumiverse-primary);
+  color: var(--lumiverse-primary-contrast, #fff);
 }
 
 .lws-btn-primary:hover:not(:disabled) {
-  border-color: var(--lumiverse-primary);
-  background: var(--lumiverse-primary-020, var(--lumiverse-primary-soft));
+  background: var(--lumiverse-primary-hover, var(--lumiverse-primary));
 }
 
 .lws-btn-danger {
-  border-color: var(--lumiverse-danger-050, var(--lumiverse-danger));
-  background: var(--lumiverse-danger-015, transparent);
+  background: color-mix(in srgb, var(--lumiverse-danger) 14%, transparent);
   color: var(--lumiverse-danger);
 }
 
 .lws-btn-danger:hover:not(:disabled) {
-  border-color: var(--lumiverse-danger);
-  background: var(--lumiverse-danger-020, transparent);
+  background: color-mix(in srgb, var(--lumiverse-danger) 22%, transparent);
+}
+
+.lws-btn-ghost {
+  background: transparent;
+  color: var(--lumiverse-text-muted);
+}
+
+.lws-btn-ghost:hover:not(:disabled) {
+  background: var(--lumiverse-fill-subtle);
+  color: var(--lumiverse-text);
 }
 
 .lws-btn-sm {
   min-height: 28px;
-  padding: 4px 9px;
+  padding: 4px 10px;
   font-size: calc(11.5px * var(--lumiverse-font-scale, 1));
   border-radius: var(--lumiverse-radius-sm, 6px);
 }
 
 .lws-btn:disabled {
-  opacity: 0.48;
+  opacity: 0.44;
   cursor: not-allowed;
 }
 
@@ -12356,142 +12992,11 @@ html[data-glass] .lws-tabs {
 }
 
 .lws-link-btn:disabled {
-  opacity: 0.48;
+  opacity: 0.44;
   cursor: not-allowed;
 }
 
-/* ── Preset Grid ── */
-
-.lws-preset-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 7px;
-}
-
-.lws-preset {
-  appearance: none;
-  display: grid;
-  align-content: start;
-  gap: 3px;
-  padding: 9px 10px;
-  text-align: left;
-  border: 1px solid var(--lumiverse-border);
-  border-radius: var(--lumiverse-radius, 8px);
-  background: var(--lumiverse-fill-subtle);
-  color: var(--lumiverse-text);
-  font: inherit;
-  cursor: pointer;
-  transition: background var(--lumiverse-transition-fast, 150ms ease), border-color var(--lumiverse-transition-fast, 150ms ease);
-}
-
-.lws-preset:hover:not(:disabled) {
-  background: var(--lumiverse-fill-hover);
-  border-color: var(--lumiverse-border-hover);
-}
-
-.lws-preset[data-active="true"] {
-  border-color: var(--lumiverse-primary-muted);
-  background: var(--lumiverse-primary-soft);
-}
-
-.lws-preset:disabled {
-  opacity: 0.48;
-  cursor: not-allowed;
-}
-
-.lws-preset-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.lws-preset-swatch {
-  width: 7px;
-  height: 7px;
-  flex: none;
-  border-radius: 50%;
-}
-
-.lws-preset-label {
-  font-size: calc(12px * var(--lumiverse-font-scale, 1));
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.lws-preset-copy {
-  font-size: calc(11px * var(--lumiverse-font-scale, 1));
-  line-height: 1.35;
-  color: var(--lumiverse-text-muted);
-}
-
-/* ── Active Soundscape Layers & Inset Boxes ── */
-
-.lws-layer-panel,
-.lws-inset-box {
-  display: grid;
-  gap: 7px;
-  padding: 9px 10px;
-  border: 1px solid var(--lumiverse-border);
-  border-radius: var(--lumiverse-radius, 8px);
-  background: var(--lumiverse-fill-subtle);
-}
-
-.lws-layer-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.lws-layer-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-
-.lws-layer-chip {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--lumiverse-border);
-  background: var(--lumiverse-surface-raised, var(--lumiverse-bg-elevated));
-  color: var(--lumiverse-text);
-  font-size: calc(11px * var(--lumiverse-font-scale, 1));
-  font-weight: 550;
-}
-
-.lws-layer-chip[data-kind="weather"] {
-  border-color: var(--lumiverse-primary-muted);
-  background: var(--lumiverse-primary-soft);
-  color: var(--lumiverse-primary-text);
-}
-
-.lws-layer-chip[data-kind="biome"] {
-  border-color: var(--lumiverse-success-050, var(--lumiverse-success));
-  background: var(--lumiverse-success-015, transparent);
-  color: var(--lumiverse-success);
-}
-
-.lws-layer-chip[data-kind="phenomenon"] {
-  border-color: var(--lumiverse-warning-050, var(--lumiverse-warning));
-  background: var(--lumiverse-warning-015, transparent);
-  color: var(--lumiverse-warning);
-}
-
-.lws-layer-chip[data-kind="wildlife"] {
-  border-color: var(--lumiverse-border-hover, var(--lumiverse-border));
-}
-
-.lws-layer-chip[data-kind="custom"] {
-  border-color: var(--lumiverse-primary);
-  color: var(--lumiverse-primary-text);
-}
-
-/* ── Code Snippets & Macro Chips ── */
+/* ── Code Snippets & Copy Chips ── */
 
 .lws-code-row {
   display: flex;
@@ -12499,7 +13004,6 @@ html[data-glass] .lws-tabs {
   justify-content: space-between;
   gap: 8px;
   padding: 7px 9px;
-  border: 1px solid var(--lumiverse-border);
   border-radius: var(--lumiverse-radius, 8px);
   background: var(--lumiverse-input-bg, var(--lumiverse-fill));
 }
@@ -12521,30 +13025,28 @@ html[data-glass] .lws-tabs {
 
 .lws-macro-chip {
   appearance: none;
-  padding: 3px 8px;
-  border: 1px solid var(--lumiverse-border);
-  border-radius: var(--lumiverse-radius-sm, 6px);
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 6px;
   background: var(--lumiverse-fill-subtle);
   color: var(--lumiverse-text-muted);
   font-family: var(--lumiverse-font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
   font-size: calc(10.5px * var(--lumiverse-font-scale, 1));
   cursor: pointer;
-  transition: background var(--lumiverse-transition-fast, 150ms ease), border-color var(--lumiverse-transition-fast, 150ms ease), color var(--lumiverse-transition-fast, 150ms ease);
+  transition: background var(--lumiverse-transition-fast, 150ms ease), color var(--lumiverse-transition-fast, 150ms ease);
 }
 
 .lws-macro-chip:hover {
   background: var(--lumiverse-fill-hover);
-  border-color: var(--lumiverse-primary-muted);
   color: var(--lumiverse-text);
 }
 
 .lws-macro-chip[data-copied="true"] {
-  border-color: var(--lumiverse-success-050, var(--lumiverse-success));
-  background: var(--lumiverse-success-015, transparent);
+  background: color-mix(in srgb, var(--lumiverse-success) 16%, transparent);
   color: var(--lumiverse-success);
 }
 
-/* ── Location Memory Chips & Almanac Timeline ── */
+/* ── Location Memory & Vertical Almanac Timeline ── */
 
 .lws-chip-list {
   display: flex;
@@ -12556,9 +13058,8 @@ html[data-glass] .lws-tabs {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 3px 9px;
-  border: 1px solid var(--lumiverse-border);
-  border-radius: 999px;
+  padding: 4px 9px;
+  border-radius: 8px;
   background: var(--lumiverse-fill-subtle);
   color: var(--lumiverse-text);
   font-size: calc(11.5px * var(--lumiverse-font-scale, 1));
@@ -12579,41 +13080,59 @@ html[data-glass] .lws-tabs {
   color: var(--lumiverse-danger);
 }
 
-.lws-almanac-list {
+.lws-timeline {
+  position: relative;
   display: grid;
-  gap: 6px;
-  max-height: 260px;
+  gap: 2px;
+  max-height: 280px;
   overflow-y: auto;
   padding-right: 2px;
 }
 
-.lws-almanac-row {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 8px 10px;
-  border: 1px solid var(--lumiverse-border);
-  border-radius: var(--lumiverse-radius, 8px);
-  background: var(--lumiverse-fill-subtle);
+.lws-timeline::before {
+  content: "";
+  position: absolute;
+  left: 11px;
+  top: 16px;
+  bottom: 16px;
+  width: 1px;
+  background: color-mix(in srgb, var(--lumiverse-border) 80%, transparent);
 }
 
-.lws-almanac-icon {
+.lws-almanac-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 6px 7px 0;
+  border-radius: var(--lumiverse-radius, 8px);
+  transition: background var(--lumiverse-transition-fast, 150ms ease);
+}
+
+.lws-almanac-row:hover {
+  background: color-mix(in srgb, var(--lumiverse-fill-subtle) 75%, transparent);
+}
+
+.lws-almanac-node {
+  position: relative;
+  z-index: 1;
   display: inline-grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
+  width: 23px;
+  height: 23px;
   flex: none;
-  border-radius: var(--lumiverse-radius-sm, 6px);
+  border-radius: 50%;
   background: var(--lumiverse-surface-raised, var(--lumiverse-bg-elevated));
+  border: 1px solid color-mix(in srgb, var(--lumiverse-border) 85%, transparent);
   color: var(--lumiverse-primary-text);
 }
 
-.lws-almanac-icon svg {
-  width: 15px;
-  height: 15px;
+.lws-almanac-node svg {
+  width: 12px;
+  height: 12px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.85;
+  stroke-width: 2;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -12642,6 +13161,39 @@ html[data-glass] .lws-tabs {
   text-overflow: ellipsis;
 }
 
+.lws-badge-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--lumiverse-fill-subtle);
+  color: var(--lumiverse-text-muted);
+  font-size: calc(10.5px * var(--lumiverse-font-scale, 1));
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.lws-badge-inline[data-tone="warning"] {
+  background: color-mix(in srgb, var(--lumiverse-warning) 16%, transparent);
+  color: var(--lumiverse-warning);
+}
+
+.lws-badge-inline[data-tone="success"] {
+  background: color-mix(in srgb, var(--lumiverse-success) 14%, transparent);
+  color: var(--lumiverse-success);
+}
+
+.lws-badge-inline[data-tone="primary"] {
+  background: var(--lumiverse-primary-soft);
+  color: var(--lumiverse-primary-text);
+}
+
+.lws-badge-inline[data-tone="error"] {
+  background: color-mix(in srgb, var(--lumiverse-danger) 15%, transparent);
+  color: var(--lumiverse-danger);
+}
+
 /* ── Focus, Container Queries, Touch & Motion Hygiene ── */
 
 .lws-root :is(button, input, select, textarea, summary):focus-visible {
@@ -12651,16 +13203,18 @@ html[data-glass] .lws-tabs {
 
 @container lws (max-width: 310px) {
   .lws-grid-2,
-  .lws-preset-grid {
+  .lws-preset-grid,
+  .lws-mode-grid,
+  .lws-celestial-strip {
     grid-template-columns: 1fr;
   }
 
-  .lws-stepper-row {
+  .lws-timebar {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
-  .lws-tabs {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .lws-timebar-icon {
+    display: none;
   }
 }
 
@@ -12673,7 +13227,9 @@ html[data-glass] .lws-tabs {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .lws-root * {
+  .lws-root *,
+  .lws-eq[data-active="true"] span {
+    animation: none !important;
     transition: none !important;
   }
 }
@@ -12681,6 +13237,10 @@ html[data-glass] .lws-tabs {
 html[data-rendering-mode="efficiency"] .lws-tabs {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
+}
+
+html[data-rendering-mode="efficiency"] .lws-eq[data-active="true"] span {
+  animation: none !important;
 }
 `;
 
