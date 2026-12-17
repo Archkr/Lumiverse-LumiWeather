@@ -573,6 +573,48 @@ html[data-glass] .lws-tabs {
   font-variant-numeric: tabular-nums;
 }
 
+/* ── Prominent Manual Lock / Resume Story Sync Banner ── */
+
+.lws-manual-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px 8px 12px;
+  border-radius: var(--lumiverse-radius-md, 10px);
+  border: 1px solid color-mix(in srgb, var(--lumiverse-warning) 32%, var(--lumiverse-border));
+  background: color-mix(in srgb, var(--lumiverse-warning) 10%, var(--lumiverse-surface-raised, var(--lumiverse-bg-elevated)));
+}
+
+.lws-manual-banner-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: calc(12px * var(--lumiverse-font-scale, 1));
+  font-weight: 600;
+  color: var(--lumiverse-text);
+  min-width: 0;
+}
+
+.lws-manual-banner-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--lumiverse-warning);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--lumiverse-warning) 60%, transparent);
+}
+
+.lws-manual-resume-btn {
+  flex: none;
+  background: color-mix(in srgb, var(--lumiverse-warning) 20%, transparent);
+  color: var(--lumiverse-warning);
+}
+
+.lws-manual-resume-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--lumiverse-warning) 30%, transparent);
+}
+
 /* ── Unified Flush Time-Scrub Track ── */
 
 .lws-timebar {

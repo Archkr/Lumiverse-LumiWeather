@@ -9752,7 +9752,6 @@ var GRANULAR_MACROS = [
 ];
 var SYNC_ICON_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 0 1-15.5 6.36L3 16"/><path d="M3 12a9 9 0 0 1 15.5-6.36L21 8"/><path d="M21 3v5h-5"/><path d="M3 21v-5h5"/></svg>`;
 var LOCK_ICON_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`;
-var UNLOCK_ICON_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.6-1.7"/></svg>`;
 var CLOCK_ICON_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>`;
 function arrayBufferToBase64(buffer) {
   const bytes = new Uint8Array(buffer);
@@ -9880,7 +9879,7 @@ function createSettingsUI(sendToBackend, options) {
   let fallbackHeaderStatus = null;
   if (!inDrawer) {
     const fallbackHeader = el("header", "lws-fallback-header");
-    const title = el("h3", "lws-fallback-title", "LumiWeather Studio");
+    const title = el("h3", "lws-fallback-title", "LumiWeather");
     fallbackHeaderStatus = el("span", "lws-badge-inline", "Waiting");
     fallbackHeader.append(title, fallbackHeaderStatus);
     shell.appendChild(fallbackHeader);
@@ -10103,6 +10102,20 @@ function createSettingsUI(sendToBackend, options) {
   forecastRail.hidden = true;
   stage.append(stageBar, stageHero, stageSummaryEl, solarWrap, telemetryEl, forecastRail);
   scenePanel.appendChild(stage);
+  const manualBanner = el("div", "lws-manual-banner");
+  manualBanner.hidden = true;
+  const manualBannerCopy = el("div", "lws-manual-banner-copy");
+  manualBannerCopy.append(el("span", "lws-manual-banner-dot"), el("span", undefined, "Manual scene locked"));
+  const quickResumeBtn = el("button", "lws-btn lws-btn-sm lws-manual-resume-btn", "Resume story sync");
+  quickResumeBtn.type = "button";
+  quickResumeBtn.addEventListener("click", () => {
+    explicitError = null;
+    syncNotice();
+    manualDraftDirty = false;
+    sendToBackend({ type: "clear_manual_override" });
+  });
+  manualBanner.append(manualBannerCopy, quickResumeBtn);
+  scenePanel.appendChild(manualBanner);
   const timeBar = el("div", "lws-timebar");
   const timeBarIcon = el("div", "lws-timebar-icon");
   timeBarIcon.innerHTML = CLOCK_ICON_SVG;
@@ -11222,10 +11235,13 @@ function createSettingsUI(sendToBackend, options) {
     stageAnalyzeBtn.hidden = !isSidecar;
     stageAnalyzeBtn.disabled = !chatAvailable;
     const isManual = state?.source === "manual";
-    stageLockBtn.dataset.active = String(isManual);
-    stageLockIcon.innerHTML = isManual ? UNLOCK_ICON_SVG : LOCK_ICON_SVG;
-    stageLockLabel.textContent = isManual ? "Unlock" : "Lock";
-    stageLockBtn.title = isManual ? "Resume automatic story weather sync" : "Lock current weather scene";
+    manualBanner.hidden = !isManual || !chatAvailable;
+    quickResumeBtn.disabled = !chatAvailable;
+    stageLockBtn.hidden = isManual;
+    stageLockBtn.dataset.active = "false";
+    stageLockIcon.innerHTML = LOCK_ICON_SVG;
+    stageLockLabel.textContent = "Lock";
+    stageLockBtn.title = "Lock current weather scene";
     stageLockBtn.disabled = !chatAvailable || !state;
     for (const btn of timeBarButtons)
       btn.disabled = !chatAvailable;
@@ -11559,9 +11575,9 @@ function createSettingsUI(sendToBackend, options) {
 
 // src/ui/guide.ts
 var LUMIWEATHER_GUIDE = {
-  title: "LumiWeather Studio Guide",
+  title: "LumiWeather Guide",
   markdown: [
-    "# LumiWeather Studio",
+    "# LumiWeather",
     "",
     "LumiWeather tracks your story's **weather, date, time, astronomy, and location** per chat — driving a live WebGL2 atmosphere layer, an adaptive ambient soundscape, and cache-friendly prompt state.",
     "",
@@ -11638,7 +11654,7 @@ var LUMIWEATHER_GUIDE = {
         "- Forked chats automatically inherit the source chat's world config, location memory, and weather state.",
         "",
         "## Command Palette (`Cmd/Ctrl+K`) & Extras Menu",
-        "- **LumiWeather: Open LumiWeather Studio**",
+        "- **LumiWeather: Open drawer**",
         "- **LumiWeather: Analyze scene now**",
         "- **LumiWeather: Advance story time (+1h)** / **Jump to next dawn**",
         "- **LumiWeather: Resume story sync**",
@@ -12225,6 +12241,48 @@ html[data-glass] .lws-tabs {
 .lws-forecast-temp {
   font-weight: 650;
   font-variant-numeric: tabular-nums;
+}
+
+/* ── Prominent Manual Lock / Resume Story Sync Banner ── */
+
+.lws-manual-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px 8px 12px;
+  border-radius: var(--lumiverse-radius-md, 10px);
+  border: 1px solid color-mix(in srgb, var(--lumiverse-warning) 32%, var(--lumiverse-border));
+  background: color-mix(in srgb, var(--lumiverse-warning) 10%, var(--lumiverse-surface-raised, var(--lumiverse-bg-elevated)));
+}
+
+.lws-manual-banner-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: calc(12px * var(--lumiverse-font-scale, 1));
+  font-weight: 600;
+  color: var(--lumiverse-text);
+  min-width: 0;
+}
+
+.lws-manual-banner-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--lumiverse-warning);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--lumiverse-warning) 60%, transparent);
+}
+
+.lws-manual-resume-btn {
+  flex: none;
+  background: color-mix(in srgb, var(--lumiverse-warning) 20%, transparent);
+  color: var(--lumiverse-warning);
+}
+
+.lws-manual-resume-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--lumiverse-warning) 30%, transparent);
 }
 
 /* ── Unified Flush Time-Scrub Track ── */
@@ -15703,7 +15761,6 @@ function setup(ctx) {
   let backendWarning = null;
   let connectionProfiles = [];
   let connectionOrganization = null;
-  let lastDrawerBadge = null;
   let lastInputActionSubtitle;
   let extractionStatus = "idle";
   let extractionDetail;
@@ -15752,7 +15809,7 @@ function setup(ctx) {
     id: "lumiweather-studio",
     title: "LumiWeather",
     shortName: "Weather",
-    headerTitle: "LumiWeather Studio",
+    headerTitle: "LumiWeather",
     description: "Configure weather effects, procedural soundscape, AI scene tracking, and manual overrides.",
     keywords: ["weather", "soundscape", "forecast", "time", "atmosphere", "sidecar", "audio"],
     iconSvg: WEATHER_DRAWER_ICON_SVG,
@@ -15763,7 +15820,7 @@ function setup(ctx) {
     try {
       inputBarAction = ctx.ui.registerInputBarAction({
         id: "lumiweather-studio",
-        label: "LumiWeather Studio",
+        label: "LumiWeather",
         subtitle: "Weather, time & soundscape",
         iconSvg: WEATHER_DRAWER_ICON_SVG
       });
@@ -16124,13 +16181,6 @@ function setup(ctx) {
       soundProfile: lastSoundProfile,
       efficiencyMode: efficiencyModeActive
     });
-    if (drawerTab && typeof drawerTab.setBadge === "function") {
-      const nextBadge = extractionStatus === "running" ? "Sync…" : currentState ? formatTemperatureForUnit(currentState.temperature, currentPrefs.temperatureUnit) : null;
-      if (nextBadge !== lastDrawerBadge) {
-        lastDrawerBadge = nextBadge;
-        drawerTab.setBadge(nextBadge);
-      }
-    }
     if (inputBarAction) {
       const nextSubtitle = currentState ? `${currentState.condition} · ${formatTemperatureForUnit(currentState.temperature, currentPrefs.temperatureUnit)}` : "Weather, time & soundscape";
       if (nextSubtitle !== lastInputActionSubtitle) {
@@ -16417,10 +16467,6 @@ function setup(ctx) {
     soundscape.setCustomTrackConfig(null);
     soundscape.provideCustomTrackAudio(null);
     settingsUI.clearError();
-    if (drawerTab && typeof drawerTab.setBadge === "function") {
-      lastDrawerBadge = null;
-      drawerTab.setBadge(null);
-    }
     updateScene();
   });
   cleanups.push(loggedOutUnsub);

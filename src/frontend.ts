@@ -1464,7 +1464,6 @@ export function setup(ctx: SpindleFrontendContext) {
   let backendWarning: string | null = null;
   let connectionProfiles: ConnectionProfileSummary[] = [];
   let connectionOrganization: SpindleConnectionOrganizationSnapshot | null = null;
-  let lastDrawerBadge: string | null = null;
   let lastInputActionSubtitle: string | undefined;
   let extractionStatus: "idle" | "running" | "error" = "idle";
   let extractionDetail: string | undefined;
@@ -1527,7 +1526,7 @@ export function setup(ctx: SpindleFrontendContext) {
           id: "lumiweather-studio",
           title: "LumiWeather",
           shortName: "Weather",
-          headerTitle: "LumiWeather Studio",
+          headerTitle: "LumiWeather",
           description: "Configure weather effects, procedural soundscape, AI scene tracking, and manual overrides.",
           keywords: ["weather", "soundscape", "forecast", "time", "atmosphere", "sidecar", "audio"],
           iconSvg: WEATHER_DRAWER_ICON_SVG,
@@ -1540,7 +1539,7 @@ export function setup(ctx: SpindleFrontendContext) {
     try {
       inputBarAction = ctx.ui.registerInputBarAction({
         id: "lumiweather-studio",
-        label: "LumiWeather Studio",
+        label: "LumiWeather",
         subtitle: "Weather, time & soundscape",
         iconSvg: WEATHER_DRAWER_ICON_SVG,
       });
@@ -1990,18 +1989,6 @@ export function setup(ctx: SpindleFrontendContext) {
         efficiencyMode: efficiencyModeActive,
       },
     );
-    if (drawerTab && typeof drawerTab.setBadge === "function") {
-      const nextBadge =
-        extractionStatus === "running"
-          ? "Sync…"
-          : currentState
-            ? formatTemperatureForUnit(currentState.temperature, currentPrefs.temperatureUnit)
-            : null;
-      if (nextBadge !== lastDrawerBadge) {
-        lastDrawerBadge = nextBadge;
-        drawerTab.setBadge(nextBadge);
-      }
-    }
     if (inputBarAction) {
       const nextSubtitle = currentState
         ? `${currentState.condition} · ${formatTemperatureForUnit(currentState.temperature, currentPrefs.temperatureUnit)}`
@@ -2306,10 +2293,6 @@ export function setup(ctx: SpindleFrontendContext) {
     soundscape.setCustomTrackConfig(null);
     soundscape.provideCustomTrackAudio(null);
     settingsUI.clearError();
-    if (drawerTab && typeof drawerTab.setBadge === "function") {
-      lastDrawerBadge = null;
-      drawerTab.setBadge(null);
-    }
     updateScene();
   });
   cleanups.push(loggedOutUnsub);

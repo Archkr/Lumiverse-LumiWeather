@@ -116,7 +116,6 @@ const GRANULAR_MACROS = [
 
 const SYNC_ICON_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 0 1-15.5 6.36L3 16"/><path d="M3 12a9 9 0 0 1 15.5-6.36L21 8"/><path d="M21 3v5h-5"/><path d="M3 21v-5h5"/></svg>`;
 const LOCK_ICON_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`;
-const UNLOCK_ICON_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.6-1.7"/></svg>`;
 const CLOCK_ICON_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>`;
 
 type StudioTabId = "scene" | "atmosphere" | "tracking" | "world";
@@ -324,7 +323,7 @@ export function createSettingsUI(
   let fallbackHeaderStatus: HTMLElement | null = null;
   if (!inDrawer) {
     const fallbackHeader = el("header", "lws-fallback-header");
-    const title = el("h3", "lws-fallback-title", "LumiWeather Studio");
+    const title = el("h3", "lws-fallback-title", "LumiWeather");
     fallbackHeaderStatus = el("span", "lws-badge-inline", "Waiting");
     fallbackHeader.append(title, fallbackHeaderStatus);
     shell.appendChild(fallbackHeader);
@@ -578,6 +577,25 @@ export function createSettingsUI(
 
   stage.append(stageBar, stageHero, stageSummaryEl, solarWrap, telemetryEl, forecastRail);
   scenePanel.appendChild(stage);
+
+  // Prominent one-click Resume Story Sync bar whenever manual override is active
+  const manualBanner = el("div", "lws-manual-banner");
+  manualBanner.hidden = true;
+  const manualBannerCopy = el("div", "lws-manual-banner-copy");
+  manualBannerCopy.append(
+    el("span", "lws-manual-banner-dot"),
+    el("span", undefined, "Manual scene locked"),
+  );
+  const quickResumeBtn = el("button", "lws-btn lws-btn-sm lws-manual-resume-btn", "Resume story sync");
+  quickResumeBtn.type = "button";
+  quickResumeBtn.addEventListener("click", () => {
+    explicitError = null;
+    syncNotice();
+    manualDraftDirty = false;
+    sendToBackend({ type: "clear_manual_override" });
+  });
+  manualBanner.append(manualBannerCopy, quickResumeBtn);
+  scenePanel.appendChild(manualBanner);
 
   // Unified Flush Time-Scrub Track
   const timeBar = el("div", "lws-timebar");
@@ -2015,10 +2033,13 @@ export function createSettingsUI(
     stageAnalyzeBtn.hidden = !isSidecar;
     stageAnalyzeBtn.disabled = !chatAvailable;
     const isManual = state?.source === "manual";
-    stageLockBtn.dataset.active = String(isManual);
-    stageLockIcon.innerHTML = isManual ? UNLOCK_ICON_SVG : LOCK_ICON_SVG;
-    stageLockLabel.textContent = isManual ? "Unlock" : "Lock";
-    stageLockBtn.title = isManual ? "Resume automatic story weather sync" : "Lock current weather scene";
+    manualBanner.hidden = !isManual || !chatAvailable;
+    quickResumeBtn.disabled = !chatAvailable;
+    stageLockBtn.hidden = isManual;
+    stageLockBtn.dataset.active = "false";
+    stageLockIcon.innerHTML = LOCK_ICON_SVG;
+    stageLockLabel.textContent = "Lock";
+    stageLockBtn.title = "Lock current weather scene";
     stageLockBtn.disabled = !chatAvailable || !state;
     for (const btn of timeBarButtons) btn.disabled = !chatAvailable;
 

@@ -5,9 +5,9 @@ export type MultiPageGuideDefinition = SpindleGuideDefinition & {
 };
 
 export const LUMIWEATHER_GUIDE: MultiPageGuideDefinition = {
-  title: "LumiWeather Studio Guide",
+  title: "LumiWeather Guide",
   markdown: [
-    "# LumiWeather Studio",
+    "# LumiWeather",
     "",
     "LumiWeather tracks your story's **weather, date, time, astronomy, and location** per chat — driving a live WebGL2 atmosphere layer, an adaptive ambient soundscape, and cache-friendly prompt state.",
     "",
@@ -81,7 +81,7 @@ export const LUMIWEATHER_GUIDE: MultiPageGuideDefinition = {
         "- Forked chats automatically inherit the source chat's world config, location memory, and weather state.",
         "",
         "## Command Palette (`Cmd/Ctrl+K`) & Extras Menu",
-        "- **LumiWeather: Open LumiWeather Studio**",
+        "- **LumiWeather: Open drawer**",
         "- **LumiWeather: Analyze scene now**",
         "- **LumiWeather: Advance story time (+1h)** / **Jump to next dawn**",
         "- **LumiWeather: Resume story sync**",

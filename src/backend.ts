@@ -1180,8 +1180,8 @@ function registerCommands(): void {
     commands.register([
       {
         id: "lumi_weather.open_studio",
-        label: "LumiWeather: Open LumiWeather Studio",
-        description: "Open the LumiWeather Studio drawer tab.",
+        label: "LumiWeather: Open drawer",
+        description: "Open the LumiWeather drawer tab.",
         keywords: ["weather", "lumiweather", "studio", "soundscape", "atmosphere", "open"],
         scope: "global",
       },
