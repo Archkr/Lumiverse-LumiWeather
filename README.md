@@ -6,7 +6,7 @@
 
 **A living atmosphere, sky, soundscape, and world-calendar engine for Lumiverse.**
 
-[![Version](https://img.shields.io/badge/version-1.8.0-8b7cf6)](./spindle.json)
+[![Version](https://img.shields.io/badge/version-1.9.0-8b7cf6)](./spindle.json)
 [![Lumiverse](https://img.shields.io/badge/Lumiverse-%E2%89%A5%201.2.0-d4a35a)](https://github.com/prolix-oc/Lumiverse)
 [![Milestone](https://img.shields.io/badge/Lumiverse%20first-first%20non--dev%20extension-d4a35a)](#lumiverse-first)
 [![WebGL2](https://img.shields.io/badge/renderer-60%20FPS%20WebGL2-5ea9d6)](#visual-atmosphere-engine)
@@ -94,7 +94,7 @@ flowchart TD
 | Requirement | Details |
 |---|---|
 | **Lumiverse** | `1.2.0` or newer |
-| **Extension version** | `1.8.0` (`lumi_weather`) |
+| **Extension version** | `1.9.0` (`lumi_weather`) |
 | **Sidecar mode** | Any saved Lumiverse connection profile (a fast, inexpensive model works great) |
 | **Inline Tag / Manual modes** | Works with any chat model; requires zero extra LLM calls |
 | **Permissions** | `interceptor`, `generation`, `ui_panels`, `chats`, `chat_mutation` |

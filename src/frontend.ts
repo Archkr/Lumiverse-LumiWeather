@@ -1,4 +1,9 @@
-import type { SpindleFrontendContext, SpindleUIKeyboardState } from "lumiverse-spindle-types";
+import type {
+  SpindleConnectionOrganizationSnapshot,
+  SpindleFrontendContext,
+  SpindleInputBarActionHandle,
+  SpindleUIKeyboardState,
+} from "lumiverse-spindle-types";
 import {
   destroyAtmosphereEngine,
   setAtmosphereParallax,
@@ -51,6 +56,7 @@ import type {
 import { DEFAULT_WORLD_CONFIG, formatWorldDate } from "./world-config";
 import { shouldApplyChatState } from "./state-utils";
 import { createSettingsUI } from "./ui/settings";
+import { LUMIWEATHER_GUIDE } from "./ui/guide";
 import { WEATHER_HUD_CSS } from "./ui/styles";
 import { shouldProcessWeatherTag } from "./tag-utils";
 
@@ -1427,6 +1433,7 @@ function applySceneState(
 }
 
 export function setup(ctx: SpindleFrontendContext) {
+  ctx.deferReady?.();
   const cleanups: Array<() => void> = [];
   const removeStyle = ctx.dom.addStyle(WEATHER_HUD_CSS);
   cleanups.push(removeStyle);
@@ -1456,10 +1463,16 @@ export function setup(ctx: SpindleFrontendContext) {
   let grantedPermissions: string[] | null = null;
   let backendWarning: string | null = null;
   let connectionProfiles: ConnectionProfileSummary[] = [];
+  let connectionOrganization: SpindleConnectionOrganizationSnapshot | null = null;
+  let lastDrawerBadge: string | null = null;
+  let lastInputActionSubtitle: string | undefined;
   let extractionStatus: "idle" | "running" | "error" = "idle";
   let extractionDetail: string | undefined;
   let migrationStatus: "idle" | "running" | "done" | "error" = "idle";
   let migrationDetail: string | undefined;
+
+  const isEfficiencyMode = () => document.documentElement?.dataset?.renderingMode === "efficiency";
+  let efficiencyModeActive = isEfficiencyMode();
 
   const refreshPermissionWarning = () => {
     if (!grantedPermissions) {
@@ -1482,6 +1495,7 @@ export function setup(ctx: SpindleFrontendContext) {
 
   const motionMedia = window.matchMedia("(prefers-reduced-motion: reduce)");
   const getReducedMotion = () =>
+    efficiencyModeActive ||
     currentPrefs.reducedMotion === "always" ||
     (currentPrefs.reducedMotion === "system" && motionMedia.matches);
 
@@ -1517,8 +1531,25 @@ export function setup(ctx: SpindleFrontendContext) {
           description: "Configure weather effects, procedural soundscape, AI scene tracking, and manual overrides.",
           keywords: ["weather", "soundscape", "forecast", "time", "atmosphere", "sidecar", "audio"],
           iconSvg: WEATHER_DRAWER_ICON_SVG,
+          guide: LUMIWEATHER_GUIDE,
         })
       : null;
+
+  let inputBarAction: SpindleInputBarActionHandle | null = null;
+  if (drawerTab && typeof ctx.ui.registerInputBarAction === "function") {
+    try {
+      inputBarAction = ctx.ui.registerInputBarAction({
+        id: "lumiweather-studio",
+        label: "LumiWeather Studio",
+        subtitle: "Weather, time & soundscape",
+        iconSvg: WEATHER_DRAWER_ICON_SVG,
+      });
+      cleanups.push(inputBarAction.onClick(() => drawerTab.activate()));
+      cleanups.push(() => inputBarAction?.destroy());
+    } catch {
+      inputBarAction = null;
+    }
+  }
 
   const settingsUI = createSettingsUI(
     (payload) => {
@@ -1527,7 +1558,16 @@ export function setup(ctx: SpindleFrontendContext) {
         message.type === "set_manual_state" ||
         message.type === "clear_manual_override" ||
         message.type === "extract_now" ||
-        message.type === "migrate_chat_tags"
+        message.type === "migrate_chat_tags" ||
+        message.type === "save_world_config" ||
+        message.type === "step_time" ||
+        message.type === "apply_forecast_day" ||
+        message.type === "request_almanac" ||
+        message.type === "clear_location_memory" ||
+        message.type === "upload_custom_track" ||
+        message.type === "update_custom_track" ||
+        message.type === "clear_custom_track" ||
+        message.type === "load_custom_track"
       ) {
         sendToBackend(ctx, { ...message, chatId: activeChatId });
         return;
@@ -1537,21 +1577,21 @@ export function setup(ctx: SpindleFrontendContext) {
     {
       components: ctx.components,
       inDrawer: Boolean(drawerTab),
+      showConfirm:
+        typeof ctx.ui.showConfirm === "function"
+          ? (confirmOptions) => ctx.ui.showConfirm(confirmOptions).then((result) => Boolean(result?.confirmed))
+          : undefined,
     },
   );
 
   if (drawerTab) {
-    const drawerHost = document.createElement("div");
-    drawerHost.className = "weather-settings-drawer-host";
-    drawerHost.appendChild(settingsUI.root);
-    drawerTab.root.appendChild(drawerHost);
+    drawerTab.root.appendChild(settingsUI.root);
     const drawerActivateUnsub = drawerTab.onActivate(() => {
       sendToBackend(ctx, { type: "refresh_connections" });
     });
     cleanups.push(drawerActivateUnsub);
     cleanups.push(() => {
       settingsUI.destroy();
-      drawerHost.remove();
       drawerTab.destroy();
     });
   } else {
@@ -1933,10 +1973,11 @@ export function setup(ctx: SpindleFrontendContext) {
     settingsUI.sync(
       currentPrefs,
       currentState,
-      !activeChatId ? "No active chat" : backendWarning ?? permissionWarning ?? undefined,
+      !activeChatId ? undefined : backendWarning ?? permissionWarning ?? undefined,
       activeChatId,
       {
         connections: connectionProfiles,
+        connectionOrganization,
         extractionStatus,
         extractionDetail,
         migrationStatus,
@@ -1946,8 +1987,30 @@ export function setup(ctx: SpindleFrontendContext) {
         almanac: currentAlmanac,
         customTrack: currentCustomTrack,
         soundProfile: lastSoundProfile,
+        efficiencyMode: efficiencyModeActive,
       },
     );
+    if (drawerTab && typeof drawerTab.setBadge === "function") {
+      const nextBadge =
+        extractionStatus === "running"
+          ? "Sync…"
+          : currentState
+            ? formatTemperatureForUnit(currentState.temperature, currentPrefs.temperatureUnit)
+            : null;
+      if (nextBadge !== lastDrawerBadge) {
+        lastDrawerBadge = nextBadge;
+        drawerTab.setBadge(nextBadge);
+      }
+    }
+    if (inputBarAction) {
+      const nextSubtitle = currentState
+        ? `${currentState.condition} · ${formatTemperatureForUnit(currentState.temperature, currentPrefs.temperatureUnit)}`
+        : "Weather, time & soundscape";
+      if (nextSubtitle !== lastInputActionSubtitle) {
+        lastInputActionSubtitle = nextSubtitle;
+        inputBarAction.setSubtitle(nextSubtitle);
+      }
+    }
     setFxVisibility(backFx, showBack);
     setFxVisibility(frontFx, showFront);
     applySceneState(backFx, sceneState, currentPrefs, reducedMotion, showBack, scheduleStormFlash, currentWorldConfig);
@@ -2221,6 +2284,75 @@ export function setup(ctx: SpindleFrontendContext) {
   });
   cleanups.push(settingsChangedUnsub);
 
+  const loggedOutUnsub = ctx.events.on("USER_LOGGED_OUT", () => {
+    activeChatId = null;
+    currentState = null;
+    currentPrefs = DEFAULT_PREFS;
+    connectionProfiles = [];
+    connectionOrganization = null;
+    currentWorldConfig = {
+      ...DEFAULT_WORLD_CONFIG,
+      fantasyMonths: [...DEFAULT_WORLD_CONFIG.fantasyMonths],
+    };
+    currentLocationMemory = [];
+    currentAlmanac = { entries: [], daysElapsed: 0, firstDate: null, locationsVisited: [] };
+    currentCustomTrack = null;
+    loadedCustomTrackChatId = null;
+    extractionStatus = "idle";
+    extractionDetail = undefined;
+    migrationStatus = "idle";
+    migrationDetail = undefined;
+    backendWarning = null;
+    soundscape.setCustomTrackConfig(null);
+    soundscape.provideCustomTrackAudio(null);
+    settingsUI.clearError();
+    if (drawerTab && typeof drawerTab.setBadge === "function") {
+      lastDrawerBadge = null;
+      drawerTab.setBadge(null);
+    }
+    updateScene();
+  });
+  cleanups.push(loggedOutUnsub);
+
+  // Observe Lumiverse's Efficiency Mode toggle (`html[data-rendering-mode="efficiency"]`)
+  if (typeof MutationObserver !== "undefined" && document.documentElement) {
+    const renderingObserver = new MutationObserver(() => {
+      const next = isEfficiencyMode();
+      if (next !== efficiencyModeActive) {
+        efficiencyModeActive = next;
+        updateScene();
+      }
+    });
+    renderingObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-rendering-mode"],
+    });
+    cleanups.push(() => renderingObserver.disconnect());
+  }
+
+  // Watch Lumiverse connection folder organization (`connection-organization-v1`)
+  const connectionOrgApi = ctx.connections?.organization;
+  if (
+    (ctx.host?.capabilities?.["connection-organization-v1"] ?? 0) >= 1 &&
+    typeof connectionOrgApi?.watch === "function"
+  ) {
+    try {
+      const unwatchOrg = connectionOrgApi.watch(
+        { kind: "llm" },
+        (snapshot) => {
+          if (connectionOrganization?.revision === snapshot.revision) return;
+          connectionOrganization = snapshot;
+          updateScene();
+        },
+        () => {},
+      );
+      cleanups.push(unwatchOrg);
+    } catch {
+      // Older or restricted hosts fall back to flat provider grouping.
+    }
+  }
+
+  ctx.ready?.();
   sendToBackend(ctx, { type: "frontend_ready" });
   requestActiveChatState(ctx.getActiveChat().chatId);
   queueFxRootAttach();

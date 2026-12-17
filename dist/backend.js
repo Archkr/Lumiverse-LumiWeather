@@ -21,19 +21,19 @@ function parseHourFromTimeString(timeValue) {
   const normalizedTime = timeValue.trim();
   const time12 = normalizedTime.match(/^(\d{1,2}):(\d{2})(?:\s*:\s*(\d{2}))?\s*([AP]M)$/i);
   if (time12) {
-    let hours = Number.parseInt(time12[1], 10);
-    if (hours < 1 || hours > 12)
+    let hours2 = Number.parseInt(time12[1], 10);
+    if (hours2 < 1 || hours2 > 12)
       return null;
-    const minutes = Number.parseInt(time12[2], 10);
-    const seconds = time12[3] ? Number.parseInt(time12[3], 10) : 0;
-    if (minutes > 59 || seconds > 59)
+    const minutes2 = Number.parseInt(time12[2], 10);
+    const seconds2 = time12[3] ? Number.parseInt(time12[3], 10) : 0;
+    if (minutes2 > 59 || seconds2 > 59)
       return null;
     const meridiem = time12[4].toUpperCase();
-    if (meridiem === "PM" && hours < 12)
-      hours += 12;
-    if (meridiem === "AM" && hours === 12)
-      hours = 0;
-    return hours;
+    if (meridiem === "PM" && hours2 < 12)
+      hours2 += 12;
+    if (meridiem === "AM" && hours2 === 12)
+      hours2 = 0;
+    return hours2;
   }
   const time24 = normalizedTime.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
   if (!time24)
@@ -212,14 +212,14 @@ function resolveSolarArc(dateValue, timeValue, latitude = DEFAULT_LATITUDE) {
   const nightProgress = ((hourDecimal - 18) % 24 + 24) % 24 / 12;
   const moonSkyPos = computeSkyArcPosition(Math.min(1, Math.max(0, nightProgress)), 0.78);
   if (polar === "day" || polar === "night") {
-    const sunSkyPos = computeSkyArcPosition(hourFraction, polar === "day" ? 0.32 : 0.05);
+    const sunSkyPos2 = computeSkyArcPosition(hourFraction, polar === "day" ? 0.32 : 0.05);
     return {
       phase: polar,
       sunAltitude,
       season,
       sunriseHour: null,
       sunsetHour: null,
-      sunSkyPos,
+      sunSkyPos: sunSkyPos2,
       moonSkyPos,
       polar
     };
@@ -1142,8 +1142,8 @@ function rebuildStoryWeatherState(messages, fallbackUpdatedAt = Date.now()) {
       continue;
     const fromMetadata = extractMessageWeatherMetadata(message);
     if (fromMetadata) {
-      const updatedAt = resolveMessageTimestamp(message) ?? (fromMetadata.updatedAt > 0 ? fromMetadata.updatedAt : fallbackUpdatedAt);
-      state = { ...fromMetadata, updatedAt, source: "story" };
+      const updatedAt2 = resolveMessageTimestamp(message) ?? (fromMetadata.updatedAt > 0 ? fromMetadata.updatedAt : fallbackUpdatedAt);
+      state = { ...fromMetadata, updatedAt: updatedAt2, source: "story" };
       continue;
     }
     if (typeof message.content !== "string")
@@ -2478,7 +2478,7 @@ function applyForecastDayToState(state, entry, worldConfig = DEFAULT_WORLD_CONFI
 }
 
 // src/version.ts
-var EXTENSION_VERSION = "1.8.0";
+var EXTENSION_VERSION = "1.9.0";
 var LUMI_STATE_CAPABILITIES = [
   "scene_location",
   "calendar_time",
@@ -3400,6 +3400,177 @@ for (const event of ["MESSAGE_EDITED", "MESSAGE_DELETED", "MESSAGE_SWIPED", "SWI
     }
   });
 }
+onEvent("CHAT_FORKED", (payload, eventUserId) => {
+  if (!payload || typeof payload !== "object")
+    return;
+  const obj = payload;
+  const sourceChatId = typeof obj.sourceChatId === "string" && obj.sourceChatId.trim() ? obj.sourceChatId.trim() : typeof obj.source_chat_id === "string" && obj.source_chat_id.trim() ? obj.source_chat_id.trim() : null;
+  const forkedChatId = typeof obj.forkedChatId === "string" && obj.forkedChatId.trim() ? obj.forkedChatId.trim() : typeof obj.forked_chat_id === "string" && obj.forked_chat_id.trim() ? obj.forked_chat_id.trim() : null;
+  if (!sourceChatId || !forkedChatId || sourceChatId === forkedChatId)
+    return;
+  const userId = extractUserId(payload) ?? eventUserId ?? resolveUsersForChat(sourceChatId)[0] ?? "";
+  runSerialized(`chat:${forkedChatId}`, async () => {
+    const [sourceWorldConfig, sourceLocationMemory, sourceManualState] = await Promise.all([
+      loadWorldConfig(sourceChatId),
+      loadLocationMemory(sourceChatId),
+      loadManualWeatherState(sourceChatId)
+    ]);
+    await saveWorldConfig(forkedChatId, sourceWorldConfig);
+    if (sourceLocationMemory.length > 0) {
+      await saveLocationMemory(forkedChatId, sourceLocationMemory);
+    }
+    if (sourceManualState) {
+      await saveManualWeatherState(forkedChatId, sourceManualState);
+    }
+    try {
+      const forkedMessages = await spindle.chat.getMessages(forkedChatId);
+      await reconcileStoryWeatherState(userId, forkedChatId, false, forkedMessages);
+    } catch {
+      const sourceStoryState = await loadStoryWeatherState(sourceChatId);
+      if (sourceStoryState)
+        await saveStoryWeatherState(forkedChatId, sourceStoryState);
+    }
+  }).catch((error) => {
+    spindle.log.warn(`LumiWeather could not copy forked chat state: ${error instanceof Error ? error.message : String(error)}`);
+  });
+});
+onEvent("USER_LOGGED_OUT", (payload, eventUserId) => {
+  const loggedOutUserId = extractUserId(payload) ?? (typeof eventUserId === "string" && eventUserId.trim() ? eventUserId.trim() : null);
+  if (!loggedOutUserId)
+    return;
+  sessions.delete(loggedOutUserId);
+  for (const [timerKey, timer] of historyReconcileTimers) {
+    if (timerKey.startsWith(`${loggedOutUserId}:`)) {
+      clearTimeout(timer);
+      historyReconcileTimers.delete(timerKey);
+    }
+  }
+  const tagPrefix = JSON.stringify([loggedOutUserId]).slice(0, -1) + ",";
+  for (const tagKey of processedTags.keys()) {
+    if (tagKey.startsWith(tagPrefix))
+      processedTags.delete(tagKey);
+  }
+});
+function registerCommands() {
+  const commands = spindle.commands;
+  if (!commands || typeof commands.register !== "function")
+    return;
+  try {
+    commands.register([
+      {
+        id: "lumi_weather.open_studio",
+        label: "LumiWeather: Open LumiWeather Studio",
+        description: "Open the LumiWeather Studio drawer tab.",
+        keywords: ["weather", "lumiweather", "studio", "soundscape", "atmosphere", "open"],
+        scope: "global"
+      },
+      {
+        id: "lumi_weather.analyze_scene",
+        label: "LumiWeather: Analyze scene now",
+        description: "Run background sidecar extraction immediately for the active chat.",
+        keywords: ["weather", "lumiweather", "analyze", "sidecar", "extract", "sync"],
+        scope: "chat"
+      },
+      {
+        id: "lumi_weather.step_hour",
+        label: "LumiWeather: Advance story time (+1h)",
+        description: "Step the active chat's weather clock forward by one hour.",
+        keywords: ["weather", "lumiweather", "time", "advance", "hour", "clock"],
+        scope: "chat"
+      },
+      {
+        id: "lumi_weather.step_dawn",
+        label: "LumiWeather: Jump to next dawn",
+        description: "Advance the active chat's weather scene to the next sunrise.",
+        keywords: ["weather", "lumiweather", "time", "dawn", "morning", "sunrise"],
+        scope: "chat"
+      },
+      {
+        id: "lumi_weather.resume_sync",
+        label: "LumiWeather: Resume story sync",
+        description: "Unlock manual override so the active chat follows the story again.",
+        keywords: ["weather", "lumiweather", "resume", "unlock", "story", "sync"],
+        scope: "chat"
+      },
+      {
+        id: "lumi_weather.toggle_effects",
+        label: "LumiWeather: Toggle atmospheric effects",
+        description: "Enable or disable LumiWeather's animated chat weather effects.",
+        keywords: ["weather", "lumiweather", "effects", "particles", "toggle"],
+        scope: "global"
+      },
+      {
+        id: "lumi_weather.toggle_soundscape",
+        label: "LumiWeather: Toggle ambient soundscape",
+        description: "Enable or disable LumiWeather's layered ambient soundscape.",
+        keywords: ["weather", "lumiweather", "sound", "audio", "soundscape", "mute", "toggle"],
+        scope: "global"
+      }
+    ]);
+    commands.onInvoked?.(async (commandId, context, origin) => {
+      const userId = origin?.userId ?? extractUserId(context) ?? resolveUsersForChat(extractChatId(context) ?? "")[0] ?? "";
+      const chatId = await resolveWeatherEditChatId(userId, extractChatId(context));
+      if (commandId === "lumi_weather.open_studio") {
+        await spindle.ui?.openDrawerTab?.("lumiweather-studio", userId ? { userId } : undefined);
+        return;
+      }
+      if (commandId === "lumi_weather.toggle_effects" || commandId === "lumi_weather.toggle_soundscape") {
+        await runSerialized(`prefs:${userId}`, async () => {
+          const currentPrefs = await loadPrefs(userId);
+          const patch = commandId === "lumi_weather.toggle_effects" ? { effectsEnabled: !currentPrefs.effectsEnabled } : { soundEnabled: !currentPrefs.soundEnabled };
+          const nextPrefs = normalizePrefs({ ...currentPrefs, ...patch });
+          await savePrefs(userId, nextPrefs);
+          send(userId, { type: "prefs", prefs: nextPrefs });
+          const label = commandId === "lumi_weather.toggle_effects" ? `Atmospheric effects ${nextPrefs.effectsEnabled ? "enabled" : "disabled"}.` : `Ambient soundscape ${nextPrefs.soundEnabled ? "enabled" : "disabled"}.`;
+          spindle.toast?.info?.(label, { title: "LumiWeather", userId: userId || undefined });
+        });
+        return;
+      }
+      if (!chatId) {
+        spindle.toast?.warning?.("Open a chat first to use this LumiWeather command.", {
+          title: "LumiWeather",
+          userId: userId || undefined
+        });
+        return;
+      }
+      if (commandId === "lumi_weather.analyze_scene") {
+        await extractWeatherForChat({ chatId, userId, force: true });
+        return;
+      }
+      if (commandId === "lumi_weather.step_hour" || commandId === "lumi_weather.step_dawn") {
+        const step = commandId === "lumi_weather.step_dawn" ? "next-dawn" : "+1h";
+        await runSerialized(`chat:${chatId}`, async () => {
+          const previous = await loadManualWeatherState(chatId) ?? await loadStoryWeatherState(chatId) ?? makeDefaultWeatherState();
+          const worldConfig = await loadWorldConfig(chatId);
+          const nextState = advanceWeatherStateByStep(previous, step, worldConfig);
+          previousStatesByChat.set(chatId, previous);
+          await saveManualWeatherState(chatId, nextState);
+          const revision = await bumpWeatherRevision(chatId);
+          await publishWeatherState(chatId, nextState, revision, userId);
+          send(userId, { type: "weather_state", chatId, state: nextState });
+        });
+        spindle.toast?.info?.(commandId === "lumi_weather.step_dawn" ? "Advanced scene to next dawn." : "Advanced scene time by +1 hour.", { title: "LumiWeather", userId: userId || undefined });
+        return;
+      }
+      if (commandId === "lumi_weather.resume_sync") {
+        await runSerialized(`chat:${chatId}`, async () => {
+          await clearManualWeatherState(chatId);
+          const revision = await bumpWeatherRevision(chatId);
+          const storyState = await loadStoryWeatherState(chatId);
+          await publishWeatherState(chatId, storyState, revision, userId);
+          send(userId, { type: "active_chat_state", chatId, state: storyState });
+        });
+        spindle.toast?.info?.("Resumed story weather sync for this chat.", {
+          title: "LumiWeather",
+          userId: userId || undefined
+        });
+      }
+    });
+  } catch (error) {
+    spindle.log.warn(`LumiWeather could not register Command Palette actions: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+registerCommands();
 spindle.onFrontendMessage(async (raw, userId) => {
   const message = raw;
   try {
@@ -3556,9 +3727,9 @@ spindle.onFrontendMessage(async (raw, userId) => {
             }
           }
           if (history) {
-            const effective = await reconcileStoryWeatherState(userId, chatId, false, history);
-            await publishWeatherState(chatId, effective, undefined, userId);
-            send(userId, effective ? { type: "weather_state", chatId, state: effective } : { type: "active_chat_state", chatId, state: null });
+            const effective2 = await reconcileStoryWeatherState(userId, chatId, false, history);
+            await publishWeatherState(chatId, effective2, undefined, userId);
+            send(userId, effective2 ? { type: "weather_state", chatId, state: effective2 } : { type: "active_chat_state", chatId, state: null });
             return;
           }
           const previousStory = await loadStoryWeatherState(chatId);

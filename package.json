@@ -1,6 +1,6 @@
 {
   "name": "lumiverse-lumiweather",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -13,7 +13,7 @@
   },
   "devDependencies": {
     "bun-types": "^1.3.12",
-    "lumiverse-spindle-types": "^0.6.84",
+    "lumiverse-spindle-types": "^0.6.88",
     "typescript": "^5.7.3"
   }
 }

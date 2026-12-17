@@ -8,6 +8,9 @@ const sent: BackendToFrontend[] = [];
 const published: Record<string, any> = {};
 const publishedRevisions: number[] = [];
 const capabilityDeclarations: string[] = [];
+const registeredCommands: Array<{ id: string; label: string }> = [];
+const openedDrawerTabs: string[] = [];
+let invokeCommand: ((id: string, context?: Record<string, unknown>, origin?: { userId?: string }) => Promise<void>) | null = null;
 const eventHandlers = new Map<string, (payload: unknown, userId?: string) => void>();
 const macroValues = new Map<string, string>();
 const errors: string[] = [];
@@ -117,7 +120,12 @@ beforeAll(async () => {
     },
     onFrontendMessage: (handler: typeof receive) => { receive = handler; },
     log: { error: (error: string) => { errors.push(error); }, warn: noop },
-    toast: { warning: noop },
+    toast: { warning: noop, info: noop },
+    commands: undefined as {
+      register: (cmds: Array<{ id: string; label: string }>) => void;
+      onInvoked: (handler: (id: string, context?: Record<string, unknown>, origin?: { userId?: string }) => Promise<void>) => void;
+    } | undefined,
+    ui: { openDrawerTab: async (tabId: string) => { openedDrawerTabs.push(tabId); } },
   };
   globals.spindle = api;
   // A separate module instance proves startup still works on older hosts.
@@ -126,6 +134,10 @@ beforeAll(async () => {
     capabilityDeclarations.push(capability);
     return noop;
   } };
+  api.commands = {
+    register: (cmds) => { registeredCommands.push(...cmds); },
+    onInvoked: (handler) => { invokeCommand = handler; },
+  };
   await import("./backend");
 });
 beforeEach(async () => {
@@ -144,6 +156,7 @@ beforeEach(async () => {
   failNextDelete = null;
   failNextRead = null;
   errors.length = 0;
+  openedDrawerTabs.length = 0;
   await send({ type: "chat_changed", chatId: "chat" });
   sent.length = 0;
   publishedRevisions.length = 0;
@@ -645,4 +658,71 @@ test("load_audio_sample lazily reads seeded audio binaries and returns null when
     key: "brook",
     base64: null,
   });
+});
+
+test("registers Command Palette actions and executes toggles, time steps, and drawer open", async () => {
+  expect(registeredCommands.map((cmd) => cmd.id)).toEqual(
+    expect.arrayContaining([
+      "lumi_weather.open_studio",
+      "lumi_weather.analyze_scene",
+      "lumi_weather.step_hour",
+      "lumi_weather.step_dawn",
+      "lumi_weather.resume_sync",
+      "lumi_weather.toggle_effects",
+      "lumi_weather.toggle_soundscape",
+    ]),
+  );
+  expect(invokeCommand).not.toBeNull();
+
+  await invokeCommand!("lumi_weather.open_studio", {}, { userId: "test-user" });
+  expect(openedDrawerTabs).toEqual(["lumiweather-studio"]);
+
+  const initialSound = Boolean(prefs.soundEnabled);
+  await invokeCommand!("lumi_weather.toggle_soundscape", {}, { userId: "test-user" });
+  expect(Boolean(prefs.soundEnabled)).toBe(!initialSound);
+
+  await invokeCommand!("lumi_weather.step_hour", { chatId: "chat" }, { userId: "test-user" });
+  expect(stored(WEATHER_MANUAL_STATE_VAR).source).toBe("manual");
+
+  await invokeCommand!("lumi_weather.resume_sync", { chatId: "chat" }, { userId: "test-user" });
+  expect(storage.has(storageKey("chat", WEATHER_MANUAL_STATE_VAR))).toBe(false);
+});
+
+test("CHAT_FORKED copies world config and manual override into the forked chat", async () => {
+  await send({
+    type: "save_world_config",
+    chatId: "chat",
+    config: { calendarMode: "fantasy", calendarEraLabel: "Age of Frost", latitude: -35 },
+  });
+  await send({
+    type: "set_manual_state",
+    chatId: "chat",
+    state: { location: "Frostgate", condition: "snow", temperature: "22F" },
+  });
+
+  const handler = eventHandlers.get("CHAT_FORKED");
+  expect(handler).toBeDefined();
+  handler!({ sourceChatId: "chat", forkedChatId: "chat-fork" }, "test-user");
+  await new Promise((resolve) => setTimeout(resolve, 25));
+
+  expect(JSON.parse(storage.get(storageKey("chat-fork", "lumi_weather_world_v1"))!)).toMatchObject({
+    calendarMode: "fantasy",
+    calendarEraLabel: "Age of Frost",
+    latitude: -35,
+  });
+  expect(stored(WEATHER_MANUAL_STATE_VAR, "chat-fork")).toMatchObject({
+    location: "Frostgate",
+    condition: "snow",
+  });
+});
+
+test("USER_LOGGED_OUT clears cached user session cleanly", async () => {
+  const handler = eventHandlers.get("USER_LOGGED_OUT");
+  expect(handler).toBeDefined();
+  handler!({ userId: "test-user" }, "test-user");
+  // Subsequent chat_changed re-establishes session cleanly without errors.
+  sent.length = 0;
+  await send({ type: "chat_changed", chatId: "chat" });
+  expect(errors).toEqual([]);
+  expect(sent.some((msg) => msg.type === "active_chat_state" && msg.chatId === "chat")).toBe(true);
 });

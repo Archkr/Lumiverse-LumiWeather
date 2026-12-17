@@ -1111,6 +1111,208 @@ for (const event of ["MESSAGE_EDITED", "MESSAGE_DELETED", "MESSAGE_SWIPED", "SWI
   });
 }
 
+onEvent("CHAT_FORKED", (payload, eventUserId) => {
+  if (!payload || typeof payload !== "object") return;
+  const obj = payload as Record<string, unknown>;
+  const sourceChatId =
+    typeof obj.sourceChatId === "string" && obj.sourceChatId.trim()
+      ? obj.sourceChatId.trim()
+      : typeof obj.source_chat_id === "string" && obj.source_chat_id.trim()
+        ? obj.source_chat_id.trim()
+        : null;
+  const forkedChatId =
+    typeof obj.forkedChatId === "string" && obj.forkedChatId.trim()
+      ? obj.forkedChatId.trim()
+      : typeof obj.forked_chat_id === "string" && obj.forked_chat_id.trim()
+        ? obj.forked_chat_id.trim()
+        : null;
+  if (!sourceChatId || !forkedChatId || sourceChatId === forkedChatId) return;
+
+  const userId = extractUserId(payload) ?? eventUserId ?? resolveUsersForChat(sourceChatId)[0] ?? "";
+  void runSerialized(`chat:${forkedChatId}`, async () => {
+    const [sourceWorldConfig, sourceLocationMemory, sourceManualState] = await Promise.all([
+      loadWorldConfig(sourceChatId),
+      loadLocationMemory(sourceChatId),
+      loadManualWeatherState(sourceChatId),
+    ]);
+    await saveWorldConfig(forkedChatId, sourceWorldConfig);
+    if (sourceLocationMemory.length > 0) {
+      await saveLocationMemory(forkedChatId, sourceLocationMemory);
+    }
+    if (sourceManualState) {
+      await saveManualWeatherState(forkedChatId, sourceManualState);
+    }
+    try {
+      const forkedMessages = await spindle.chat.getMessages(forkedChatId);
+      await reconcileStoryWeatherState(userId, forkedChatId, false, forkedMessages);
+    } catch {
+      const sourceStoryState = await loadStoryWeatherState(sourceChatId);
+      if (sourceStoryState) await saveStoryWeatherState(forkedChatId, sourceStoryState);
+    }
+  }).catch((error: unknown) => {
+    spindle.log.warn(`LumiWeather could not copy forked chat state: ${error instanceof Error ? error.message : String(error)}`);
+  });
+});
+
+onEvent("USER_LOGGED_OUT", (payload, eventUserId) => {
+  const loggedOutUserId = extractUserId(payload)
+    ?? (typeof eventUserId === "string" && eventUserId.trim() ? eventUserId.trim() : null);
+  if (!loggedOutUserId) return;
+
+  sessions.delete(loggedOutUserId);
+  for (const [timerKey, timer] of historyReconcileTimers) {
+    if (timerKey.startsWith(`${loggedOutUserId}:`)) {
+      clearTimeout(timer);
+      historyReconcileTimers.delete(timerKey);
+    }
+  }
+  const tagPrefix = JSON.stringify([loggedOutUserId]).slice(0, -1) + ",";
+  for (const tagKey of processedTags.keys()) {
+    if (tagKey.startsWith(tagPrefix)) processedTags.delete(tagKey);
+  }
+});
+
+function registerCommands(): void {
+  const commands = spindle.commands;
+  if (!commands || typeof commands.register !== "function") return;
+
+  try {
+    commands.register([
+      {
+        id: "lumi_weather.open_studio",
+        label: "LumiWeather: Open LumiWeather Studio",
+        description: "Open the LumiWeather Studio drawer tab.",
+        keywords: ["weather", "lumiweather", "studio", "soundscape", "atmosphere", "open"],
+        scope: "global",
+      },
+      {
+        id: "lumi_weather.analyze_scene",
+        label: "LumiWeather: Analyze scene now",
+        description: "Run background sidecar extraction immediately for the active chat.",
+        keywords: ["weather", "lumiweather", "analyze", "sidecar", "extract", "sync"],
+        scope: "chat",
+      },
+      {
+        id: "lumi_weather.step_hour",
+        label: "LumiWeather: Advance story time (+1h)",
+        description: "Step the active chat's weather clock forward by one hour.",
+        keywords: ["weather", "lumiweather", "time", "advance", "hour", "clock"],
+        scope: "chat",
+      },
+      {
+        id: "lumi_weather.step_dawn",
+        label: "LumiWeather: Jump to next dawn",
+        description: "Advance the active chat's weather scene to the next sunrise.",
+        keywords: ["weather", "lumiweather", "time", "dawn", "morning", "sunrise"],
+        scope: "chat",
+      },
+      {
+        id: "lumi_weather.resume_sync",
+        label: "LumiWeather: Resume story sync",
+        description: "Unlock manual override so the active chat follows the story again.",
+        keywords: ["weather", "lumiweather", "resume", "unlock", "story", "sync"],
+        scope: "chat",
+      },
+      {
+        id: "lumi_weather.toggle_effects",
+        label: "LumiWeather: Toggle atmospheric effects",
+        description: "Enable or disable LumiWeather's animated chat weather effects.",
+        keywords: ["weather", "lumiweather", "effects", "particles", "toggle"],
+        scope: "global",
+      },
+      {
+        id: "lumi_weather.toggle_soundscape",
+        label: "LumiWeather: Toggle ambient soundscape",
+        description: "Enable or disable LumiWeather's layered ambient soundscape.",
+        keywords: ["weather", "lumiweather", "sound", "audio", "soundscape", "mute", "toggle"],
+        scope: "global",
+      },
+    ]);
+
+    commands.onInvoked?.(async (commandId, context, origin) => {
+      const userId = origin?.userId ?? extractUserId(context) ?? resolveUsersForChat(extractChatId(context) ?? "")[0] ?? "";
+      const chatId = await resolveWeatherEditChatId(userId, extractChatId(context));
+
+      if (commandId === "lumi_weather.open_studio") {
+        await spindle.ui?.openDrawerTab?.("lumiweather-studio", userId ? { userId } : undefined);
+        return;
+      }
+
+      if (commandId === "lumi_weather.toggle_effects" || commandId === "lumi_weather.toggle_soundscape") {
+        await runSerialized(`prefs:${userId}`, async () => {
+          const currentPrefs = await loadPrefs(userId);
+          const patch: Partial<WeatherPrefs> =
+            commandId === "lumi_weather.toggle_effects"
+              ? { effectsEnabled: !currentPrefs.effectsEnabled }
+              : { soundEnabled: !currentPrefs.soundEnabled };
+          const nextPrefs = normalizePrefs({ ...currentPrefs, ...patch });
+          await savePrefs(userId, nextPrefs);
+          send(userId, { type: "prefs", prefs: nextPrefs });
+          const label =
+            commandId === "lumi_weather.toggle_effects"
+              ? `Atmospheric effects ${nextPrefs.effectsEnabled ? "enabled" : "disabled"}.`
+              : `Ambient soundscape ${nextPrefs.soundEnabled ? "enabled" : "disabled"}.`;
+          spindle.toast?.info?.(label, { title: "LumiWeather", userId: userId || undefined });
+        });
+        return;
+      }
+
+      if (!chatId) {
+        spindle.toast?.warning?.("Open a chat first to use this LumiWeather command.", {
+          title: "LumiWeather",
+          userId: userId || undefined,
+        });
+        return;
+      }
+
+      if (commandId === "lumi_weather.analyze_scene") {
+        await extractWeatherForChat({ chatId, userId, force: true });
+        return;
+      }
+
+      if (commandId === "lumi_weather.step_hour" || commandId === "lumi_weather.step_dawn") {
+        const step = commandId === "lumi_weather.step_dawn" ? "next-dawn" : "+1h";
+        await runSerialized(`chat:${chatId}`, async () => {
+          const previous =
+            (await loadManualWeatherState(chatId)) ??
+            (await loadStoryWeatherState(chatId)) ??
+            makeDefaultWeatherState();
+          const worldConfig = await loadWorldConfig(chatId);
+          const nextState = advanceWeatherStateByStep(previous, step, worldConfig);
+          previousStatesByChat.set(chatId, previous);
+          await saveManualWeatherState(chatId, nextState);
+          const revision = await bumpWeatherRevision(chatId);
+          await publishWeatherState(chatId, nextState, revision, userId);
+          send(userId, { type: "weather_state", chatId, state: nextState });
+        });
+        spindle.toast?.info?.(
+          commandId === "lumi_weather.step_dawn" ? "Advanced scene to next dawn." : "Advanced scene time by +1 hour.",
+          { title: "LumiWeather", userId: userId || undefined },
+        );
+        return;
+      }
+
+      if (commandId === "lumi_weather.resume_sync") {
+        await runSerialized(`chat:${chatId}`, async () => {
+          await clearManualWeatherState(chatId);
+          const revision = await bumpWeatherRevision(chatId);
+          const storyState = await loadStoryWeatherState(chatId);
+          await publishWeatherState(chatId, storyState, revision, userId);
+          send(userId, { type: "active_chat_state", chatId, state: storyState });
+        });
+        spindle.toast?.info?.("Resumed story weather sync for this chat.", {
+          title: "LumiWeather",
+          userId: userId || undefined,
+        });
+      }
+    });
+  } catch (error: unknown) {
+    spindle.log.warn(`LumiWeather could not register Command Palette actions: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+registerCommands();
+
 spindle.onFrontendMessage(async (raw, userId) => {
   const message = raw as FrontendToBackend;
 
