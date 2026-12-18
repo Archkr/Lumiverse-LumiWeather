@@ -20,8 +20,10 @@ import type {
   WeatherClockMode,
   WeatherCondition,
   WeatherExposure,
+  WeatherFpsCap,
   WeatherLayerMode,
   WeatherPalette,
+  WeatherPerformancePreset,
   WeatherPhenomenon,
   WeatherPrefs,
   WeatherSeason,
@@ -48,6 +50,8 @@ export const WEATHER_TAG_NAME = "weather-state";
 
 export const WEATHER_CONDITIONS: WeatherCondition[] = ["clear", "cloudy", "rain", "storm", "snow", "fog"];
 export const WEATHER_LAYERS: WeatherLayerMode[] = ["back", "front", "both"];
+export const WEATHER_PERFORMANCE_PRESETS: WeatherPerformancePreset[] = ["high", "balanced", "performance", "eco"];
+export const WEATHER_FPS_CAPS: WeatherFpsCap[] = ["auto", 60, 30, 20, 15];
 export const WEATHER_PALETTES: WeatherPalette[] = ["dawn", "day", "dusk", "night", "storm", "mist", "snow"];
 export const WEATHER_EXPOSURES: WeatherExposure[] = [
   "outdoor",
@@ -120,6 +124,8 @@ export const DEFAULT_PREFS: WeatherPrefs = {
   effectsEnabled: true,
   lightningFlashEnabled: true,
   layerMode: "both",
+  performancePreset: "balanced",
+  fpsCap: "auto",
   intensity: 1,
   reducedMotion: "system",
   temperatureUnit: "fahrenheit",
@@ -605,6 +611,18 @@ export function normalizePrefs(input: unknown): WeatherPrefs {
     ? (source.layerMode as WeatherLayerMode)
     : DEFAULT_PREFS.layerMode;
 
+  const performancePreset =
+    typeof source.performancePreset === "string" &&
+    WEATHER_PERFORMANCE_PRESETS.includes(source.performancePreset as WeatherPerformancePreset)
+      ? (source.performancePreset as WeatherPerformancePreset)
+      : (DEFAULT_PREFS.performancePreset ?? "balanced");
+
+  const rawFpsCap = source.fpsCap === "auto" ? "auto" : parseNumeric(source.fpsCap);
+  const fpsCap: WeatherFpsCap =
+    rawFpsCap === "auto" || rawFpsCap === 60 || rawFpsCap === 30 || rawFpsCap === 20 || rawFpsCap === 15
+      ? rawFpsCap
+      : (DEFAULT_PREFS.fpsCap ?? "auto");
+
   return {
     effectsEnabled: typeof source.effectsEnabled === "boolean" ? source.effectsEnabled : DEFAULT_PREFS.effectsEnabled,
     lightningFlashEnabled:
@@ -612,6 +630,8 @@ export function normalizePrefs(input: unknown): WeatherPrefs {
         ? source.lightningFlashEnabled
         : DEFAULT_PREFS.lightningFlashEnabled,
     layerMode,
+    performancePreset,
+    fpsCap,
     intensity: clamp(parseNumeric(source.intensity) ?? DEFAULT_PREFS.intensity, 0.25, 1.5),
     reducedMotion: normalizeReducedMotion(source.reducedMotion, DEFAULT_PREFS.reducedMotion),
     temperatureUnit: normalizeTemperatureUnit(source.temperatureUnit, DEFAULT_PREFS.temperatureUnit),

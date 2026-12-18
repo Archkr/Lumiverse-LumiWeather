@@ -1022,6 +1022,41 @@ export function createSettingsUI(
     }),
   );
 
+  const performancePresetSelect = track(
+    createSelectControl(components, {
+      value: "balanced",
+      ariaLabel: "Graphics quality",
+      searchThreshold: 99,
+      options: [
+        { value: "high", label: "High (full detail)" },
+        { value: "balanced", label: "Balanced (recommended)" },
+        { value: "performance", label: "Performance (iGPU friendly)" },
+        { value: "eco", label: "Eco (minimal GPU)" },
+      ],
+      onChange: (value) =>
+        savePrefs({ performancePreset: value as WeatherPrefs["performancePreset"] }),
+    }),
+  );
+
+  const fpsCapSelect = track(
+    createSelectControl(components, {
+      value: "auto",
+      ariaLabel: "Frame rate limit",
+      searchThreshold: 99,
+      options: [
+        { value: "auto", label: "Auto (matches quality)" },
+        { value: "60", label: "60 FPS" },
+        { value: "30", label: "30 FPS" },
+        { value: "20", label: "20 FPS" },
+        { value: "15", label: "15 FPS" },
+      ],
+      onChange: (value) =>
+        savePrefs({
+          fpsCap: value === "auto" ? "auto" : (Number(value) as WeatherPrefs["fpsCap"]),
+        }),
+    }),
+  );
+
   const unitSelect = track(
     createSelectControl(components, {
       value: "fahrenheit",
@@ -1097,6 +1132,8 @@ export function createSettingsUI(
 
   const fxSelectGrid = el("div", "lws-grid-2");
   fxSelectGrid.append(
+    makeField("Graphics quality", performancePresetSelect.element),
+    makeField("Frame rate limit", fpsCapSelect.element),
     makeField("Effect placement", layerModeSelect.element),
     makeField("Temperature unit", unitSelect.element),
     makeField("Reduced motion", reducedMotionSelect.element),
@@ -2148,6 +2185,8 @@ export function createSettingsUI(
       pauseSwitch.setValue(prefs.pauseEffects);
       forecastSwitch.setValue(prefs.showForecast);
       layerModeSelect.setValue(prefs.layerMode);
+      performancePresetSelect.setValue(prefs.performancePreset ?? "balanced");
+      fpsCapSelect.setValue(String(prefs.fpsCap ?? "auto"));
       unitSelect.setValue(prefs.temperatureUnit);
       reducedMotionSelect.setValue(prefs.reducedMotion);
       clockModeSelect.setValue(prefs.clockMode);

@@ -40,7 +40,10 @@ import type {
   SceneTokens,
   WeatherCondition,
   WeatherExposure,
+  WeatherFpsCap,
+  WeatherLayerMode,
   WeatherPalette,
+  WeatherPerformancePreset,
   WeatherPhenomenon,
   WeatherPrefs,
   WeatherState,
@@ -372,6 +375,13 @@ export function measureHostBackgroundOpacity(root: HTMLElement | null): number {
     for (let i = 0; i < fixedLayers.length; i += 1) {
       const candidate = fixedLayers[i];
       if (!(candidate instanceof HTMLElement)) continue;
+      if (
+        candidate.tagName !== "VIDEO" &&
+        !candidate.style.backgroundImage &&
+        !/wallpaper|backdrop|background/i.test(candidate.className)
+      ) {
+        continue;
+      }
       const style = window.getComputedStyle(candidate);
       if (style.position === "fixed" && style.zIndex === "0") {
         inspectLayer(candidate);
@@ -410,6 +420,8 @@ export function resolveAtmosphereUniformTarget(
   const phenomenon: WeatherPhenomenon = state.phenomenon ?? "none";
   const isFront = kind === "front";
   const isBoth = prefs.layerMode === "both";
+  const preset: WeatherPerformancePreset = prefs.performancePreset ?? "balanced";
+  const perf = resolveAtmospherePerformanceProfile(preset);
 
   const windSpeed = resolveWindSpeedScalar(state.wind);
   const windDirSign = rainVector.driftDirection === 0 ? 0.35 : rainVector.driftDirection;
@@ -550,9 +562,8 @@ export function resolveAtmosphereUniformTarget(
     skyOpacity: isFront && isBoth ? 0 : clamp(tokens.skyOpacity + skyOpacityLift, 0, 0.72),
     glowOpacity: isFront && isBoth ? 0 : clamp(tokens.glowOpacity + glowOpacityLift, 0, 0.85),
     beamOpacity: isFront && isBoth ? 0 : clamp(tokens.beamOpacity + beamOpacityLift, 0, 0.78),
-    cloudOpacity: isFront && isBoth
-      ? (tokens.cloudOpacity >= 0.08 ? boostedCloudOpacity * 0.26 : 0)
-      : boostedCloudOpacity,
+    // In `both` mode, `back` owns the cloud deck so `front` never allocates or blits a duplicate cloud FBO.
+    cloudOpacity: isFront && isBoth ? 0 : boostedCloudOpacity,
     horizonOpacity: isFront && isBoth ? 0 : clamp(tokens.horizonOpacity + horizonOpacityLift, 0, 0.75),
     mistOpacity: isFront && isBoth
       ? tokens.mistOpacity * 0.32
@@ -562,9 +573,10 @@ export function resolveAtmosphereUniformTarget(
       : clamp(tokens.fogOpacity + fogOpacityLift, 0, 0.92),
     rainOpacity: clamp(tokens.rainOpacity * (1 + 0.24 * safeBackdropBoost), 0, 1.4),
     snowOpacity: clamp(tokens.snowOpacity * particleBoost, 0, 1.25),
+    // Keep foreground bokeh motes disabled in `both` mode unless on `high`, and honor `backParticleScaleInBoth` on `back`.
     moteOpacity: isFront && isBoth
-      ? tokens.moteOpacity * 0.48 * particleBoost
-      : tokens.moteOpacity * particleBoost,
+      ? (preset === "high" ? tokens.moteOpacity * 0.48 * particleBoost : 0)
+      : (isBoth && perf.backParticleScaleInBoth <= 0 ? 0 : tokens.moteOpacity * particleBoost),
     starOpacity: isFront && isBoth ? 0 : clamp(tokens.starOpacity * particleBoost, 0, 1.25),
     moonlightOpacity: isFront && isBoth ? 0 : clamp(tokens.moonlightOpacity * (1 + 0.18 * safeBackdropBoost), 0, 1.1),
     auroraOpacity: isFront && isBoth ? 0 : clamp(tokens.auroraOpacity * (1 + 0.24 * safeBackdropBoost), 0, 1.25),
@@ -902,10 +914,168 @@ export function bakeCloudAtlasPixels(
   return out;
 }
 
+export interface AtmospherePerformanceProfile {
+  preset: WeatherPerformancePreset;
+  maxBackPixels: number;
+  maxFrontPixels: number;
+  maxBackDpr: number;
+  maxFrontDpr: number;
+  atmoFboMaxPixels: number;
+  cloudFboScale: number;
+  atmoFboFps: number;
+  cloudFboFps: number;
+  frontFps: number;
+  backFastFps: number;
+  backSlowFps: number;
+  particleScale: number;
+  /** Additional particle multiplier for `back` when `layerMode === "both"` (reduces obscured work behind glass). */
+  backParticleScaleInBoth: number;
+  cloudScale: number;
+  fogQuality: number;
+  enableFrostCorners: boolean;
+  enableImpactParticles: boolean;
+}
+
+const PERFORMANCE_PROFILES: Record<WeatherPerformancePreset, AtmospherePerformanceProfile> = {
+  high: {
+    preset: "high",
+    maxBackPixels: 900_000,
+    maxFrontPixels: 1_350_000,
+    maxBackDpr: 1.0,
+    maxFrontDpr: 1.2,
+    atmoFboMaxPixels: 96_000,
+    cloudFboScale: 0.5,
+    atmoFboFps: 15,
+    cloudFboFps: 20,
+    frontFps: 60,
+    backFastFps: 60,
+    backSlowFps: 30,
+    particleScale: 1.0,
+    backParticleScaleInBoth: 1.0,
+    cloudScale: 1.0,
+    fogQuality: 1.0,
+    enableFrostCorners: true,
+    enableImpactParticles: true,
+  },
+  balanced: {
+    preset: "balanced",
+    maxBackPixels: 540_000,
+    maxFrontPixels: 820_000,
+    maxBackDpr: 0.9,
+    maxFrontDpr: 1.0,
+    atmoFboMaxPixels: 64_000,
+    cloudFboScale: 0.42,
+    atmoFboFps: 12,
+    cloudFboFps: 15,
+    frontFps: 30,
+    backFastFps: 20,
+    backSlowFps: 15,
+    particleScale: 0.78,
+    backParticleScaleInBoth: 0.55,
+    cloudScale: 0.78,
+    fogQuality: 0.5,
+    enableFrostCorners: true,
+    enableImpactParticles: true,
+  },
+  performance: {
+    preset: "performance",
+    maxBackPixels: 360_000,
+    maxFrontPixels: 540_000,
+    maxBackDpr: 0.75,
+    maxFrontDpr: 0.85,
+    atmoFboMaxPixels: 42_000,
+    cloudFboScale: 0.35,
+    atmoFboFps: 10,
+    cloudFboFps: 12,
+    frontFps: 30,
+    backFastFps: 15,
+    backSlowFps: 10,
+    particleScale: 0.55,
+    backParticleScaleInBoth: 0.25,
+    cloudScale: 0.62,
+    fogQuality: 0.0,
+    enableFrostCorners: true,
+    enableImpactParticles: true,
+  },
+  eco: {
+    preset: "eco",
+    maxBackPixels: 220_000,
+    maxFrontPixels: 360_000,
+    maxBackDpr: 0.6,
+    maxFrontDpr: 0.7,
+    atmoFboMaxPixels: 28_000,
+    cloudFboScale: 0.3,
+    atmoFboFps: 6,
+    cloudFboFps: 8,
+    frontFps: 20,
+    backFastFps: 10,
+    backSlowFps: 6,
+    particleScale: 0.38,
+    backParticleScaleInBoth: 0.0,
+    cloudScale: 0.45,
+    fogQuality: 0.0,
+    enableFrostCorners: false,
+    enableImpactParticles: false,
+  },
+};
+
+export function resolveAtmospherePerformanceProfile(
+  preset: WeatherPerformancePreset = "balanced",
+): AtmospherePerformanceProfile {
+  return PERFORMANCE_PROFILES[preset] ?? PERFORMANCE_PROFILES.balanced;
+}
+
 export interface AtmospherePacingOptions {
   windowFocused: boolean;
   lightningActive: boolean;
   transitioning: boolean;
+  kind?: "back" | "front";
+  layerMode?: WeatherLayerMode;
+  performancePreset?: WeatherPerformancePreset;
+  fpsCap?: WeatherFpsCap;
+  parallaxActive?: boolean;
+}
+
+export function shouldRefreshOffscreenFbo(
+  nowMs: number,
+  lastRenderMs: number,
+  targetFps: number,
+  forceDirty: boolean,
+): boolean {
+  if (forceDirty || !Number.isFinite(lastRenderMs)) return true;
+  const intervalMs = 1000 / Math.max(0.25, targetFps);
+  return nowMs - lastRenderMs >= intervalMs - 1.5;
+}
+
+export function isAtmosphereTimeAnimated(u: AtmosphereUniforms): boolean {
+  if (Math.max(u.fogOpacity, u.mistOpacity * 0.78) > 0.045) return true;
+  if (u.auroraOpacity > 0.004) return true;
+  if (u.beamOpacity > 0.06) return true;
+  if (u.isUnderwater > 0.5) return true;
+  if (u.heatHaze > 0.01) return true;
+  if (u.indoorWarmth > 0.01) return true;
+  if (u.isVehicle > 0.5) return true;
+  if (u.eclipseStrength > 0.01) return true;
+  return false;
+}
+
+function hasFastLayerMotion(u: AtmosphereUniforms, state: WeatherState): boolean {
+  const phenomenon: WeatherPhenomenon = state.phenomenon ?? "none";
+  const exposure: WeatherExposure = state.exposure ?? "outdoor";
+  if (u.rainOpacity > 0.01 && u.rainDensity > 0.01 && u.isUnderground < 0.5 && u.isUnderwater < 0.5) return true;
+  if (u.snowOpacity > 0.01 && u.isUnderground < 0.5 && u.isUnderwater < 0.5) return true;
+  if (exposure === "underwater") return true;
+  if (u.phenomenonOpacity > 0.01 && !SHADER_ONLY_PHENOMENA.has(phenomenon)) return true;
+  if (u.windowDropletOpacity > 0.01 && (exposure === "indoor" || exposure === "vehicle")) return true;
+  if (
+    exposure !== "underground" &&
+    exposure !== "indoor" &&
+    exposure !== "vehicle" &&
+    (state.condition === "storm" || phenomenon === "sandstorm" || Math.abs(u.windVelocityX) >= 0.95)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 const SHADER_ONLY_PHENOMENA = new Set<WeatherPhenomenon>([
@@ -954,19 +1124,62 @@ export function hasAtmosphereLayerContent(
 }
 
 /**
- * Targets a silky-smooth 60 FPS across all active weather scenes when focused
- * (enabled by the baked sprite atlas, tileable noise LUT, half-res cloud pass,
- * and GPU-animated instanced particles), while still dropping unfocused windows
- * to low-power 4 FPS (or 15 FPS during transitions) to preserve laptop battery.
+ * Resolves adaptive split-rate target FPS for each layer based on the active
+ * performance preset, optional user FPS cap, and scene motion complexity.
+ *
+ * Lowering the `back` layer cadence in `both` mode dramatically reduces Chromium
+ * `backdrop-filter` re-blurring on integrated GPUs while keeping foreground
+ * particles smooth on `front`.
  */
 export function resolveAtmosphereTargetFps(
-  _u: AtmosphereUniforms,
-  _state: WeatherState,
+  u: AtmosphereUniforms,
+  state: WeatherState,
   options: AtmospherePacingOptions,
 ): number {
-  if (options.lightningActive) return 60;
+  const profile = resolveAtmospherePerformanceProfile(options.performancePreset ?? "balanced");
+  const numericCap = typeof options.fpsCap === "number" && Number.isFinite(options.fpsCap) ? options.fpsCap : null;
+
+  if (options.lightningActive) {
+    const lightningTarget = profile.preset === "eco" ? 30 : 60;
+    return numericCap !== null ? Math.min(lightningTarget, numericCap) : lightningTarget;
+  }
   if (!options.windowFocused) return options.transitioning ? 15 : 4;
-  return 60;
+
+  const fastMotion = hasFastLayerMotion(u, state);
+  const isBackInBoth = options.kind === "back" && (options.layerMode ?? "both") === "both";
+  const isBackLayer = options.kind === "back";
+
+  const hasBackParticles = !isBackInBoth || profile.backParticleScaleInBoth > 0;
+  const backAutoTarget = !isBackInBoth && fastMotion
+    ? profile.frontFps
+    : fastMotion && hasBackParticles
+      ? profile.backFastFps
+      : profile.backSlowFps;
+
+  let target: number;
+  if (numericCap !== null) {
+    if (isBackInBoth && profile.preset !== "high") {
+      // Even with a higher explicit cap, keep `back` split-rated in `both` mode
+      // so glassmorphic chat bubbles are not re-blurred unnecessarily, without
+      // ever raising `back` above the active preset's own ceiling.
+      target = Math.min(numericCap, backAutoTarget);
+    } else if (!fastMotion && isBackLayer && numericCap > 30) {
+      target = 30;
+    } else {
+      target = numericCap;
+    }
+  } else if (isBackLayer) {
+    target = backAutoTarget;
+  } else {
+    target = profile.frontFps;
+  }
+
+  if (options.transitioning || options.parallaxActive) {
+    const smoothFloor = Math.min(30, numericCap ?? profile.frontFps);
+    target = Math.max(target, smoothFloor);
+  }
+
+  return clamp(Math.round(target), 4, 60);
 }
 
 /**
@@ -1199,10 +1412,11 @@ class SharedAtmosphereScheduler {
       this.rafId = window.requestAnimationFrame(this.onFrame);
       return;
     }
-    // Unfocused low-power mode: sleep on a timer before requesting VSync so
-    // background tabs do not wake JS at 60-144 Hz.
+    // Sleep on a timer before requesting VSync so low/split-rate targets
+    // (10-30 FPS, or unfocused 4 FPS) do not wake JS at 60-144 Hz.
     const intervalMs = 1000 / Math.max(1, targetFps);
-    const delayMs = Math.max(4, Math.floor(intervalMs - 12));
+    const leadMs = targetFps >= 25 ? 16 : 12;
+    const delayMs = Math.max(4, Math.floor(intervalMs - leadMs));
     this.sleepTimer = window.setTimeout(() => {
       this.sleepTimer = null;
       if (this.animated.size === 0 || this.rafId !== null) return;
@@ -1218,7 +1432,7 @@ class SharedAtmosphereScheduler {
         return;
       }
       const probe = () => {
-        if (this.animated.size === 0) return;
+        if (this.animated.size === 0 || !this.windowFocused) return;
         let sampleRoot: HTMLElement | null = null;
         for (const engine of activeEngines) {
           if (engine.isVisibleLayer()) {
@@ -1244,8 +1458,8 @@ class SharedAtmosphereScheduler {
       }
     };
 
-    // Off-rAF periodic probe (every 1.5s outside VSync) eliminates style recalc spikes during streaming
-    this.backdropTimer = window.setInterval(runProbe, 1500);
+    // Off-rAF periodic probe (every 3.5s outside VSync, focused only) avoids style recalc spikes
+    this.backdropTimer = window.setInterval(runProbe, 3500);
   }
 
   private stopBackdropProbe(): void {
@@ -1575,6 +1789,9 @@ export class AtmosphereEngine {
   private lastTickMs = 0;
   private nextFrameDeadlineMs = 0;
   private atmoFboDirty = true;
+  private cloudFboDirty = true;
+  private lastAtmoRenderMs = Number.NEGATIVE_INFINITY;
+  private lastCloudRenderMs = Number.NEGATIVE_INFINITY;
   private cachedClientW = 0;
   private cachedClientH = 0;
   private cachedFxProfileW = 0;
@@ -1639,6 +1856,7 @@ export class AtmosphereEngine {
       }
       this.dirty = true;
       this.atmoFboDirty = true;
+      this.cloudFboDirty = true;
       this.atmoPaletteDirty = true;
       this.cloudPaletteDirty = true;
       this.syncLoopState();
@@ -1661,6 +1879,7 @@ export class AtmosphereEngine {
         }
         this.dirty = true;
         this.atmoFboDirty = true;
+        this.cloudFboDirty = true;
         this.syncLoopState();
       });
       this.resizeObserver.observe(this.root);
@@ -1680,6 +1899,7 @@ export class AtmosphereEngine {
     if (focused) {
       this.dirty = true;
       this.atmoFboDirty = true;
+      this.cloudFboDirty = true;
       this.nextFrameDeadlineMs = 0;
       this.syncLoopState();
     }
@@ -1713,6 +1933,7 @@ export class AtmosphereEngine {
       this.targetUniforms = retarget;
     }
     this.atmoFboDirty = true;
+    this.cloudFboDirty = true;
     this.atmoPaletteDirty = true;
     this.cloudPaletteDirty = true;
     this.dirty = true;
@@ -1722,6 +1943,7 @@ export class AtmosphereEngine {
   notifyAtlasReady(): void {
     if (this.destroyed) return;
     this.dirty = true;
+    this.cloudFboDirty = true;
     this.syncLoopState();
   }
 
@@ -1768,8 +1990,10 @@ export class AtmosphereEngine {
     this.reducedMotion = options.reducedMotion;
     this.dirty = true;
     this.atmoFboDirty = true;
+    this.cloudFboDirty = true;
     this.atmoPaletteDirty = true;
     this.cloudPaletteDirty = true;
+    this.nextFrameDeadlineMs = 0;
 
     this.syncLoopState();
   }
@@ -1786,6 +2010,7 @@ export class AtmosphereEngine {
     }
     this.dirty = true;
     this.atmoFboDirty = true;
+    this.cloudFboDirty = true;
     this.nextFrameDeadlineMs = 0;
     this.syncLoopState();
   }
@@ -1826,6 +2051,9 @@ export class AtmosphereEngine {
     this.cloudFboW = 0;
     this.cloudFboH = 0;
     this.atmoFboDirty = true;
+    this.cloudFboDirty = true;
+    this.lastAtmoRenderMs = Number.NEGATIVE_INFINITY;
+    this.lastCloudRenderMs = Number.NEGATIVE_INFINITY;
     this.atmoPaletteDirty = true;
     this.cloudPaletteDirty = true;
     this.noiseTex = null;
@@ -1997,10 +2225,20 @@ export class AtmosphereEngine {
       return 0;
     }
 
+    const parallaxActive =
+      Boolean(this.prefs?.parallaxEnabled !== false && !this.reducedMotion && !this.paused) &&
+      (Math.abs(this.targetParallaxX - this.parallaxX) > 0.002 ||
+        Math.abs(this.targetParallaxY - this.parallaxY) > 0.002);
+
     const targetFps = resolveAtmosphereTargetFps(activeUniforms, this.state, {
       windowFocused: sharedScheduler.isWindowFocused(),
       lightningActive,
       transitioning,
+      kind: this.kind,
+      layerMode: this.prefs?.layerMode ?? "both",
+      performancePreset: this.prefs?.performancePreset ?? "balanced",
+      fpsCap: this.prefs?.fpsCap ?? "auto",
+      parallaxActive,
     });
 
     const paced = advanceFrameDeadline(nowMs, this.nextFrameDeadlineMs, targetFps, this.dirty);
@@ -2009,7 +2247,7 @@ export class AtmosphereEngine {
     }
     this.nextFrameDeadlineMs = paced.nextDeadlineMs;
 
-    const maxDt = targetFps <= 6 ? 0.3 : targetFps <= 20 ? 0.12 : 0.05;
+    const maxDt = targetFps <= 6 ? 0.35 : targetFps <= 15 ? 0.2 : targetFps <= 24 ? 0.12 : 0.06;
     const dt = this.lastTickMs > 0 ? clamp((nowMs - this.lastTickMs) / 1000, 0.001, maxDt) : 1 / 60;
     this.lastTickMs = nowMs;
     this.elapsedSeconds += dt;
@@ -2025,6 +2263,7 @@ export class AtmosphereEngine {
         progress,
       );
       this.atmoFboDirty = true;
+      this.cloudFboDirty = true;
       this.atmoPaletteDirty = true;
       this.cloudPaletteDirty = true;
       if (progress >= 1) {
@@ -2037,12 +2276,13 @@ export class AtmosphereEngine {
     if (this.lightningAge >= 0) {
       this.lightningAge += dt;
       this.atmoFboDirty = true;
+      this.cloudFboDirty = true;
       if (this.lightningAge > 0.68) {
         this.lightningAge = -1;
       }
     }
 
-    this.renderFrame(dt);
+    this.renderFrame(dt, nowMs);
 
     const nextUniforms = this.currentUniforms ?? this.targetUniforms;
     if (
@@ -2051,10 +2291,19 @@ export class AtmosphereEngine {
       (this.transitionDurationMs > 0 ||
         hasAtmosphereLayerContent(nextUniforms, this.state, this.lightningAge >= 0))
     ) {
+      const nextParallaxActive =
+        Boolean(this.prefs?.parallaxEnabled !== false && !this.reducedMotion && !this.paused) &&
+        (Math.abs(this.targetParallaxX - this.parallaxX) > 0.002 ||
+          Math.abs(this.targetParallaxY - this.parallaxY) > 0.002);
       return resolveAtmosphereTargetFps(nextUniforms, this.state, {
         windowFocused: sharedScheduler.isWindowFocused(),
         lightningActive: this.lightningAge >= 0,
         transitioning: this.transitionDurationMs > 0,
+        kind: this.kind,
+        layerMode: this.prefs?.layerMode ?? "both",
+        performancePreset: this.prefs?.performancePreset ?? "balanced",
+        fpsCap: this.prefs?.fpsCap ?? "auto",
+        parallaxActive: nextParallaxActive,
       });
     }
 
@@ -2138,10 +2387,10 @@ export class AtmosphereEngine {
       gl.bufferData(gl.ARRAY_BUFFER, this.snowInstData.byteLength, gl.STATIC_DRAW);
 
       gl.bindBuffer(gl.ARRAY_BUFFER, spriteInstBuffer);
-      gl.bufferData(gl.ARRAY_BUFFER, this.spriteInstData.byteLength, gl.DYNAMIC_DRAW);
+      gl.bufferData(gl.ARRAY_BUFFER, this.spriteInstData.byteLength, gl.STREAM_DRAW);
 
       gl.bindBuffer(gl.ARRAY_BUFFER, dynamicInstBuffer);
-      gl.bufferData(gl.ARRAY_BUFFER, this.dynamicInstData.byteLength, gl.DYNAMIC_DRAW);
+      gl.bufferData(gl.ARRAY_BUFFER, this.dynamicInstData.byteLength, gl.STREAM_DRAW);
 
       // Upload 256x256 seamless RGBA noise texture once
       const noiseTex = gl.createTexture();
@@ -2234,6 +2483,7 @@ export class AtmosphereEngine {
         "u_lightningFlash",
         "u_lightningX",
         "u_backdropDarken",
+        "u_fogQuality",
       ]);
 
       this.blitLocs = {
@@ -2311,6 +2561,7 @@ export class AtmosphereEngine {
 
       this.dynamicLocs = lookupUniforms(dynamicProgram, [
         "u_clientSize",
+        "u_noiseTex",
         "u_frontMask",
         "u_bgContrast",
       ]);
@@ -2349,6 +2600,8 @@ export class AtmosphereEngine {
       gl.uniform1i(this.snowLocs.u_spriteAtlas ?? null, 0);
       gl.useProgram(spriteProgram);
       gl.uniform1i(this.spriteLocs.u_spriteAtlas ?? null, 0);
+      gl.useProgram(dynamicProgram);
+      gl.uniform1i(this.dynamicLocs.u_noiseTex ?? null, 0);
 
       // Build VAOs once for single-call pass binding
       if (glInst.hasVao) {
@@ -2569,6 +2822,7 @@ export class AtmosphereEngine {
     this.cloudFboTex = res.tex;
     this.cloudFboW = targetW;
     this.cloudFboH = targetH;
+    if (res.recreated) this.cloudFboDirty = true;
     return true;
   }
 
@@ -2929,7 +3183,7 @@ export class AtmosphereEngine {
     this.uploadedSnowCount = activeCount;
   }
 
-  private renderFrame(dt: number): void {
+  private renderFrame(dt: number, nowMs = performance.now()): void {
     const u = this.currentUniforms;
     if (!u || !this.state) return;
 
@@ -2955,13 +3209,31 @@ export class AtmosphereEngine {
 
     const gl = this.gl;
     const glInst = this.glInst;
+    const perf = resolveAtmospherePerformanceProfile(this.prefs?.performancePreset ?? "balanced");
 
-    // `back` sits behind glassmorphic chat bubbles so a slightly leaner pixel cap (900k px, 1.0 DPR)
-    // lowers both WebGL fillrate and compositor backdrop-filter source bandwidth while keeping
-    // `front` razor-crisp (1.35M px, 1.2 DPR).
+    // Step smooth parallax damping once per rendered frame
+    const allowParallax = Boolean(this.prefs?.parallaxEnabled !== false && !this.reducedMotion && !this.paused);
+    const prevParallaxX = this.parallaxX;
+    const prevParallaxY = this.parallaxY;
+    if (allowParallax) {
+      const damp = clamp(dt * 4.8, 0.04, 0.25);
+      this.parallaxX += (this.targetParallaxX - this.parallaxX) * damp;
+      this.parallaxY += (this.targetParallaxY - this.parallaxY) * damp;
+      if (Math.abs(this.targetParallaxX - this.parallaxX) < 0.0005) this.parallaxX = this.targetParallaxX;
+      if (Math.abs(this.targetParallaxY - this.parallaxY) < 0.0005) this.parallaxY = this.targetParallaxY;
+    } else {
+      this.parallaxX *= 0.8;
+      this.parallaxY *= 0.8;
+      if (Math.abs(this.parallaxX) < 0.0005) this.parallaxX = 0;
+      if (Math.abs(this.parallaxY) < 0.0005) this.parallaxY = 0;
+    }
+    const parallaxMoved =
+      Math.abs(this.parallaxX - prevParallaxX) > 0.0004 ||
+      Math.abs(this.parallaxY - prevParallaxY) > 0.0004;
+
     const isBack = this.kind === "back";
-    const dpr = Math.min(window.devicePixelRatio || 1, isBack ? 1.0 : 1.2);
-    const maxMainPixels = isBack ? 900_000 : 1_350_000;
+    const dpr = Math.min(window.devicePixelRatio || 1, isBack ? perf.maxBackDpr : perf.maxFrontDpr);
+    const maxMainPixels = isBack ? perf.maxBackPixels : perf.maxFrontPixels;
     const mainBudget = Math.sqrt(maxMainPixels / Math.max(1, clientW * clientH));
     const effDpr = Math.min(dpr, mainBudget);
     const mainW = Math.max(1, Math.floor(clientW * effDpr));
@@ -2974,25 +3246,40 @@ export class AtmosphereEngine {
 
     const lightningFlicker = evaluateLightningFlicker(this.lightningAge);
     const frontMaskFlag = this.kind === "front" ? 1 : 0;
+    const isTransitioning = this.transitionDurationMs > 0;
 
-    // PASS 1: Volumetric sky / aurora / god-rays / noise-LUT fog into ~96k-px FBO at full 60 FPS
+    // PASS 1: Volumetric sky / aurora / god-rays / noise-LUT fog into cached offscreen FBO.
+    // Re-rendered only when dirty, during lightning/transitions, when parallax shifts, or at
+    // the throttled FBO cadence (0.5 FPS for static clear skies, 6-15 FPS for animated fog/aurora).
     let atmoFboReady = false;
     if (u.renderAtmosphereShader) {
-      const fboScale = Math.min(0.48, Math.sqrt(96_000 / Math.max(1, clientW * clientH)));
+      const fboScale = Math.min(0.48, Math.sqrt(perf.atmoFboMaxPixels / Math.max(1, clientW * clientH)));
       const fboW = Math.max(64, Math.floor(clientW * fboScale));
       const fboH = Math.max(64, Math.floor(clientH * fboScale));
       atmoFboReady = this.ensureAtmosphereFbo(gl, fboW, fboH);
 
       if (atmoFboReady && this.atmoFbo) {
-        gl.bindFramebuffer(gl.FRAMEBUFFER, this.atmoFbo);
-        gl.viewport(0, 0, fboW, fboH);
-        gl.disable(gl.BLEND);
-        this.drawAtmosphereFullscreen(gl, glInst, u, fboW, fboH, lightningFlicker, fxProfile);
-        this.atmoFboDirty = false;
+        const atmoAnimated = isAtmosphereTimeAnimated(u);
+        const atmoTargetFps = parallaxMoved
+          ? Math.max(perf.atmoFboFps, 20)
+          : atmoAnimated
+            ? perf.atmoFboFps
+            : 0.5;
+        const forceAtmo = this.atmoFboDirty || lightningFlicker > 0.005 || isTransitioning;
+        if (shouldRefreshOffscreenFbo(nowMs, this.lastAtmoRenderMs, atmoTargetFps, forceAtmo)) {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, this.atmoFbo);
+          gl.viewport(0, 0, fboW, fboH);
+          gl.disable(gl.BLEND);
+          this.drawAtmosphereFullscreen(gl, glInst, u, fboW, fboH, lightningFlicker, fxProfile, perf);
+          this.atmoFboDirty = false;
+          this.lastAtmoRenderMs = nowMs;
+        }
       }
     }
 
-    // PASS 2 (pre-pass): Render soft overlapping clouds into half-res top-band FBO (~17% main canvas area)
+    // PASS 2 (pre-pass): Render soft overlapping clouds into cached top-band FBO.
+    // Clouds drift slowly (~0.15 px/frame), so refreshing the FBO at 8-20 FPS cuts cloud
+    // overdraw by 3x-7x while intermediate frames blit the cached texture cleanly.
     const hasClouds =
       u.cloudOpacity > 0.005 &&
       u.isUnderground < 0.5 &&
@@ -3002,17 +3289,22 @@ export class AtmosphereEngine {
       if (dt > 0) {
         this.cloudWindAccum += u.windVelocityX * 0.0085 * dt;
       }
-      const cFboW = Math.max(64, Math.floor(mainW * 0.5));
-      const cFboH = Math.max(48, Math.floor(mainH * 0.5 * CLOUD_FBO_Y_SPAN));
+      const cFboW = Math.max(64, Math.floor(mainW * perf.cloudFboScale));
+      const cFboH = Math.max(48, Math.floor(mainH * perf.cloudFboScale * CLOUD_FBO_Y_SPAN));
       cloudFboReady = this.ensureCloudFbo(gl, cFboW, cFboH);
       if (cloudFboReady && this.cloudFbo) {
-        gl.bindFramebuffer(gl.FRAMEBUFFER, this.cloudFbo);
-        gl.viewport(0, 0, cFboW, cFboH);
-        gl.clearColor(0, 0, 0, 0);
-        gl.clear(gl.COLOR_BUFFER_BIT);
-        gl.enable(gl.BLEND);
-        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-        this.drawCloudsInstanced(gl, glInst, u, clientW, clientH, lightningFlicker, frontMaskFlag, fxProfile, CLOUD_FBO_Y_SPAN);
+        const forceCloud = this.cloudFboDirty || lightningFlicker > 0.005 || isTransitioning;
+        if (shouldRefreshOffscreenFbo(nowMs, this.lastCloudRenderMs, perf.cloudFboFps, forceCloud)) {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, this.cloudFbo);
+          gl.viewport(0, 0, cFboW, cFboH);
+          gl.clearColor(0, 0, 0, 0);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          gl.enable(gl.BLEND);
+          gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+          this.drawCloudsInstanced(gl, glInst, u, clientW, clientH, lightningFlicker, frontMaskFlag, fxProfile, CLOUD_FBO_Y_SPAN, perf);
+          this.cloudFboDirty = false;
+          this.lastCloudRenderMs = nowMs;
+        }
       }
     }
 
@@ -3020,7 +3312,7 @@ export class AtmosphereEngine {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, mainW, mainH);
 
-    // Blit Pass 1 with blending DISABLED (pure framebuffer write, skips 1.35M destination reads!)
+    // Blit Pass 1 with blending DISABLED (pure framebuffer write, skips destination reads)
     if (u.renderAtmosphereShader) {
       gl.disable(gl.BLEND);
       if (atmoFboReady && this.atmoFboTex && this.blitProgram) {
@@ -3028,7 +3320,7 @@ export class AtmosphereEngine {
       } else {
         gl.clearColor(0, 0, 0, 0);
         gl.clear(gl.COLOR_BUFFER_BIT);
-        this.drawAtmosphereFullscreen(gl, glInst, u, mainW, mainH, lightningFlicker, fxProfile);
+        this.drawAtmosphereFullscreen(gl, glInst, u, mainW, mainH, lightningFlicker, fxProfile, perf);
       }
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -3041,7 +3333,7 @@ export class AtmosphereEngine {
 
     // Pre-cloud celestial pass: GPU-animated stars + 1 dynamic lunar disc sit behind the cloud deck
     if (u.starOpacity > 0.005) {
-      this.drawStarsGpu(gl, glInst, u, clientW, clientH, frontMaskFlag, fxProfile);
+      this.drawStarsGpu(gl, glInst, u, clientW, clientH, frontMaskFlag, fxProfile, perf);
     }
     if (u.moonlightOpacity > 0.005) {
       this.dynamicInstanceCount = 0;
@@ -3056,12 +3348,12 @@ export class AtmosphereEngine {
       if (cloudFboReady && this.cloudFboTex && this.blitProgram) {
         this.drawBlit(gl, glInst, this.cloudFboTex, CLOUD_FBO_Y_SPAN);
       } else {
-        this.drawCloudsInstanced(gl, glInst, u, clientW, clientH, lightningFlicker, frontMaskFlag, fxProfile, 1.0);
+        this.drawCloudsInstanced(gl, glInst, u, clientW, clientH, lightningFlicker, frontMaskFlag, fxProfile, 1.0, perf);
       }
     }
 
     // PASS 3: Weather particles (GPU-resident rain & snow + compact instanced sprites + dynamic ripples/splashes/gusts)
-    this.renderWeatherParticles(gl, glInst, u, clientW, clientH, dt, lightningFlicker, frontMaskFlag, fxProfile);
+    this.renderWeatherParticles(gl, glInst, u, clientW, clientH, dt, lightningFlicker, frontMaskFlag, fxProfile, perf);
   }
 
   private drawBlit(
@@ -3099,6 +3391,7 @@ export class AtmosphereEngine {
     h: number,
     lightningFlicker: number,
     fxProfile: ViewportFxProfile,
+    perf: AtmospherePerformanceProfile,
   ): void {
     if (!this.atmoProgram || !this.quadBuffer || !this.noiseTex) return;
     gl.useProgram(this.atmoProgram);
@@ -3118,15 +3411,6 @@ export class AtmosphereEngine {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.noiseTex);
 
-    const allowParallax = Boolean(this.prefs?.parallaxEnabled !== false && !this.reducedMotion && !this.paused);
-    if (allowParallax) {
-      this.parallaxX += (this.targetParallaxX - this.parallaxX) * 0.08;
-      this.parallaxY += (this.targetParallaxY - this.parallaxY) * 0.08;
-    } else {
-      this.parallaxX *= 0.8;
-      this.parallaxY *= 0.8;
-    }
-
     const moonX = clamp(u.moonPosX, 0.14, 0.86);
     const moonY = clamp(u.moonPosY, 0.10, fxProfile.moonY + 0.14);
 
@@ -3138,6 +3422,7 @@ export class AtmosphereEngine {
     gl.uniform2f(loc.u_moonPos ?? null, moonX, moonY);
     gl.uniform2f(loc.u_sunPos ?? null, u.sunPosX, u.sunPosY);
     gl.uniform2f(loc.u_parallax ?? null, this.parallaxX, this.parallaxY);
+    gl.uniform1f(loc.u_fogQuality ?? null, perf.fogQuality);
 
     if (this.atmoPaletteDirty || this.atmoFboDirty) {
       gl.uniform4fv(loc.u_bgStart ?? null, u.bgStart);
@@ -3185,12 +3470,13 @@ export class AtmosphereEngine {
     frontMaskFlag: number,
     fxProfile: ViewportFxProfile,
     ySpan: number,
+    perf: AtmospherePerformanceProfile,
   ): void {
     if (!this.cloudProgram || !this.cloudInstBuffer || !this.cloudAtlasTex) return;
 
     const isBothFront = this.kind === "front" && this.prefs?.layerMode === "both";
     const poolCount = isBothFront ? Math.min(4, this.clouds.length) : this.clouds.length;
-    const activeCount = scaledPoolCount(poolCount, fxProfile.cloudCountScale, isBothFront ? 2 : 7);
+    const activeCount = scaledPoolCount(poolCount, fxProfile.cloudCountScale * perf.cloudScale, isBothFront ? 2 : 5);
     if (activeCount <= 0) return;
 
     this.syncCloudStaticBuffer(gl, activeCount, isBothFront);
@@ -3252,9 +3538,10 @@ export class AtmosphereEngine {
     clientH: number,
     frontMaskFlag: number,
     fxProfile: ViewportFxProfile,
+    perf: AtmospherePerformanceProfile,
   ): void {
     if (!this.starProgram || !this.starInstBuffer || !this.spriteAtlasTex) return;
-    const starCount = scaledPoolCount(this.stars.length, fxProfile.particleCountScale, 16);
+    const starCount = scaledPoolCount(this.stars.length, fxProfile.particleCountScale * perf.particleScale, 12);
     if (starCount <= 0) return;
 
     this.syncStarStaticBuffer(gl, starCount);
@@ -3296,9 +3583,10 @@ export class AtmosphereEngine {
     frontMaskFlag: number,
     fxProfile: ViewportFxProfile,
     isStorm: boolean,
+    densityScale: number,
   ): void {
-    if (!this.rainProgram || !this.rainInstBuffer) return;
-    const rainCount = scaledPoolCount(this.rainDrops.length, fxProfile.particleCountScale, 28);
+    if (!this.rainProgram || !this.rainInstBuffer || densityScale <= 0) return;
+    const rainCount = scaledPoolCount(this.rainDrops.length, fxProfile.particleCountScale * densityScale, 14);
     if (rainCount <= 0) return;
 
     this.syncRainStaticBuffer(gl, rainCount);
@@ -3358,9 +3646,10 @@ export class AtmosphereEngine {
     frontMaskFlag: number,
     fxProfile: ViewportFxProfile,
     isNight: boolean,
+    densityScale: number,
   ): void {
-    if (!this.snowProgram || !this.snowInstBuffer || !this.spriteAtlasTex) return;
-    const baseCount = scaledPoolCount(this.snowFlakes.length, fxProfile.particleCountScale, 24);
+    if (!this.snowProgram || !this.snowInstBuffer || !this.spriteAtlasTex || densityScale <= 0) return;
+    const baseCount = scaledPoolCount(this.snowFlakes.length, fxProfile.particleCountScale * densityScale, 12);
     const activeCount = this.reducedMotion ? Math.max(1, Math.floor(baseCount / 3)) : baseCount;
     if (activeCount <= 0) return;
 
@@ -3506,6 +3795,7 @@ export class AtmosphereEngine {
     }
 
     gl.bindBuffer(gl.ARRAY_BUFFER, this.spriteInstBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, this.spriteInstData.byteLength, gl.STREAM_DRAW);
     gl.bufferSubData(
       gl.ARRAY_BUFFER,
       0,
@@ -3547,11 +3837,17 @@ export class AtmosphereEngine {
     }
 
     gl.bindBuffer(gl.ARRAY_BUFFER, this.dynamicInstBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, this.dynamicInstData.byteLength, gl.STREAM_DRAW);
     gl.bufferSubData(
       gl.ARRAY_BUFFER,
       0,
       this.dynamicInstData.subarray(0, this.dynamicInstanceCount * DYNAMIC_INST_FLOATS),
     );
+
+    if (this.noiseTex) {
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.noiseTex);
+    }
 
     gl.uniform2f(this.dynamicLocs.u_clientSize ?? null, clientW, clientH);
     gl.uniform1f(this.dynamicLocs.u_frontMask ?? null, frontMaskFlag);
@@ -3633,11 +3929,14 @@ export class AtmosphereEngine {
     lightningFlicker: number,
     frontMaskFlag: number,
     fxProfile: ViewportFxProfile,
+    perf: AtmospherePerformanceProfile,
   ): void {
     if (!this.state) return;
     const condition: WeatherCondition = this.state.condition;
     const phenomenon: WeatherPhenomenon = this.state.phenomenon ?? "none";
     const exposure: WeatherExposure = this.state.exposure ?? "outdoor";
+    const isBackInBoth = this.kind === "back" && this.prefs?.layerMode === "both";
+    const particleBudgetScale = perf.particleScale * (isBackInBoth ? perf.backParticleScaleInBoth : 1);
 
     this.spriteInstanceCount = 0;
     this.dynamicInstanceCount = 0;
@@ -3645,6 +3944,7 @@ export class AtmosphereEngine {
     // 1. Subtle intermittent progressive wind-gust wisps (only during breezy/windy/storm/sandstorm weather)
     const windMag = Math.abs(u.windVelocityX);
     const showGusts =
+      particleBudgetScale > 0 &&
       !this.reducedMotion &&
       exposure !== "underground" &&
       exposure !== "indoor" &&
@@ -3695,12 +3995,23 @@ export class AtmosphereEngine {
     }
 
     // 2. GPU-resident raindrops + dynamic ripples & splashes
-    if (u.rainOpacity > 0.01 && u.rainDensity > 0.01 && exposure !== "underground") {
-      this.drawRainGpu(gl, glInst, u, clientW, clientH, dt, frontMaskFlag, fxProfile, condition === "storm");
+    if (particleBudgetScale > 0 && u.rainOpacity > 0.01 && u.rainDensity > 0.01 && exposure !== "underground") {
+      this.drawRainGpu(
+        gl,
+        glInst,
+        u,
+        clientW,
+        clientH,
+        dt,
+        frontMaskFlag,
+        fxProfile,
+        condition === "storm",
+        particleBudgetScale,
+      );
 
-      if (!this.reducedMotion) {
+      if (!this.reducedMotion && perf.enableImpactParticles) {
         const visibleDensity = u.rainDensity;
-        const rippleCount = scaledPoolCount(this.ripples.length, fxProfile.particleCountScale, 6);
+        const rippleCount = scaledPoolCount(this.ripples.length, fxProfile.particleCountScale * particleBudgetScale, 4);
         for (let k = 0; k < rippleCount; k += 1) {
           const rp = this.ripples[sampledPoolIndex(k, rippleCount, this.ripples.length)];
           if (rp.threshold > visibleDensity) continue;
@@ -3737,7 +4048,7 @@ export class AtmosphereEngine {
           );
         }
 
-        const splashCount = scaledPoolCount(this.splashes.length, fxProfile.particleCountScale, 6);
+        const splashCount = scaledPoolCount(this.splashes.length, fxProfile.particleCountScale * particleBudgetScale, 4);
         for (let k = 0; k < splashCount; k += 1) {
           const sp = this.splashes[sampledPoolIndex(k, splashCount, this.splashes.length)];
           if (sp.threshold > visibleDensity) continue;
@@ -3783,13 +4094,15 @@ export class AtmosphereEngine {
 
     // 3. Baked corner ice-fern frost sprites + GPU-resident bokeh & crystalline snowflakes
     if (u.snowOpacity > 0.01 && exposure !== "underground") {
-      const renderFrostCorners = this.kind === "back" || this.prefs?.layerMode !== "both";
+      const renderFrostCorners =
+        perf.enableFrostCorners && (this.kind === "back" || this.prefs?.layerMode !== "both");
       const frostAlpha = renderFrostCorners
         ? clamp(u.snowOpacity * (this.kind === "front" ? 0.34 : 0.40), 0, 0.46)
         : 0;
       if (frostAlpha > 0.02) {
-        const cornerW = fxProfile.frostCornerW;
-        const cornerH = fxProfile.frostCornerH;
+        const frostScale = perf.preset === "performance" ? 0.78 : 1;
+        const cornerW = fxProfile.frostCornerW * frostScale;
+        const cornerH = fxProfile.frostCornerH * frostScale;
         // 4 corners using 2 pre-baked ice-fern variants + UV flip flags (zero per-frame noise!)
         this.pushSpriteInstance(0.02, 0.02, cornerW, cornerH, 0, SPRITE_CELL.FROST_CORNER_A, 0, 0, 0.9, 0.96, 1.0, frostAlpha, 0.74, 0.86, 1.0);
         this.pushSpriteInstance(0.98, 0.02, cornerW, cornerH, 0, SPRITE_CELL.FROST_CORNER_B, 1, 0, 0.9, 0.96, 1.0, frostAlpha, 0.74, 0.86, 1.0);
@@ -3798,13 +4111,26 @@ export class AtmosphereEngine {
         this.flushSprites(gl, glInst, clientW, clientH, frontMaskFlag, u.backdropBoost);
       }
 
-      this.drawSnowGpu(gl, glInst, u, clientW, clientH, dt, frontMaskFlag, fxProfile, this.state.palette === "night");
+      if (particleBudgetScale > 0) {
+        this.drawSnowGpu(
+          gl,
+          glInst,
+          u,
+          clientW,
+          clientH,
+          dt,
+          frontMaskFlag,
+          fxProfile,
+          this.state.palette === "night",
+          particleBudgetScale,
+        );
+      }
     }
 
     // 4. Sunlit golden bokeh motes / bioluminescent cavern spores
-    if (u.moteOpacity > 0.008 && phenomenon === "none") {
+    if (particleBudgetScale > 0 && u.moteOpacity > 0.008 && phenomenon === "none") {
       const moteBaseCount = Math.min(34, this.phenomenonParticles.length);
-      const moteCount = scaledPoolCount(moteBaseCount, fxProfile.particleCountScale, 14);
+      const moteCount = scaledPoolCount(moteBaseCount, fxProfile.particleCountScale * particleBudgetScale, 8);
       const isCavern = u.isUnderground > 0.5;
       for (let k = 0; k < moteCount; k += 1) {
         const m = this.phenomenonParticles[sampledPoolIndex(k, moteCount, moteBaseCount)];
@@ -3839,8 +4165,8 @@ export class AtmosphereEngine {
     }
 
     // 4b. Rising translucent air bubbles when exposure === "underwater"
-    if (exposure === "underwater") {
-      const bubbleCount = scaledPoolCount(34, fxProfile.particleCountScale, 12);
+    if (particleBudgetScale > 0 && exposure === "underwater") {
+      const bubbleCount = scaledPoolCount(34, fxProfile.particleCountScale * particleBudgetScale, 8);
       const pxOff = this.parallaxX * 0.015;
       const pyOff = this.parallaxY * 0.012;
       for (let k = 0; k < bubbleCount; k += 1) {
@@ -3877,13 +4203,13 @@ export class AtmosphereEngine {
     }
 
     // 5. Phenomena sprites (blossoms, embers, fireflies, ashfall, sandstorm, autumn-leaves, meteor-shower, hail)
-    if (u.phenomenonOpacity > 0.01 && !SHADER_ONLY_PHENOMENA.has(phenomenon)) {
-      this.emitPhenomena(u, phenomenon, clientW, clientH, dt, fxProfile);
+    if (particleBudgetScale > 0 && u.phenomenonOpacity > 0.01 && !SHADER_ONLY_PHENOMENA.has(phenomenon)) {
+      this.emitPhenomena(u, phenomenon, clientW, clientH, dt, fxProfile, particleBudgetScale);
     }
 
     // 6. Refractive indoor / moving vehicle windowpane droplets + trailing wet rivulets
     if (u.windowDropletOpacity > 0.01 && (exposure === "indoor" || exposure === "vehicle")) {
-      this.emitWindowpane(u, clientH, dt, fxProfile, exposure === "vehicle");
+      this.emitWindowpane(u, clientH, dt, fxProfile, exposure === "vehicle", perf.particleScale);
     }
 
     // 7. Multi-pulse branching plasma lightning bolts
@@ -3927,8 +4253,9 @@ export class AtmosphereEngine {
     clientH: number,
     dt: number,
     fxProfile: ViewportFxProfile,
+    densityScale: number,
   ): void {
-    const activeCount = scaledPoolCount(this.phenomenonParticles.length, fxProfile.particleCountScale, 16);
+    const activeCount = scaledPoolCount(this.phenomenonParticles.length, fxProfile.particleCountScale * densityScale, 8);
     for (let k = 0; k < activeCount; k += 1) {
       const p = this.phenomenonParticles[sampledPoolIndex(k, activeCount, this.phenomenonParticles.length)];
 
@@ -4198,8 +4525,9 @@ export class AtmosphereEngine {
     dt: number,
     fxProfile: ViewportFxProfile,
     isVehicle = false,
+    densityScale = 1,
   ): void {
-    const activeCount = scaledPoolCount(this.windowDroplets.length, fxProfile.particleCountScale, 10);
+    const activeCount = scaledPoolCount(this.windowDroplets.length, fxProfile.particleCountScale * densityScale, 6);
     const pxOff = this.parallaxX * 0.018;
     const pyOff = this.parallaxY * 0.014;
     for (let k = 0; k < activeCount; k += 1) {

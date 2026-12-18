@@ -362,6 +362,7 @@ var WEATHER_LOCATION_MEMORY_VAR = "lumi_weather_location_memory_v1";
 var WEATHER_CUSTOM_TRACK_VAR = "lumi_weather_custom_track_v1";
 var WEATHER_CONDITIONS = ["clear", "cloudy", "rain", "storm", "snow", "fog"];
 var WEATHER_LAYERS = ["back", "front", "both"];
+var WEATHER_PERFORMANCE_PRESETS = ["high", "balanced", "performance", "eco"];
 var WEATHER_PALETTES = ["dawn", "day", "dusk", "night", "storm", "mist", "snow"];
 var WEATHER_EXPOSURES = [
   "outdoor",
@@ -433,6 +434,8 @@ var DEFAULT_PREFS = {
   effectsEnabled: true,
   lightningFlashEnabled: true,
   layerMode: "both",
+  performancePreset: "balanced",
+  fpsCap: "auto",
   intensity: 1,
   reducedMotion: "system",
   temperatureUnit: "fahrenheit",
@@ -850,10 +853,15 @@ function normalizePrefs(input) {
     y: clamp(parseNumeric(source.widgetPosition.y) ?? 96, 0, 5000)
   } : null;
   const layerMode = typeof source.layerMode === "string" && WEATHER_LAYERS.includes(source.layerMode) ? source.layerMode : DEFAULT_PREFS.layerMode;
+  const performancePreset = typeof source.performancePreset === "string" && WEATHER_PERFORMANCE_PRESETS.includes(source.performancePreset) ? source.performancePreset : DEFAULT_PREFS.performancePreset ?? "balanced";
+  const rawFpsCap = source.fpsCap === "auto" ? "auto" : parseNumeric(source.fpsCap);
+  const fpsCap = rawFpsCap === "auto" || rawFpsCap === 60 || rawFpsCap === 30 || rawFpsCap === 20 || rawFpsCap === 15 ? rawFpsCap : DEFAULT_PREFS.fpsCap ?? "auto";
   return {
     effectsEnabled: typeof source.effectsEnabled === "boolean" ? source.effectsEnabled : DEFAULT_PREFS.effectsEnabled,
     lightningFlashEnabled: typeof source.lightningFlashEnabled === "boolean" ? source.lightningFlashEnabled : DEFAULT_PREFS.lightningFlashEnabled,
     layerMode,
+    performancePreset,
+    fpsCap,
     intensity: clamp(parseNumeric(source.intensity) ?? DEFAULT_PREFS.intensity, 0.25, 1.5),
     reducedMotion: normalizeReducedMotion(source.reducedMotion, DEFAULT_PREFS.reducedMotion),
     temperatureUnit: normalizeTemperatureUnit(source.temperatureUnit, DEFAULT_PREFS.temperatureUnit),

@@ -1397,7 +1397,8 @@ function applySceneState(
     starOpacity: tokens.starOpacity * (isFront ? (isBoth ? 0.4 : 0.78) : 1),
     moonlightOpacity: tokens.moonlightOpacity * (isFront ? (isBoth ? 0.22 : 0.65) : 1),
     auroraOpacity: tokens.auroraOpacity * (isFront ? (isBoth ? 0.25 : 0.75) : 1),
-    windowDropletOpacity: tokens.windowDropletOpacity * (isFront ? 1 : (isBoth ? 0.35 : 0.9)),
+    // In `both` mode, `front` owns glass/windowpane droplets so `back` does not draw duplicate droplets behind chat.
+    windowDropletOpacity: tokens.windowDropletOpacity * (isFront ? 1 : (isBoth ? 0 : 0.9)),
     phenomenonOpacity: tokens.phenomenonOpacity * (isFront ? 0.95 : 0.85),
   };
 
@@ -1682,14 +1683,12 @@ export function setup(ctx: SpindleFrontendContext) {
         frontFx.host.isConnected &&
         frontFx.root.parentElement === frontFx.host
       ) {
+        const backParent = backFx.host.parentElement;
+        const frontParent = frontFx.host.parentElement;
         let relevant = false;
         for (let i = 0; i < records.length; i += 1) {
-          const record = records[i];
-          const target = record.target as Node;
-          if (backFx.root.contains(target) || frontFx.root.contains(target) || hud?.root.contains(target)) {
-            continue;
-          }
-          if (target === document.body || target === backFx.host.parentElement || target === frontFx.host.parentElement) {
+          const target = records[i].target as Node;
+          if (target === document.body || target === backParent || target === frontParent) {
             relevant = true;
             break;
           }
@@ -2029,6 +2028,9 @@ export function setup(ctx: SpindleFrontendContext) {
   let pointerNormX = 0;
   let pointerNormY = 0;
   let scrollNormY = 0;
+  let lastPointerPushMs = 0;
+  let pendingScrollTarget: HTMLElement | null = null;
+  let scrollParallaxRafId: number | null = null;
   const pushParallax = () => {
     if (currentPrefs.parallaxEnabled === false || getReducedMotion() || currentPrefs.pauseEffects) {
       setAtmosphereParallax(0, 0);
@@ -2038,6 +2040,10 @@ export function setup(ctx: SpindleFrontendContext) {
   };
   const onPointerMove = (event: PointerEvent) => {
     if (event.pointerType === "touch") return;
+    if (currentPrefs.parallaxEnabled === false || getReducedMotion() || currentPrefs.pauseEffects) return;
+    const now = performance.now();
+    if (now - lastPointerPushMs < 32) return;
+    lastPointerPushMs = now;
     const w = Math.max(1, window.innerWidth);
     const h = Math.max(1, window.innerHeight);
     pointerNormX = clamp((event.clientX / w - 0.5) * 2, -1, 1);
@@ -2045,14 +2051,23 @@ export function setup(ctx: SpindleFrontendContext) {
     pushParallax();
   };
   const onScrollParallax = (event: Event) => {
+    if (currentPrefs.parallaxEnabled === false || getReducedMotion() || currentPrefs.pauseEffects) return;
     const target = event.target as HTMLElement | Document | null;
     if (!target || target === document) return;
     const el = target as HTMLElement;
     if (typeof el.scrollTop !== "number" || typeof el.scrollHeight !== "number") return;
-    const maxScroll = Math.max(1, el.scrollHeight - el.clientHeight);
-    if (maxScroll < 80) return;
-    scrollNormY = clamp((el.scrollTop / maxScroll - 0.5) * 2, -1, 1);
-    pushParallax();
+    pendingScrollTarget = el;
+    if (scrollParallaxRafId !== null) return;
+    scrollParallaxRafId = window.requestAnimationFrame(() => {
+      scrollParallaxRafId = null;
+      const scrollEl = pendingScrollTarget;
+      pendingScrollTarget = null;
+      if (!scrollEl || !scrollEl.isConnected) return;
+      const maxScroll = Math.max(1, scrollEl.scrollHeight - scrollEl.clientHeight);
+      if (maxScroll < 80) return;
+      scrollNormY = clamp((scrollEl.scrollTop / maxScroll - 0.5) * 2, -1, 1);
+      pushParallax();
+    });
   };
   window.addEventListener("pointermove", onPointerMove, { passive: true });
   document.addEventListener("scroll", onScrollParallax, { passive: true, capture: true });
@@ -2093,6 +2108,11 @@ export function setup(ctx: SpindleFrontendContext) {
   });
 
   cleanups.push(() => {
+    if (scrollParallaxRafId !== null) {
+      window.cancelAnimationFrame(scrollParallaxRafId);
+      scrollParallaxRafId = null;
+    }
+    pendingScrollTarget = null;
     window.removeEventListener("pointermove", onPointerMove);
     document.removeEventListener("scroll", onScrollParallax, true);
     document.removeEventListener("play", onMediaPlay, true);

@@ -53,7 +53,6 @@ export const WEATHER_HUD_CSS = `${STUDIO_DRAWER_CSS}
   border-radius: 20px;
   color: #f5f8ff;
   overflow: hidden;
-  backdrop-filter: blur(18px) saturate(132%);
   background:
     var(--weather-hud-phenomenon-overlay, linear-gradient(transparent, transparent)),
     radial-gradient(circle at 84% 16%, var(--weather-hud-aura-primary), transparent 30%),

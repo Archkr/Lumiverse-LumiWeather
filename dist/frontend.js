@@ -118,6 +118,7 @@ var ATMOSPHERE_FRAGMENT_SHADER = `
   uniform float u_lightningFlash;
   uniform float u_lightningX;
   uniform float u_backdropDarken;
+  uniform float u_fogQuality;
 
   float sq(float x) {
     return x * x;
@@ -362,10 +363,26 @@ var ATMOSPHERE_FRAGMENT_SHADER = `
       float speed = (0.036 + u_isSandstorm * 0.085) * u_windX;
       vec2 flow = vec2(speed * u_time, -0.012 * u_time);
 
-      // 9 hardware-filtered texture lookups replace 44 procedural hash21 calls
-      vec2 q = fbm2Vec(p * 1.65 - flow * 0.72);
-      float farBank = fbm3(p * 1.35 + q * 0.85 - flow * 0.55);
-      float nearBank = fbm4(p * 2.65 + q * 1.25 - flow * 1.15);
+      // Adaptive FBM detail based on u_fogQuality:
+      // 1.0 (High): 9 taps (fbm2Vec + fbm3 + fbm4)
+      // 0.5 (Balanced): 6 taps (sampleNoise2 + fbm2Vec + fbm3)
+      // 0.0 (Performance/Eco): 3 taps (sampleNoise2 + dual-channel fbm2Vec)
+      float farBank;
+      float nearBank;
+      if (u_fogQuality > 0.75) {
+        vec2 q = fbm2Vec(p * 1.65 - flow * 0.72);
+        farBank = fbm3(p * 1.35 + q * 0.85 - flow * 0.55);
+        nearBank = fbm4(p * 2.65 + q * 1.25 - flow * 1.15);
+      } else if (u_fogQuality > 0.25) {
+        vec2 q = sampleNoise2(p * 1.65 - flow * 0.72);
+        farBank = fbm2Vec(p * 1.35 + q * 0.85 - flow * 0.55).x;
+        nearBank = fbm3(p * 2.65 + q * 1.25 - flow * 1.15);
+      } else {
+        vec2 q = sampleNoise2(p * 1.65 - flow * 0.72);
+        vec2 banks = fbm2Vec(p * 2.15 + q * 1.05 - flow * 0.90);
+        farBank = banks.x;
+        nearBank = banks.y;
+      }
 
       float fFar = smoothstep(0.30, 0.82, farBank);
       float fNear = smoothstep(0.36, 0.84, nearBank);
@@ -430,8 +447,10 @@ var ATMOSPHERE_FRAGMENT_SHADER = `
       composePremul(outRgb, outA, boltSkyTint, flashAmt, 0.78);
     }
 
-    float dither = (texture2D(u_noiseTex, gl_FragCoord.xy / 256.0).b - 0.5) / 255.0;
-    outRgb = max(vec3(0.0), outRgb + dither * clamp(outA, 0.0, 1.0));
+    if (u_fogQuality > 0.25) {
+      float dither = (texture2D(u_noiseTex, gl_FragCoord.xy / 256.0).b - 0.5) / 255.0;
+      outRgb = max(vec3(0.0), outRgb + dither * clamp(outA, 0.0, 1.0));
+    }
     gl_FragColor = vec4(outRgb, clamp(outA, 0.0, 0.97));
   }
 `;
@@ -817,14 +836,16 @@ var RAIN_FRAGMENT_SHADER = `
   void main() {
     float px = v_uv.x * 2.0 - 1.0;
     float t = v_uv.y;
-    float headBulge = 1.0 + 0.42 * exp(-sq((t - 0.94) * 14.0));
+    float headBell = max(0.0, 1.0 - sq((t - 0.94) * 9.5));
+    float headBulge = 1.0 + 0.42 * headBell * headBell;
     float xDist = abs(px) / headBulge;
 
     float bodyProfile = smoothstep(0.54, 0.08, xDist);
-    float outerGlow = exp(-xDist * xDist * 3.4) * 0.34 * smoothstep(0.0, 0.35, t);
+    float glowBell = max(0.0, 1.0 - xDist * xDist * 1.15);
+    float outerGlow = glowBell * glowBell * 0.34 * smoothstep(0.0, 0.35, t);
     float contrastRim = smoothstep(0.96, 0.44, xDist) * (1.0 - bodyProfile) * u_bgContrast * 0.42;
 
-    float longAlpha = smoothstep(0.0, 0.16, t) * pow(max(0.0001, t), 0.85) * smoothstep(1.0, 0.955, t);
+    float longAlpha = smoothstep(0.0, 0.16, t) * (t * (1.14 - 0.14 * t)) * smoothstep(1.0, 0.955, t);
     float headSpec = smoothstep(0.76, 0.96, t);
 
     vec3 streakCol = mix(v_colorA.rgb, v_colorB.rgb, smoothstep(0.22, 0.82, t));
@@ -1016,28 +1037,25 @@ var PARTICLE_FRAGMENT_SHADER = `
   varying vec4 v_colorA;
   varying vec4 v_colorB;
 
+  uniform sampler2D u_noiseTex;
   uniform float u_frontMask;
   uniform float u_bgContrast;
-
-  float hash21(vec2 p) {
-    p = fract(p * vec2(127.1, 311.7));
-    p += dot(p, p + 34.23);
-    return fract(p.x * p.y);
-  }
 
   float sq(float x) {
     return x * x;
   }
 
-  float noise2(vec2 p) {
+  float fastExpNeg(float x) {
+    float t = max(0.0, 1.0 - x * 0.25);
+    t *= t;
+    return t * t;
+  }
+
+  float sampleMariaNoise(vec2 p) {
     vec2 i = floor(p);
     vec2 f = fract(p);
     vec2 u = f * f * (3.0 - 2.0 * f);
-    return mix(
-      mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
-      mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
-      u.y
-    );
+    return texture2D(u_noiseTex, (i + u + 0.5) / 256.0).r;
   }
 
   void main() {
@@ -1066,8 +1084,8 @@ var PARTICLE_FRAGMENT_SHADER = `
         float ndotl = dot(vec3(np.x, -np.y, z), lightDir);
         float lit = smoothstep(-0.07, 0.14, ndotl);
 
-        float maria1 = noise2(np * 2.4 + vec2(1.7, 3.1));
-        float maria2 = noise2(np * 5.2 - vec2(0.8, 2.4));
+        float maria1 = sampleMariaNoise(np * 2.4 + vec2(1.7, 3.1));
+        float maria2 = sampleMariaNoise(np * 5.2 - vec2(0.8, 2.4));
         float surfaceAlbedo = 0.84 + 0.16 * smoothstep(0.32, 0.74, maria1 * 0.68 + maria2 * 0.32);
         float limb = 0.86 + 0.14 * z;
 
@@ -1089,9 +1107,9 @@ var PARTICLE_FRAGMENT_SHADER = `
       float r = length(p);
       if (r >= 1.0) discard;
       float ringR = 0.42 + v_param * 0.46;
-      float ring1 = exp(-sq((r - ringR) * 11.5));
-      float ring2 = exp(-sq((r - ringR * 0.64) * 13.0)) * 0.42;
-      float glow = exp(-sq((r - ringR) * 4.5)) * 0.26;
+      float ring1 = fastExpNeg(sq((r - ringR) * 11.5));
+      float ring2 = fastExpNeg(sq((r - ringR * 0.64) * 13.0)) * 0.42;
+      float glow = fastExpNeg(sq((r - ringR) * 4.5)) * 0.26;
       float specArc = 0.72 + 0.28 * abs(p.y / max(0.05, r));
       col = mix(v_colorA.rgb, v_colorB.rgb, clamp(ring1 + specArc * 0.3, 0.0, 1.0));
       alpha = clamp((ring1 + ring2 + glow) * smoothstep(1.0, 0.84, r), 0.0, 1.0) * v_colorA.a;
@@ -1101,15 +1119,15 @@ var PARTICLE_FRAGMENT_SHADER = `
       float lift = sin(clamp(v_param / 0.65, 0.0, 1.0) * 3.14159);
       vec2 arcP = vec2(p.x * 1.15, (p.y - 0.42) * 2.2);
       float arcR = length(arcP);
-      float crownArc = exp(-sq((arcR - (0.45 + v_param * 0.35)) * 8.5)) * smoothstep(0.45, 0.05, p.y);
+      float crownArc = fastExpNeg(sq((arcR - (0.45 + v_param * 0.35)) * 8.5)) * smoothstep(0.45, 0.05, p.y);
 
       float spread = 0.25 + v_param * 0.48;
       vec2 dLeft = p - vec2(-spread, 0.35 - lift * 0.78);
       vec2 dMid = p - vec2(0.0, 0.22 - lift * 1.05);
       vec2 dRight = p - vec2(spread, 0.38 - lift * 0.72);
-      float drops = exp(-dot(dLeft, dLeft) * 46.0)
-                  + exp(-dot(dMid, dMid) * 42.0)
-                  + exp(-dot(dRight, dRight) * 46.0);
+      float drops = fastExpNeg(dot(dLeft, dLeft) * 46.0)
+                  + fastExpNeg(dot(dMid, dMid) * 42.0)
+                  + fastExpNeg(dot(dRight, dRight) * 46.0);
 
       float total = clamp(crownArc * 0.78 + drops, 0.0, 1.0);
       col = mix(v_colorA.rgb, vec3(1.0), clamp(drops, 0.0, 1.0));
@@ -1134,8 +1152,8 @@ var PARTICLE_FRAGMENT_SHADER = `
 
       // Razor-fine filament that tapers to zero at both tip and tail
       float taper = smoothstep(0.0, 0.22, xAlong) * smoothstep(1.0, 0.78, xAlong);
-      float filament = exp(-distY * distY * mix(64.0, 34.0, taper));
-      float wisp = exp(-distY * distY * 10.0) * 0.20;
+      float filament = fastExpNeg(distY * distY * mix(64.0, 34.0, taper));
+      float wisp = fastExpNeg(distY * distY * 10.0) * 0.20;
 
       float env = sin(prog * 3.14159);
       col = mix(v_colorB.rgb, v_colorA.rgb, filament);
@@ -1646,6 +1664,8 @@ var DEFAULT_PREFS = {
   effectsEnabled: true,
   lightningFlashEnabled: true,
   layerMode: "both",
+  performancePreset: "balanced",
+  fpsCap: "auto",
   intensity: 1,
   reducedMotion: "system",
   temperatureUnit: "fahrenheit",
@@ -2491,6 +2511,9 @@ function measureHostBackgroundOpacity(root) {
       const candidate = fixedLayers[i];
       if (!(candidate instanceof HTMLElement))
         continue;
+      if (candidate.tagName !== "VIDEO" && !candidate.style.backgroundImage && !/wallpaper|backdrop|background/i.test(candidate.className)) {
+        continue;
+      }
       const style = window.getComputedStyle(candidate);
       if (style.position === "fixed" && style.zIndex === "0") {
         inspectLayer(candidate);
@@ -2512,6 +2535,8 @@ function resolveAtmosphereUniformTarget(state, tokens, prefs, kind, backdropBoos
   const phenomenon = state.phenomenon ?? "none";
   const isFront = kind === "front";
   const isBoth = prefs.layerMode === "both";
+  const preset = prefs.performancePreset ?? "balanced";
+  const perf = resolveAtmospherePerformanceProfile(preset);
   const windSpeed = resolveWindSpeedScalar(state.wind);
   const windDirSign = rainVector.driftDirection === 0 ? 0.35 : rainVector.driftDirection;
   const windVelocityX = windSpeed * windDirSign * (exposure === "indoor" ? 0.35 : exposure === "underground" || exposure === "underwater" ? 0.15 : exposure === "vehicle" ? 1.65 : 1);
@@ -2609,13 +2634,13 @@ function resolveAtmosphereUniformTarget(state, tokens, prefs, kind, backdropBoos
     skyOpacity: isFront && isBoth ? 0 : clamp(tokens.skyOpacity + skyOpacityLift, 0, 0.72),
     glowOpacity: isFront && isBoth ? 0 : clamp(tokens.glowOpacity + glowOpacityLift, 0, 0.85),
     beamOpacity: isFront && isBoth ? 0 : clamp(tokens.beamOpacity + beamOpacityLift, 0, 0.78),
-    cloudOpacity: isFront && isBoth ? tokens.cloudOpacity >= 0.08 ? boostedCloudOpacity * 0.26 : 0 : boostedCloudOpacity,
+    cloudOpacity: isFront && isBoth ? 0 : boostedCloudOpacity,
     horizonOpacity: isFront && isBoth ? 0 : clamp(tokens.horizonOpacity + horizonOpacityLift, 0, 0.75),
     mistOpacity: isFront && isBoth ? tokens.mistOpacity * 0.32 : clamp(tokens.mistOpacity + mistOpacityLift, 0, 0.75),
     fogOpacity: isFront && isBoth ? tokens.fogOpacity * 0.28 : clamp(tokens.fogOpacity + fogOpacityLift, 0, 0.92),
     rainOpacity: clamp(tokens.rainOpacity * (1 + 0.24 * safeBackdropBoost), 0, 1.4),
     snowOpacity: clamp(tokens.snowOpacity * particleBoost, 0, 1.25),
-    moteOpacity: isFront && isBoth ? tokens.moteOpacity * 0.48 * particleBoost : tokens.moteOpacity * particleBoost,
+    moteOpacity: isFront && isBoth ? preset === "high" ? tokens.moteOpacity * 0.48 * particleBoost : 0 : isBoth && perf.backParticleScaleInBoth <= 0 ? 0 : tokens.moteOpacity * particleBoost,
     starOpacity: isFront && isBoth ? 0 : clamp(tokens.starOpacity * particleBoost, 0, 1.25),
     moonlightOpacity: isFront && isBoth ? 0 : clamp(tokens.moonlightOpacity * (1 + 0.18 * safeBackdropBoost), 0, 1.1),
     auroraOpacity: isFront && isBoth ? 0 : clamp(tokens.auroraOpacity * (1 + 0.24 * safeBackdropBoost), 0, 1.25),
@@ -2923,6 +2948,134 @@ function bakeCloudAtlasPixels(src, width, height, cols = ATLAS_COLS, rows = ATLA
   }
   return out;
 }
+var PERFORMANCE_PROFILES = {
+  high: {
+    preset: "high",
+    maxBackPixels: 900000,
+    maxFrontPixels: 1350000,
+    maxBackDpr: 1,
+    maxFrontDpr: 1.2,
+    atmoFboMaxPixels: 96000,
+    cloudFboScale: 0.5,
+    atmoFboFps: 15,
+    cloudFboFps: 20,
+    frontFps: 60,
+    backFastFps: 60,
+    backSlowFps: 30,
+    particleScale: 1,
+    backParticleScaleInBoth: 1,
+    cloudScale: 1,
+    fogQuality: 1,
+    enableFrostCorners: true,
+    enableImpactParticles: true
+  },
+  balanced: {
+    preset: "balanced",
+    maxBackPixels: 540000,
+    maxFrontPixels: 820000,
+    maxBackDpr: 0.9,
+    maxFrontDpr: 1,
+    atmoFboMaxPixels: 64000,
+    cloudFboScale: 0.42,
+    atmoFboFps: 12,
+    cloudFboFps: 15,
+    frontFps: 30,
+    backFastFps: 20,
+    backSlowFps: 15,
+    particleScale: 0.78,
+    backParticleScaleInBoth: 0.55,
+    cloudScale: 0.78,
+    fogQuality: 0.5,
+    enableFrostCorners: true,
+    enableImpactParticles: true
+  },
+  performance: {
+    preset: "performance",
+    maxBackPixels: 360000,
+    maxFrontPixels: 540000,
+    maxBackDpr: 0.75,
+    maxFrontDpr: 0.85,
+    atmoFboMaxPixels: 42000,
+    cloudFboScale: 0.35,
+    atmoFboFps: 10,
+    cloudFboFps: 12,
+    frontFps: 30,
+    backFastFps: 15,
+    backSlowFps: 10,
+    particleScale: 0.55,
+    backParticleScaleInBoth: 0.25,
+    cloudScale: 0.62,
+    fogQuality: 0,
+    enableFrostCorners: true,
+    enableImpactParticles: true
+  },
+  eco: {
+    preset: "eco",
+    maxBackPixels: 220000,
+    maxFrontPixels: 360000,
+    maxBackDpr: 0.6,
+    maxFrontDpr: 0.7,
+    atmoFboMaxPixels: 28000,
+    cloudFboScale: 0.3,
+    atmoFboFps: 6,
+    cloudFboFps: 8,
+    frontFps: 20,
+    backFastFps: 10,
+    backSlowFps: 6,
+    particleScale: 0.38,
+    backParticleScaleInBoth: 0,
+    cloudScale: 0.45,
+    fogQuality: 0,
+    enableFrostCorners: false,
+    enableImpactParticles: false
+  }
+};
+function resolveAtmospherePerformanceProfile(preset = "balanced") {
+  return PERFORMANCE_PROFILES[preset] ?? PERFORMANCE_PROFILES.balanced;
+}
+function shouldRefreshOffscreenFbo(nowMs, lastRenderMs, targetFps, forceDirty) {
+  if (forceDirty || !Number.isFinite(lastRenderMs))
+    return true;
+  const intervalMs = 1000 / Math.max(0.25, targetFps);
+  return nowMs - lastRenderMs >= intervalMs - 1.5;
+}
+function isAtmosphereTimeAnimated(u) {
+  if (Math.max(u.fogOpacity, u.mistOpacity * 0.78) > 0.045)
+    return true;
+  if (u.auroraOpacity > 0.004)
+    return true;
+  if (u.beamOpacity > 0.06)
+    return true;
+  if (u.isUnderwater > 0.5)
+    return true;
+  if (u.heatHaze > 0.01)
+    return true;
+  if (u.indoorWarmth > 0.01)
+    return true;
+  if (u.isVehicle > 0.5)
+    return true;
+  if (u.eclipseStrength > 0.01)
+    return true;
+  return false;
+}
+function hasFastLayerMotion(u, state) {
+  const phenomenon = state.phenomenon ?? "none";
+  const exposure = state.exposure ?? "outdoor";
+  if (u.rainOpacity > 0.01 && u.rainDensity > 0.01 && u.isUnderground < 0.5 && u.isUnderwater < 0.5)
+    return true;
+  if (u.snowOpacity > 0.01 && u.isUnderground < 0.5 && u.isUnderwater < 0.5)
+    return true;
+  if (exposure === "underwater")
+    return true;
+  if (u.phenomenonOpacity > 0.01 && !SHADER_ONLY_PHENOMENA.has(phenomenon))
+    return true;
+  if (u.windowDropletOpacity > 0.01 && (exposure === "indoor" || exposure === "vehicle"))
+    return true;
+  if (exposure !== "underground" && exposure !== "indoor" && exposure !== "vehicle" && (state.condition === "storm" || phenomenon === "sandstorm" || Math.abs(u.windVelocityX) >= 0.95)) {
+    return true;
+  }
+  return false;
+}
 var SHADER_ONLY_PHENOMENA = new Set([
   "none",
   "aurora",
@@ -2960,12 +3113,39 @@ function hasAtmosphereLayerContent(u, state, lightningActive) {
   }
   return false;
 }
-function resolveAtmosphereTargetFps(_u, _state, options) {
-  if (options.lightningActive)
-    return 60;
+function resolveAtmosphereTargetFps(u, state, options) {
+  const profile = resolveAtmospherePerformanceProfile(options.performancePreset ?? "balanced");
+  const numericCap = typeof options.fpsCap === "number" && Number.isFinite(options.fpsCap) ? options.fpsCap : null;
+  if (options.lightningActive) {
+    const lightningTarget = profile.preset === "eco" ? 30 : 60;
+    return numericCap !== null ? Math.min(lightningTarget, numericCap) : lightningTarget;
+  }
   if (!options.windowFocused)
     return options.transitioning ? 15 : 4;
-  return 60;
+  const fastMotion = hasFastLayerMotion(u, state);
+  const isBackInBoth = options.kind === "back" && (options.layerMode ?? "both") === "both";
+  const isBackLayer = options.kind === "back";
+  const hasBackParticles = !isBackInBoth || profile.backParticleScaleInBoth > 0;
+  const backAutoTarget = !isBackInBoth && fastMotion ? profile.frontFps : fastMotion && hasBackParticles ? profile.backFastFps : profile.backSlowFps;
+  let target;
+  if (numericCap !== null) {
+    if (isBackInBoth && profile.preset !== "high") {
+      target = Math.min(numericCap, backAutoTarget);
+    } else if (!fastMotion && isBackLayer && numericCap > 30) {
+      target = 30;
+    } else {
+      target = numericCap;
+    }
+  } else if (isBackLayer) {
+    target = backAutoTarget;
+  } else {
+    target = profile.frontFps;
+  }
+  if (options.transitioning || options.parallaxActive) {
+    const smoothFloor = Math.min(30, numericCap ?? profile.frontFps);
+    target = Math.max(target, smoothFloor);
+  }
+  return clamp(Math.round(target), 4, 60);
 }
 function advanceFrameDeadline(nowMs, nextDeadlineMs, targetFps, forceDirty) {
   const intervalMs = 1000 / Math.max(1, targetFps);
@@ -3160,7 +3340,8 @@ class SharedAtmosphereScheduler {
       return;
     }
     const intervalMs = 1000 / Math.max(1, targetFps);
-    const delayMs = Math.max(4, Math.floor(intervalMs - 12));
+    const leadMs = targetFps >= 25 ? 16 : 12;
+    const delayMs = Math.max(4, Math.floor(intervalMs - leadMs));
     this.sleepTimer = window.setTimeout(() => {
       this.sleepTimer = null;
       if (this.animated.size === 0 || this.rafId !== null)
@@ -3177,7 +3358,7 @@ class SharedAtmosphereScheduler {
         return;
       }
       const probe = () => {
-        if (this.animated.size === 0)
+        if (this.animated.size === 0 || !this.windowFocused)
           return;
         let sampleRoot = null;
         for (const engine of activeEngines) {
@@ -3201,7 +3382,7 @@ class SharedAtmosphereScheduler {
         probe();
       }
     };
-    this.backdropTimer = window.setInterval(runProbe, 1500);
+    this.backdropTimer = window.setInterval(runProbe, 3500);
   }
   stopBackdropProbe() {
     if (this.backdropTimer !== null && typeof window !== "undefined") {
@@ -3396,6 +3577,9 @@ class AtmosphereEngine {
   lastTickMs = 0;
   nextFrameDeadlineMs = 0;
   atmoFboDirty = true;
+  cloudFboDirty = true;
+  lastAtmoRenderMs = Number.NEGATIVE_INFINITY;
+  lastCloudRenderMs = Number.NEGATIVE_INFINITY;
   cachedClientW = 0;
   cachedClientH = 0;
   cachedFxProfileW = 0;
@@ -3454,6 +3638,7 @@ class AtmosphereEngine {
       }
       this.dirty = true;
       this.atmoFboDirty = true;
+      this.cloudFboDirty = true;
       this.atmoPaletteDirty = true;
       this.cloudPaletteDirty = true;
       this.syncLoopState();
@@ -3475,6 +3660,7 @@ class AtmosphereEngine {
         }
         this.dirty = true;
         this.atmoFboDirty = true;
+        this.cloudFboDirty = true;
         this.syncLoopState();
       });
       this.resizeObserver.observe(this.root);
@@ -3492,6 +3678,7 @@ class AtmosphereEngine {
     if (focused) {
       this.dirty = true;
       this.atmoFboDirty = true;
+      this.cloudFboDirty = true;
       this.nextFrameDeadlineMs = 0;
       this.syncLoopState();
     }
@@ -3519,6 +3706,7 @@ class AtmosphereEngine {
       this.targetUniforms = retarget;
     }
     this.atmoFboDirty = true;
+    this.cloudFboDirty = true;
     this.atmoPaletteDirty = true;
     this.cloudPaletteDirty = true;
     this.dirty = true;
@@ -3528,6 +3716,7 @@ class AtmosphereEngine {
     if (this.destroyed)
       return;
     this.dirty = true;
+    this.cloudFboDirty = true;
     this.syncLoopState();
   }
   update(options) {
@@ -3557,8 +3746,10 @@ class AtmosphereEngine {
     this.reducedMotion = options.reducedMotion;
     this.dirty = true;
     this.atmoFboDirty = true;
+    this.cloudFboDirty = true;
     this.atmoPaletteDirty = true;
     this.cloudPaletteDirty = true;
+    this.nextFrameDeadlineMs = 0;
     this.syncLoopState();
   }
   triggerLightning(boltPositionPercent = 50) {
@@ -3574,6 +3765,7 @@ class AtmosphereEngine {
     }
     this.dirty = true;
     this.atmoFboDirty = true;
+    this.cloudFboDirty = true;
     this.nextFrameDeadlineMs = 0;
     this.syncLoopState();
   }
@@ -3613,6 +3805,9 @@ class AtmosphereEngine {
     this.cloudFboW = 0;
     this.cloudFboH = 0;
     this.atmoFboDirty = true;
+    this.cloudFboDirty = true;
+    this.lastAtmoRenderMs = Number.NEGATIVE_INFINITY;
+    this.lastCloudRenderMs = Number.NEGATIVE_INFINITY;
     this.atmoPaletteDirty = true;
     this.cloudPaletteDirty = true;
     this.noiseTex = null;
@@ -3792,17 +3987,23 @@ class AtmosphereEngine {
       this.dirty = false;
       return 0;
     }
+    const parallaxActive = Boolean(this.prefs?.parallaxEnabled !== false && !this.reducedMotion && !this.paused) && (Math.abs(this.targetParallaxX - this.parallaxX) > 0.002 || Math.abs(this.targetParallaxY - this.parallaxY) > 0.002);
     const targetFps = resolveAtmosphereTargetFps(activeUniforms, this.state, {
       windowFocused: sharedScheduler.isWindowFocused(),
       lightningActive,
-      transitioning
+      transitioning,
+      kind: this.kind,
+      layerMode: this.prefs?.layerMode ?? "both",
+      performancePreset: this.prefs?.performancePreset ?? "balanced",
+      fpsCap: this.prefs?.fpsCap ?? "auto",
+      parallaxActive
     });
     const paced = advanceFrameDeadline(nowMs, this.nextFrameDeadlineMs, targetFps, this.dirty);
     if (!paced.due) {
       return targetFps;
     }
     this.nextFrameDeadlineMs = paced.nextDeadlineMs;
-    const maxDt = targetFps <= 6 ? 0.3 : targetFps <= 20 ? 0.12 : 0.05;
+    const maxDt = targetFps <= 6 ? 0.35 : targetFps <= 15 ? 0.2 : targetFps <= 24 ? 0.12 : 0.06;
     const dt = this.lastTickMs > 0 ? clamp((nowMs - this.lastTickMs) / 1000, 0.001, maxDt) : 1 / 60;
     this.lastTickMs = nowMs;
     this.elapsedSeconds += dt;
@@ -3812,6 +4013,7 @@ class AtmosphereEngine {
       const progress = clamp((nowMs - this.transitionStartMs) / this.transitionDurationMs, 0, 1);
       this.currentUniforms = interpolateUniformsInto(this.interpScratch, this.fromUniforms, this.targetUniforms, progress);
       this.atmoFboDirty = true;
+      this.cloudFboDirty = true;
       this.atmoPaletteDirty = true;
       this.cloudPaletteDirty = true;
       if (progress >= 1) {
@@ -3823,17 +4025,24 @@ class AtmosphereEngine {
     if (this.lightningAge >= 0) {
       this.lightningAge += dt;
       this.atmoFboDirty = true;
+      this.cloudFboDirty = true;
       if (this.lightningAge > 0.68) {
         this.lightningAge = -1;
       }
     }
-    this.renderFrame(dt);
+    this.renderFrame(dt, nowMs);
     const nextUniforms = this.currentUniforms ?? this.targetUniforms;
     if (nextUniforms && this.state && (this.transitionDurationMs > 0 || hasAtmosphereLayerContent(nextUniforms, this.state, this.lightningAge >= 0))) {
+      const nextParallaxActive = Boolean(this.prefs?.parallaxEnabled !== false && !this.reducedMotion && !this.paused) && (Math.abs(this.targetParallaxX - this.parallaxX) > 0.002 || Math.abs(this.targetParallaxY - this.parallaxY) > 0.002);
       return resolveAtmosphereTargetFps(nextUniforms, this.state, {
         windowFocused: sharedScheduler.isWindowFocused(),
         lightningActive: this.lightningAge >= 0,
-        transitioning: this.transitionDurationMs > 0
+        transitioning: this.transitionDurationMs > 0,
+        kind: this.kind,
+        layerMode: this.prefs?.layerMode ?? "both",
+        performancePreset: this.prefs?.performancePreset ?? "balanced",
+        fpsCap: this.prefs?.fpsCap ?? "auto",
+        parallaxActive: nextParallaxActive
       });
     }
     this.clearCanvasOnce();
@@ -3888,9 +4097,9 @@ class AtmosphereEngine {
       gl.bindBuffer(gl.ARRAY_BUFFER, snowInstBuffer);
       gl.bufferData(gl.ARRAY_BUFFER, this.snowInstData.byteLength, gl.STATIC_DRAW);
       gl.bindBuffer(gl.ARRAY_BUFFER, spriteInstBuffer);
-      gl.bufferData(gl.ARRAY_BUFFER, this.spriteInstData.byteLength, gl.DYNAMIC_DRAW);
+      gl.bufferData(gl.ARRAY_BUFFER, this.spriteInstData.byteLength, gl.STREAM_DRAW);
       gl.bindBuffer(gl.ARRAY_BUFFER, dynamicInstBuffer);
-      gl.bufferData(gl.ARRAY_BUFFER, this.dynamicInstData.byteLength, gl.DYNAMIC_DRAW);
+      gl.bufferData(gl.ARRAY_BUFFER, this.dynamicInstData.byteLength, gl.STREAM_DRAW);
       const noiseTex = gl.createTexture();
       if (!noiseTex)
         return;
@@ -3957,7 +4166,8 @@ class AtmosphereEngine {
         "u_heatHaze",
         "u_lightningFlash",
         "u_lightningX",
-        "u_backdropDarken"
+        "u_backdropDarken",
+        "u_fogQuality"
       ]);
       this.blitLocs = {
         u_tex: gl.getUniformLocation(blitProgram, "u_tex"),
@@ -4028,6 +4238,7 @@ class AtmosphereEngine {
       ]);
       this.dynamicLocs = lookupUniforms(dynamicProgram, [
         "u_clientSize",
+        "u_noiseTex",
         "u_frontMask",
         "u_bgContrast"
       ]);
@@ -4063,6 +4274,8 @@ class AtmosphereEngine {
       gl.uniform1i(this.snowLocs.u_spriteAtlas ?? null, 0);
       gl.useProgram(spriteProgram);
       gl.uniform1i(this.spriteLocs.u_spriteAtlas ?? null, 0);
+      gl.useProgram(dynamicProgram);
+      gl.uniform1i(this.dynamicLocs.u_noiseTex ?? null, 0);
       if (glInst.hasVao) {
         this.atmoVao = this.buildSimpleQuadVao(gl, glInst, atmoProgram, quadBuffer);
         this.blitVao = this.buildSimpleQuadVao(gl, glInst, blitProgram, quadBuffer);
@@ -4227,6 +4440,8 @@ class AtmosphereEngine {
     this.cloudFboTex = res.tex;
     this.cloudFboW = targetW;
     this.cloudFboH = targetH;
+    if (res.recreated)
+      this.cloudFboDirty = true;
     return true;
   }
   ensureCloudAtlasTexture(gl) {
@@ -4535,7 +4750,7 @@ class AtmosphereEngine {
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, buf.subarray(0, activeCount * SNOW_INST_FLOATS));
     this.uploadedSnowCount = activeCount;
   }
-  renderFrame(dt) {
+  renderFrame(dt, nowMs = performance.now()) {
     const u = this.currentUniforms;
     if (!u || !this.state)
       return;
@@ -4561,9 +4776,30 @@ class AtmosphereEngine {
     }
     const gl = this.gl;
     const glInst = this.glInst;
+    const perf = resolveAtmospherePerformanceProfile(this.prefs?.performancePreset ?? "balanced");
+    const allowParallax = Boolean(this.prefs?.parallaxEnabled !== false && !this.reducedMotion && !this.paused);
+    const prevParallaxX = this.parallaxX;
+    const prevParallaxY = this.parallaxY;
+    if (allowParallax) {
+      const damp = clamp(dt * 4.8, 0.04, 0.25);
+      this.parallaxX += (this.targetParallaxX - this.parallaxX) * damp;
+      this.parallaxY += (this.targetParallaxY - this.parallaxY) * damp;
+      if (Math.abs(this.targetParallaxX - this.parallaxX) < 0.0005)
+        this.parallaxX = this.targetParallaxX;
+      if (Math.abs(this.targetParallaxY - this.parallaxY) < 0.0005)
+        this.parallaxY = this.targetParallaxY;
+    } else {
+      this.parallaxX *= 0.8;
+      this.parallaxY *= 0.8;
+      if (Math.abs(this.parallaxX) < 0.0005)
+        this.parallaxX = 0;
+      if (Math.abs(this.parallaxY) < 0.0005)
+        this.parallaxY = 0;
+    }
+    const parallaxMoved = Math.abs(this.parallaxX - prevParallaxX) > 0.0004 || Math.abs(this.parallaxY - prevParallaxY) > 0.0004;
     const isBack = this.kind === "back";
-    const dpr = Math.min(window.devicePixelRatio || 1, isBack ? 1 : 1.2);
-    const maxMainPixels = isBack ? 900000 : 1350000;
+    const dpr = Math.min(window.devicePixelRatio || 1, isBack ? perf.maxBackDpr : perf.maxFrontDpr);
+    const maxMainPixels = isBack ? perf.maxBackPixels : perf.maxFrontPixels;
     const mainBudget = Math.sqrt(maxMainPixels / Math.max(1, clientW * clientH));
     const effDpr = Math.min(dpr, mainBudget);
     const mainW = Math.max(1, Math.floor(clientW * effDpr));
@@ -4574,18 +4810,25 @@ class AtmosphereEngine {
     }
     const lightningFlicker = evaluateLightningFlicker(this.lightningAge);
     const frontMaskFlag = this.kind === "front" ? 1 : 0;
+    const isTransitioning = this.transitionDurationMs > 0;
     let atmoFboReady = false;
     if (u.renderAtmosphereShader) {
-      const fboScale = Math.min(0.48, Math.sqrt(96000 / Math.max(1, clientW * clientH)));
+      const fboScale = Math.min(0.48, Math.sqrt(perf.atmoFboMaxPixels / Math.max(1, clientW * clientH)));
       const fboW = Math.max(64, Math.floor(clientW * fboScale));
       const fboH = Math.max(64, Math.floor(clientH * fboScale));
       atmoFboReady = this.ensureAtmosphereFbo(gl, fboW, fboH);
       if (atmoFboReady && this.atmoFbo) {
-        gl.bindFramebuffer(gl.FRAMEBUFFER, this.atmoFbo);
-        gl.viewport(0, 0, fboW, fboH);
-        gl.disable(gl.BLEND);
-        this.drawAtmosphereFullscreen(gl, glInst, u, fboW, fboH, lightningFlicker, fxProfile);
-        this.atmoFboDirty = false;
+        const atmoAnimated = isAtmosphereTimeAnimated(u);
+        const atmoTargetFps = parallaxMoved ? Math.max(perf.atmoFboFps, 20) : atmoAnimated ? perf.atmoFboFps : 0.5;
+        const forceAtmo = this.atmoFboDirty || lightningFlicker > 0.005 || isTransitioning;
+        if (shouldRefreshOffscreenFbo(nowMs, this.lastAtmoRenderMs, atmoTargetFps, forceAtmo)) {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, this.atmoFbo);
+          gl.viewport(0, 0, fboW, fboH);
+          gl.disable(gl.BLEND);
+          this.drawAtmosphereFullscreen(gl, glInst, u, fboW, fboH, lightningFlicker, fxProfile, perf);
+          this.atmoFboDirty = false;
+          this.lastAtmoRenderMs = nowMs;
+        }
       }
     }
     const hasClouds = u.cloudOpacity > 0.005 && u.isUnderground < 0.5 && Boolean(this.cloudProgram && this.cloudInstBuffer && this.ensureCloudAtlasTexture(gl) && this.cloudAtlasTex);
@@ -4594,17 +4837,22 @@ class AtmosphereEngine {
       if (dt > 0) {
         this.cloudWindAccum += u.windVelocityX * 0.0085 * dt;
       }
-      const cFboW = Math.max(64, Math.floor(mainW * 0.5));
-      const cFboH = Math.max(48, Math.floor(mainH * 0.5 * CLOUD_FBO_Y_SPAN));
+      const cFboW = Math.max(64, Math.floor(mainW * perf.cloudFboScale));
+      const cFboH = Math.max(48, Math.floor(mainH * perf.cloudFboScale * CLOUD_FBO_Y_SPAN));
       cloudFboReady = this.ensureCloudFbo(gl, cFboW, cFboH);
       if (cloudFboReady && this.cloudFbo) {
-        gl.bindFramebuffer(gl.FRAMEBUFFER, this.cloudFbo);
-        gl.viewport(0, 0, cFboW, cFboH);
-        gl.clearColor(0, 0, 0, 0);
-        gl.clear(gl.COLOR_BUFFER_BIT);
-        gl.enable(gl.BLEND);
-        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-        this.drawCloudsInstanced(gl, glInst, u, clientW, clientH, lightningFlicker, frontMaskFlag, fxProfile, CLOUD_FBO_Y_SPAN);
+        const forceCloud = this.cloudFboDirty || lightningFlicker > 0.005 || isTransitioning;
+        if (shouldRefreshOffscreenFbo(nowMs, this.lastCloudRenderMs, perf.cloudFboFps, forceCloud)) {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, this.cloudFbo);
+          gl.viewport(0, 0, cFboW, cFboH);
+          gl.clearColor(0, 0, 0, 0);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          gl.enable(gl.BLEND);
+          gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+          this.drawCloudsInstanced(gl, glInst, u, clientW, clientH, lightningFlicker, frontMaskFlag, fxProfile, CLOUD_FBO_Y_SPAN, perf);
+          this.cloudFboDirty = false;
+          this.lastCloudRenderMs = nowMs;
+        }
       }
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -4616,7 +4864,7 @@ class AtmosphereEngine {
       } else {
         gl.clearColor(0, 0, 0, 0);
         gl.clear(gl.COLOR_BUFFER_BIT);
-        this.drawAtmosphereFullscreen(gl, glInst, u, mainW, mainH, lightningFlicker, fxProfile);
+        this.drawAtmosphereFullscreen(gl, glInst, u, mainW, mainH, lightningFlicker, fxProfile, perf);
       }
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -4627,7 +4875,7 @@ class AtmosphereEngine {
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     }
     if (u.starOpacity > 0.005) {
-      this.drawStarsGpu(gl, glInst, u, clientW, clientH, frontMaskFlag, fxProfile);
+      this.drawStarsGpu(gl, glInst, u, clientW, clientH, frontMaskFlag, fxProfile, perf);
     }
     if (u.moonlightOpacity > 0.005) {
       this.dynamicInstanceCount = 0;
@@ -4640,10 +4888,10 @@ class AtmosphereEngine {
       if (cloudFboReady && this.cloudFboTex && this.blitProgram) {
         this.drawBlit(gl, glInst, this.cloudFboTex, CLOUD_FBO_Y_SPAN);
       } else {
-        this.drawCloudsInstanced(gl, glInst, u, clientW, clientH, lightningFlicker, frontMaskFlag, fxProfile, 1);
+        this.drawCloudsInstanced(gl, glInst, u, clientW, clientH, lightningFlicker, frontMaskFlag, fxProfile, 1, perf);
       }
     }
-    this.renderWeatherParticles(gl, glInst, u, clientW, clientH, dt, lightningFlicker, frontMaskFlag, fxProfile);
+    this.renderWeatherParticles(gl, glInst, u, clientW, clientH, dt, lightningFlicker, frontMaskFlag, fxProfile, perf);
   }
   drawBlit(gl, glInst, texture, ySpan) {
     if (!this.blitProgram || !this.quadBuffer)
@@ -4668,7 +4916,7 @@ class AtmosphereEngine {
     if (this.blitVao)
       glInst.bindVertexArray(null);
   }
-  drawAtmosphereFullscreen(gl, glInst, u, w, h, lightningFlicker, fxProfile) {
+  drawAtmosphereFullscreen(gl, glInst, u, w, h, lightningFlicker, fxProfile, perf) {
     if (!this.atmoProgram || !this.quadBuffer || !this.noiseTex)
       return;
     gl.useProgram(this.atmoProgram);
@@ -4686,14 +4934,6 @@ class AtmosphereEngine {
     }
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.noiseTex);
-    const allowParallax = Boolean(this.prefs?.parallaxEnabled !== false && !this.reducedMotion && !this.paused);
-    if (allowParallax) {
-      this.parallaxX += (this.targetParallaxX - this.parallaxX) * 0.08;
-      this.parallaxY += (this.targetParallaxY - this.parallaxY) * 0.08;
-    } else {
-      this.parallaxX *= 0.8;
-      this.parallaxY *= 0.8;
-    }
     const moonX = clamp(u.moonPosX, 0.14, 0.86);
     const moonY = clamp(u.moonPosY, 0.1, fxProfile.moonY + 0.14);
     const loc = this.atmoLocs;
@@ -4704,6 +4944,7 @@ class AtmosphereEngine {
     gl.uniform2f(loc.u_moonPos ?? null, moonX, moonY);
     gl.uniform2f(loc.u_sunPos ?? null, u.sunPosX, u.sunPosY);
     gl.uniform2f(loc.u_parallax ?? null, this.parallaxX, this.parallaxY);
+    gl.uniform1f(loc.u_fogQuality ?? null, perf.fogQuality);
     if (this.atmoPaletteDirty || this.atmoFboDirty) {
       gl.uniform4fv(loc.u_bgStart ?? null, u.bgStart);
       gl.uniform4fv(loc.u_bgMid ?? null, u.bgMid);
@@ -4739,12 +4980,12 @@ class AtmosphereEngine {
     if (this.atmoVao)
       glInst.bindVertexArray(null);
   }
-  drawCloudsInstanced(gl, glInst, u, clientW, clientH, lightningFlicker, frontMaskFlag, fxProfile, ySpan) {
+  drawCloudsInstanced(gl, glInst, u, clientW, clientH, lightningFlicker, frontMaskFlag, fxProfile, ySpan, perf) {
     if (!this.cloudProgram || !this.cloudInstBuffer || !this.cloudAtlasTex)
       return;
     const isBothFront = this.kind === "front" && this.prefs?.layerMode === "both";
     const poolCount = isBothFront ? Math.min(4, this.clouds.length) : this.clouds.length;
-    const activeCount = scaledPoolCount(poolCount, fxProfile.cloudCountScale, isBothFront ? 2 : 7);
+    const activeCount = scaledPoolCount(poolCount, fxProfile.cloudCountScale * perf.cloudScale, isBothFront ? 2 : 5);
     if (activeCount <= 0)
       return;
     this.syncCloudStaticBuffer(gl, activeCount, isBothFront);
@@ -4791,10 +5032,10 @@ class AtmosphereEngine {
     if (this.cloudVao)
       glInst.bindVertexArray(null);
   }
-  drawStarsGpu(gl, glInst, u, clientW, clientH, frontMaskFlag, fxProfile) {
+  drawStarsGpu(gl, glInst, u, clientW, clientH, frontMaskFlag, fxProfile, perf) {
     if (!this.starProgram || !this.starInstBuffer || !this.spriteAtlasTex)
       return;
-    const starCount = scaledPoolCount(this.stars.length, fxProfile.particleCountScale, 16);
+    const starCount = scaledPoolCount(this.stars.length, fxProfile.particleCountScale * perf.particleScale, 12);
     if (starCount <= 0)
       return;
     this.syncStarStaticBuffer(gl, starCount);
@@ -4822,10 +5063,10 @@ class AtmosphereEngine {
     if (this.starVao)
       glInst.bindVertexArray(null);
   }
-  drawRainGpu(gl, glInst, u, clientW, clientH, dt, frontMaskFlag, fxProfile, isStorm) {
-    if (!this.rainProgram || !this.rainInstBuffer)
+  drawRainGpu(gl, glInst, u, clientW, clientH, dt, frontMaskFlag, fxProfile, isStorm, densityScale) {
+    if (!this.rainProgram || !this.rainInstBuffer || densityScale <= 0)
       return;
-    const rainCount = scaledPoolCount(this.rainDrops.length, fxProfile.particleCountScale, 28);
+    const rainCount = scaledPoolCount(this.rainDrops.length, fxProfile.particleCountScale * densityScale, 14);
     if (rainCount <= 0)
       return;
     this.syncRainStaticBuffer(gl, rainCount);
@@ -4869,10 +5110,10 @@ class AtmosphereEngine {
     if (this.rainVao)
       glInst.bindVertexArray(null);
   }
-  drawSnowGpu(gl, glInst, u, clientW, clientH, dt, frontMaskFlag, fxProfile, isNight) {
-    if (!this.snowProgram || !this.snowInstBuffer || !this.spriteAtlasTex)
+  drawSnowGpu(gl, glInst, u, clientW, clientH, dt, frontMaskFlag, fxProfile, isNight, densityScale) {
+    if (!this.snowProgram || !this.snowInstBuffer || !this.spriteAtlasTex || densityScale <= 0)
       return;
-    const baseCount = scaledPoolCount(this.snowFlakes.length, fxProfile.particleCountScale, 24);
+    const baseCount = scaledPoolCount(this.snowFlakes.length, fxProfile.particleCountScale * densityScale, 12);
     const activeCount = this.reducedMotion ? Math.max(1, Math.floor(baseCount / 3)) : baseCount;
     if (activeCount <= 0)
       return;
@@ -4968,6 +5209,7 @@ class AtmosphereEngine {
       ]);
     }
     gl.bindBuffer(gl.ARRAY_BUFFER, this.spriteInstBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, this.spriteInstData.byteLength, gl.STREAM_DRAW);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.spriteInstData.subarray(0, this.spriteInstanceCount * SPRITE_INST_FLOATS));
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.spriteAtlasTex);
@@ -4994,7 +5236,12 @@ class AtmosphereEngine {
       ]);
     }
     gl.bindBuffer(gl.ARRAY_BUFFER, this.dynamicInstBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, this.dynamicInstData.byteLength, gl.STREAM_DRAW);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.dynamicInstData.subarray(0, this.dynamicInstanceCount * DYNAMIC_INST_FLOATS));
+    if (this.noiseTex) {
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.noiseTex);
+    }
     gl.uniform2f(this.dynamicLocs.u_clientSize ?? null, clientW, clientH);
     gl.uniform1f(this.dynamicLocs.u_frontMask ?? null, frontMaskFlag);
     gl.uniform1f(this.dynamicLocs.u_bgContrast ?? null, bgContrast);
@@ -5027,16 +5274,18 @@ class AtmosphereEngine {
       this.pushDynamicInstance(m2X, m2Y, m2Half, m2Half, 0, PARTICLE_KIND.MOON, u.secondMoonPhaseFraction, lerp(0.88, 0.94, blood), lerp(0.82, 0.42, blood), lerp(0.98, 0.34, blood), discAlpha * 0.88, lerp(0.72, 0.84, blood), lerp(0.58, 0.24, blood), lerp(0.96, 0.22, blood), coronaAlpha * 0.72);
     }
   }
-  renderWeatherParticles(gl, glInst, u, clientW, clientH, dt, lightningFlicker, frontMaskFlag, fxProfile) {
+  renderWeatherParticles(gl, glInst, u, clientW, clientH, dt, lightningFlicker, frontMaskFlag, fxProfile, perf) {
     if (!this.state)
       return;
     const condition = this.state.condition;
     const phenomenon = this.state.phenomenon ?? "none";
     const exposure = this.state.exposure ?? "outdoor";
+    const isBackInBoth = this.kind === "back" && this.prefs?.layerMode === "both";
+    const particleBudgetScale = perf.particleScale * (isBackInBoth ? perf.backParticleScaleInBoth : 1);
     this.spriteInstanceCount = 0;
     this.dynamicInstanceCount = 0;
     const windMag = Math.abs(u.windVelocityX);
-    const showGusts = !this.reducedMotion && exposure !== "underground" && exposure !== "indoor" && (condition === "storm" || phenomenon === "sandstorm" || windMag >= 0.95);
+    const showGusts = particleBudgetScale > 0 && !this.reducedMotion && exposure !== "underground" && exposure !== "indoor" && (condition === "storm" || phenomenon === "sandstorm" || windMag >= 0.95);
     if (showGusts) {
       const isSand = phenomenon === "sandstorm";
       const isStorm = condition === "storm";
@@ -5066,11 +5315,11 @@ class AtmosphereEngine {
         this.pushDynamicInstance(g.x, g.y, g.widthPx * 0.5 * fxProfile.streakWidthScale, g.heightPx * 0.5 * fxProfile.particleSizeScale * g.curveFlip, tilt, PARTICLE_KIND.WIND_GUST, windSign * prog, isSand ? 0.95 : 0.92, isSand ? 0.8 : 0.96, isSand ? 0.58 : 1, gAlpha, isSand ? 0.82 : 0.72, isSand ? 0.64 : 0.84, isSand ? 0.42 : 0.98, gAlpha);
       }
     }
-    if (u.rainOpacity > 0.01 && u.rainDensity > 0.01 && exposure !== "underground") {
-      this.drawRainGpu(gl, glInst, u, clientW, clientH, dt, frontMaskFlag, fxProfile, condition === "storm");
-      if (!this.reducedMotion) {
+    if (particleBudgetScale > 0 && u.rainOpacity > 0.01 && u.rainDensity > 0.01 && exposure !== "underground") {
+      this.drawRainGpu(gl, glInst, u, clientW, clientH, dt, frontMaskFlag, fxProfile, condition === "storm", particleBudgetScale);
+      if (!this.reducedMotion && perf.enableImpactParticles) {
         const visibleDensity = u.rainDensity;
-        const rippleCount = scaledPoolCount(this.ripples.length, fxProfile.particleCountScale, 6);
+        const rippleCount = scaledPoolCount(this.ripples.length, fxProfile.particleCountScale * particleBudgetScale, 4);
         for (let k = 0;k < rippleCount; k += 1) {
           const rp = this.ripples[sampledPoolIndex(k, rippleCount, this.ripples.length)];
           if (rp.threshold > visibleDensity)
@@ -5091,7 +5340,7 @@ class AtmosphereEngine {
           const rx = rp.sizePx * fxProfile.particleSizeScale * (0.45 + prog * 1.55);
           this.pushDynamicInstance(rp.x, rp.y, rx, rx * 0.38, 0, PARTICLE_KIND.RIPPLE, prog, 0.78, 0.9, 1, rAlpha, 0.96, 0.99, 1, rAlpha);
         }
-        const splashCount = scaledPoolCount(this.splashes.length, fxProfile.particleCountScale, 6);
+        const splashCount = scaledPoolCount(this.splashes.length, fxProfile.particleCountScale * particleBudgetScale, 4);
         for (let k = 0;k < splashCount; k += 1) {
           const sp = this.splashes[sampledPoolIndex(k, splashCount, this.splashes.length)];
           if (sp.threshold > visibleDensity)
@@ -5119,22 +5368,25 @@ class AtmosphereEngine {
       this.flushDynamicParticles(gl, glInst, clientW, clientH, frontMaskFlag, u.backdropBoost);
     }
     if (u.snowOpacity > 0.01 && exposure !== "underground") {
-      const renderFrostCorners = this.kind === "back" || this.prefs?.layerMode !== "both";
+      const renderFrostCorners = perf.enableFrostCorners && (this.kind === "back" || this.prefs?.layerMode !== "both");
       const frostAlpha = renderFrostCorners ? clamp(u.snowOpacity * (this.kind === "front" ? 0.34 : 0.4), 0, 0.46) : 0;
       if (frostAlpha > 0.02) {
-        const cornerW = fxProfile.frostCornerW;
-        const cornerH = fxProfile.frostCornerH;
+        const frostScale = perf.preset === "performance" ? 0.78 : 1;
+        const cornerW = fxProfile.frostCornerW * frostScale;
+        const cornerH = fxProfile.frostCornerH * frostScale;
         this.pushSpriteInstance(0.02, 0.02, cornerW, cornerH, 0, SPRITE_CELL.FROST_CORNER_A, 0, 0, 0.9, 0.96, 1, frostAlpha, 0.74, 0.86, 1);
         this.pushSpriteInstance(0.98, 0.02, cornerW, cornerH, 0, SPRITE_CELL.FROST_CORNER_B, 1, 0, 0.9, 0.96, 1, frostAlpha, 0.74, 0.86, 1);
         this.pushSpriteInstance(0.02, 0.98, cornerW, cornerH, 0, SPRITE_CELL.FROST_CORNER_B, 2, 0, 0.9, 0.96, 1, frostAlpha, 0.74, 0.86, 1);
         this.pushSpriteInstance(0.98, 0.98, cornerW, cornerH, 0, SPRITE_CELL.FROST_CORNER_A, 3, 0, 0.9, 0.96, 1, frostAlpha, 0.74, 0.86, 1);
         this.flushSprites(gl, glInst, clientW, clientH, frontMaskFlag, u.backdropBoost);
       }
-      this.drawSnowGpu(gl, glInst, u, clientW, clientH, dt, frontMaskFlag, fxProfile, this.state.palette === "night");
+      if (particleBudgetScale > 0) {
+        this.drawSnowGpu(gl, glInst, u, clientW, clientH, dt, frontMaskFlag, fxProfile, this.state.palette === "night", particleBudgetScale);
+      }
     }
-    if (u.moteOpacity > 0.008 && phenomenon === "none") {
+    if (particleBudgetScale > 0 && u.moteOpacity > 0.008 && phenomenon === "none") {
       const moteBaseCount = Math.min(34, this.phenomenonParticles.length);
-      const moteCount = scaledPoolCount(moteBaseCount, fxProfile.particleCountScale, 14);
+      const moteCount = scaledPoolCount(moteBaseCount, fxProfile.particleCountScale * particleBudgetScale, 8);
       const isCavern = u.isUnderground > 0.5;
       for (let k = 0;k < moteCount; k += 1) {
         const m = this.phenomenonParticles[sampledPoolIndex(k, moteCount, moteBaseCount)];
@@ -5150,8 +5402,8 @@ class AtmosphereEngine {
         this.pushSpriteInstance(m.x, m.y, rPx, rPx, 0, SPRITE_CELL.MOTE, 0, 0, isCavern ? 0.72 : 1, isCavern ? 0.96 : 0.97, isCavern ? 1 : 0.86, mAlpha, isCavern ? 0.28 : 1, isCavern ? 0.76 : 0.84, isCavern ? 0.88 : 0.54);
       }
     }
-    if (exposure === "underwater") {
-      const bubbleCount = scaledPoolCount(34, fxProfile.particleCountScale, 12);
+    if (particleBudgetScale > 0 && exposure === "underwater") {
+      const bubbleCount = scaledPoolCount(34, fxProfile.particleCountScale * particleBudgetScale, 8);
       const pxOff = this.parallaxX * 0.015;
       const pyOff = this.parallaxY * 0.012;
       for (let k = 0;k < bubbleCount; k += 1) {
@@ -5170,11 +5422,11 @@ class AtmosphereEngine {
         this.pushSpriteInstance(b.x + pxOff, b.y + pyOff, rPx, rPx, 0, SPRITE_CELL.BUBBLE, 0, 0, 0.74, 0.97, 1, alpha, 0.24, 0.78, 0.92);
       }
     }
-    if (u.phenomenonOpacity > 0.01 && !SHADER_ONLY_PHENOMENA.has(phenomenon)) {
-      this.emitPhenomena(u, phenomenon, clientW, clientH, dt, fxProfile);
+    if (particleBudgetScale > 0 && u.phenomenonOpacity > 0.01 && !SHADER_ONLY_PHENOMENA.has(phenomenon)) {
+      this.emitPhenomena(u, phenomenon, clientW, clientH, dt, fxProfile, particleBudgetScale);
     }
     if (u.windowDropletOpacity > 0.01 && (exposure === "indoor" || exposure === "vehicle")) {
-      this.emitWindowpane(u, clientH, dt, fxProfile, exposure === "vehicle");
+      this.emitWindowpane(u, clientH, dt, fxProfile, exposure === "vehicle", perf.particleScale);
     }
     if (lightningFlicker > 0.015 && this.lightningSegments.length > 0) {
       for (let i = 0;i < this.lightningSegments.length; i += 1) {
@@ -5192,8 +5444,8 @@ class AtmosphereEngine {
       this.flushSprites(gl, glInst, clientW, clientH, frontMaskFlag, u.backdropBoost);
     }
   }
-  emitPhenomena(u, phenomenon, clientW, clientH, dt, fxProfile) {
-    const activeCount = scaledPoolCount(this.phenomenonParticles.length, fxProfile.particleCountScale, 16);
+  emitPhenomena(u, phenomenon, clientW, clientH, dt, fxProfile, densityScale) {
+    const activeCount = scaledPoolCount(this.phenomenonParticles.length, fxProfile.particleCountScale * densityScale, 8);
     for (let k = 0;k < activeCount; k += 1) {
       const p = this.phenomenonParticles[sampledPoolIndex(k, activeCount, this.phenomenonParticles.length)];
       let vx = 0;
@@ -5324,8 +5576,8 @@ class AtmosphereEngine {
       }
     }
   }
-  emitWindowpane(u, clientH, dt, fxProfile, isVehicle = false) {
-    const activeCount = scaledPoolCount(this.windowDroplets.length, fxProfile.particleCountScale, 10);
+  emitWindowpane(u, clientH, dt, fxProfile, isVehicle = false, densityScale = 1) {
+    const activeCount = scaledPoolCount(this.windowDroplets.length, fxProfile.particleCountScale * densityScale, 6);
     const pxOff = this.parallaxX * 0.018;
     const pyOff = this.parallaxY * 0.014;
     for (let k = 0;k < activeCount; k += 1) {
@@ -10461,6 +10713,33 @@ function createSettingsUI(sendToBackend, options) {
     ],
     onChange: (value) => savePrefs({ layerMode: value })
   }));
+  const performancePresetSelect = track(createSelectControl(components, {
+    value: "balanced",
+    ariaLabel: "Graphics quality",
+    searchThreshold: 99,
+    options: [
+      { value: "high", label: "High (full detail)" },
+      { value: "balanced", label: "Balanced (recommended)" },
+      { value: "performance", label: "Performance (iGPU friendly)" },
+      { value: "eco", label: "Eco (minimal GPU)" }
+    ],
+    onChange: (value) => savePrefs({ performancePreset: value })
+  }));
+  const fpsCapSelect = track(createSelectControl(components, {
+    value: "auto",
+    ariaLabel: "Frame rate limit",
+    searchThreshold: 99,
+    options: [
+      { value: "auto", label: "Auto (matches quality)" },
+      { value: "60", label: "60 FPS" },
+      { value: "30", label: "30 FPS" },
+      { value: "20", label: "20 FPS" },
+      { value: "15", label: "15 FPS" }
+    ],
+    onChange: (value) => savePrefs({
+      fpsCap: value === "auto" ? "auto" : Number(value)
+    })
+  }));
   const unitSelect = track(createSelectControl(components, {
     value: "fahrenheit",
     ariaLabel: "Temperature unit",
@@ -10525,7 +10804,7 @@ function createSettingsUI(sendToBackend, options) {
     }
   }));
   const fxSelectGrid = el("div", "lws-grid-2");
-  fxSelectGrid.append(makeField("Effect placement", layerModeSelect.element), makeField("Temperature unit", unitSelect.element), makeField("Reduced motion", reducedMotionSelect.element), makeField("HUD clock", clockModeSelect.element));
+  fxSelectGrid.append(makeField("Graphics quality", performancePresetSelect.element), makeField("Frame rate limit", fpsCapSelect.element), makeField("Effect placement", layerModeSelect.element), makeField("Temperature unit", unitSelect.element), makeField("Reduced motion", reducedMotionSelect.element), makeField("HUD clock", clockModeSelect.element));
   const fxSwitchList = el("div", "lws-switch-list");
   fxSwitchList.append(makeSwitchRow("Lightning flashes", lightningSwitch), makeSwitchRow("Indoor hearth glow", indoorWarmthSwitch), makeSwitchRow("Subtle depth parallax", parallaxSwitch), makeSwitchRow("Blend scene changes", transitionsSwitch), makeSwitchRow("Pause motion", pauseSwitch), makeSwitchRow("Show forecast on HUD", forecastSwitch));
   const resetPositionBtn = el("button", "lws-btn lws-btn-sm lws-btn-ghost", "Reset floating HUD position");
@@ -11329,6 +11608,8 @@ function createSettingsUI(sendToBackend, options) {
       pauseSwitch.setValue(prefs.pauseEffects);
       forecastSwitch.setValue(prefs.showForecast);
       layerModeSelect.setValue(prefs.layerMode);
+      performancePresetSelect.setValue(prefs.performancePreset ?? "balanced");
+      fpsCapSelect.setValue(String(prefs.fpsCap ?? "auto"));
       unitSelect.setValue(prefs.temperatureUnit);
       reducedMotionSelect.setValue(prefs.reducedMotion);
       clockModeSelect.setValue(prefs.clockMode);
@@ -13356,7 +13637,6 @@ var WEATHER_HUD_CSS = `${STUDIO_DRAWER_CSS}
   border-radius: 20px;
   color: #f5f8ff;
   overflow: hidden;
-  backdrop-filter: blur(18px) saturate(132%);
   background:
     var(--weather-hud-phenomenon-overlay, linear-gradient(transparent, transparent)),
     radial-gradient(circle at 84% 16%, var(--weather-hud-aura-primary), transparent 30%),
@@ -15709,7 +15989,7 @@ function applySceneState(root, state, prefs, reducedMotion, visible, onBlendComp
     starOpacity: tokens.starOpacity * (isFront ? isBoth ? 0.4 : 0.78 : 1),
     moonlightOpacity: tokens.moonlightOpacity * (isFront ? isBoth ? 0.22 : 0.65 : 1),
     auroraOpacity: tokens.auroraOpacity * (isFront ? isBoth ? 0.25 : 0.75 : 1),
-    windowDropletOpacity: tokens.windowDropletOpacity * (isFront ? 1 : isBoth ? 0.35 : 0.9),
+    windowDropletOpacity: tokens.windowDropletOpacity * (isFront ? 1 : isBoth ? 0 : 0.9),
     phenomenonOpacity: tokens.phenomenonOpacity * (isFront ? 0.95 : 0.85)
   };
   const nextKey = sceneKeyFor(state, effectiveIntensity, prefs);
@@ -15918,14 +16198,12 @@ function setup(ctx) {
         return;
       }
       if (backFx.host && backFx.host.isConnected && backFx.root.parentElement === backFx.host && frontFx.host && frontFx.host.isConnected && frontFx.root.parentElement === frontFx.host) {
+        const backParent = backFx.host.parentElement;
+        const frontParent = frontFx.host.parentElement;
         let relevant = false;
         for (let i = 0;i < records.length; i += 1) {
-          const record = records[i];
-          const target = record.target;
-          if (backFx.root.contains(target) || frontFx.root.contains(target) || hud?.root.contains(target)) {
-            continue;
-          }
-          if (target === document.body || target === backFx.host.parentElement || target === frontFx.host.parentElement) {
+          const target = records[i].target;
+          if (target === document.body || target === backParent || target === frontParent) {
             relevant = true;
             break;
           }
@@ -16216,6 +16494,9 @@ function setup(ctx) {
   let pointerNormX = 0;
   let pointerNormY = 0;
   let scrollNormY = 0;
+  let lastPointerPushMs = 0;
+  let pendingScrollTarget = null;
+  let scrollParallaxRafId = null;
   const pushParallax = () => {
     if (currentPrefs.parallaxEnabled === false || getReducedMotion() || currentPrefs.pauseEffects) {
       setAtmosphereParallax(0, 0);
@@ -16226,6 +16507,12 @@ function setup(ctx) {
   const onPointerMove = (event) => {
     if (event.pointerType === "touch")
       return;
+    if (currentPrefs.parallaxEnabled === false || getReducedMotion() || currentPrefs.pauseEffects)
+      return;
+    const now = performance.now();
+    if (now - lastPointerPushMs < 32)
+      return;
+    lastPointerPushMs = now;
     const w = Math.max(1, window.innerWidth);
     const h = Math.max(1, window.innerHeight);
     pointerNormX = clamp((event.clientX / w - 0.5) * 2, -1, 1);
@@ -16233,17 +16520,29 @@ function setup(ctx) {
     pushParallax();
   };
   const onScrollParallax = (event) => {
+    if (currentPrefs.parallaxEnabled === false || getReducedMotion() || currentPrefs.pauseEffects)
+      return;
     const target = event.target;
     if (!target || target === document)
       return;
     const el2 = target;
     if (typeof el2.scrollTop !== "number" || typeof el2.scrollHeight !== "number")
       return;
-    const maxScroll = Math.max(1, el2.scrollHeight - el2.clientHeight);
-    if (maxScroll < 80)
+    pendingScrollTarget = el2;
+    if (scrollParallaxRafId !== null)
       return;
-    scrollNormY = clamp((el2.scrollTop / maxScroll - 0.5) * 2, -1, 1);
-    pushParallax();
+    scrollParallaxRafId = window.requestAnimationFrame(() => {
+      scrollParallaxRafId = null;
+      const scrollEl = pendingScrollTarget;
+      pendingScrollTarget = null;
+      if (!scrollEl || !scrollEl.isConnected)
+        return;
+      const maxScroll = Math.max(1, scrollEl.scrollHeight - scrollEl.clientHeight);
+      if (maxScroll < 80)
+        return;
+      scrollNormY = clamp((scrollEl.scrollTop / maxScroll - 0.5) * 2, -1, 1);
+      pushParallax();
+    });
   };
   window.addEventListener("pointermove", onPointerMove, { passive: true });
   document.addEventListener("scroll", onScrollParallax, { passive: true, capture: true });
@@ -16281,6 +16580,11 @@ function setup(ctx) {
     syncDuckState();
   });
   cleanups.push(() => {
+    if (scrollParallaxRafId !== null) {
+      window.cancelAnimationFrame(scrollParallaxRafId);
+      scrollParallaxRafId = null;
+    }
+    pendingScrollTarget = null;
     window.removeEventListener("pointermove", onPointerMove);
     document.removeEventListener("scroll", onScrollParallax, true);
     document.removeEventListener("play", onMediaPlay, true);

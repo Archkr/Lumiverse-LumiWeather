@@ -1,5 +1,7 @@
 export type WeatherCondition = "clear" | "cloudy" | "rain" | "storm" | "snow" | "fog";
 export type WeatherLayerMode = "back" | "front" | "both";
+export type WeatherPerformancePreset = "high" | "balanced" | "performance" | "eco";
+export type WeatherFpsCap = "auto" | 60 | 30 | 20 | 15;
 export type WeatherPalette = "dawn" | "day" | "dusk" | "night" | "storm" | "mist" | "snow";
 export type WeatherWindDirection = "none" | "north" | "northeast" | "east" | "southeast" | "south" | "southwest" | "west" | "northwest";
 export type ReducedMotionMode = "system" | "always" | "never";
@@ -217,6 +219,8 @@ export interface WeatherPrefs {
   effectsEnabled: boolean;
   lightningFlashEnabled: boolean;
   layerMode: WeatherLayerMode;
+  performancePreset?: WeatherPerformancePreset;
+  fpsCap?: WeatherFpsCap;
   intensity: number;
   reducedMotion: ReducedMotionMode;
   temperatureUnit: TemperatureUnit;

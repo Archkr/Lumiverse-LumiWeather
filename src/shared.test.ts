@@ -175,4 +175,22 @@ describe("story weather normalization", () => {
     expect(tagged.exposure).toBe("indoor");
     expect(tagged.phenomenon).toBe("blossoms");
   });
+
+  test("normalizes graphics performancePreset and fpsCap preferences with safe defaults", () => {
+    const defaults = normalizePrefs({});
+    expect(defaults.performancePreset).toBe("balanced");
+    expect(defaults.fpsCap).toBe("auto");
+
+    const custom = normalizePrefs({ performancePreset: "performance", fpsCap: 30 });
+    expect(custom.performancePreset).toBe("performance");
+    expect(custom.fpsCap).toBe(30);
+
+    const stringCap = normalizePrefs({ performancePreset: "eco", fpsCap: "15" });
+    expect(stringCap.performancePreset).toBe("eco");
+    expect(stringCap.fpsCap).toBe(15);
+
+    const invalid = normalizePrefs({ performancePreset: "ultra-mega", fpsCap: 999 });
+    expect(invalid.performancePreset).toBe("balanced");
+    expect(invalid.fpsCap).toBe("auto");
+  });
 });

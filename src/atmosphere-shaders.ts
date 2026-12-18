@@ -124,6 +124,7 @@ export const ATMOSPHERE_FRAGMENT_SHADER = `
   uniform float u_lightningFlash;
   uniform float u_lightningX;
   uniform float u_backdropDarken;
+  uniform float u_fogQuality;
 
   float sq(float x) {
     return x * x;
@@ -368,10 +369,26 @@ export const ATMOSPHERE_FRAGMENT_SHADER = `
       float speed = (0.036 + u_isSandstorm * 0.085) * u_windX;
       vec2 flow = vec2(speed * u_time, -0.012 * u_time);
 
-      // 9 hardware-filtered texture lookups replace 44 procedural hash21 calls
-      vec2 q = fbm2Vec(p * 1.65 - flow * 0.72);
-      float farBank = fbm3(p * 1.35 + q * 0.85 - flow * 0.55);
-      float nearBank = fbm4(p * 2.65 + q * 1.25 - flow * 1.15);
+      // Adaptive FBM detail based on u_fogQuality:
+      // 1.0 (High): 9 taps (fbm2Vec + fbm3 + fbm4)
+      // 0.5 (Balanced): 6 taps (sampleNoise2 + fbm2Vec + fbm3)
+      // 0.0 (Performance/Eco): 3 taps (sampleNoise2 + dual-channel fbm2Vec)
+      float farBank;
+      float nearBank;
+      if (u_fogQuality > 0.75) {
+        vec2 q = fbm2Vec(p * 1.65 - flow * 0.72);
+        farBank = fbm3(p * 1.35 + q * 0.85 - flow * 0.55);
+        nearBank = fbm4(p * 2.65 + q * 1.25 - flow * 1.15);
+      } else if (u_fogQuality > 0.25) {
+        vec2 q = sampleNoise2(p * 1.65 - flow * 0.72);
+        farBank = fbm2Vec(p * 1.35 + q * 0.85 - flow * 0.55).x;
+        nearBank = fbm3(p * 2.65 + q * 1.25 - flow * 1.15);
+      } else {
+        vec2 q = sampleNoise2(p * 1.65 - flow * 0.72);
+        vec2 banks = fbm2Vec(p * 2.15 + q * 1.05 - flow * 0.90);
+        farBank = banks.x;
+        nearBank = banks.y;
+      }
 
       float fFar = smoothstep(0.30, 0.82, farBank);
       float fNear = smoothstep(0.36, 0.84, nearBank);
@@ -436,8 +453,10 @@ export const ATMOSPHERE_FRAGMENT_SHADER = `
       composePremul(outRgb, outA, boltSkyTint, flashAmt, 0.78);
     }
 
-    float dither = (texture2D(u_noiseTex, gl_FragCoord.xy / 256.0).b - 0.5) / 255.0;
-    outRgb = max(vec3(0.0), outRgb + dither * clamp(outA, 0.0, 1.0));
+    if (u_fogQuality > 0.25) {
+      float dither = (texture2D(u_noiseTex, gl_FragCoord.xy / 256.0).b - 0.5) / 255.0;
+      outRgb = max(vec3(0.0), outRgb + dither * clamp(outA, 0.0, 1.0));
+    }
     gl_FragColor = vec4(outRgb, clamp(outA, 0.0, 0.97));
   }
 `;
@@ -863,14 +882,16 @@ export const RAIN_FRAGMENT_SHADER = `
   void main() {
     float px = v_uv.x * 2.0 - 1.0;
     float t = v_uv.y;
-    float headBulge = 1.0 + 0.42 * exp(-sq((t - 0.94) * 14.0));
+    float headBell = max(0.0, 1.0 - sq((t - 0.94) * 9.5));
+    float headBulge = 1.0 + 0.42 * headBell * headBell;
     float xDist = abs(px) / headBulge;
 
     float bodyProfile = smoothstep(0.54, 0.08, xDist);
-    float outerGlow = exp(-xDist * xDist * 3.4) * 0.34 * smoothstep(0.0, 0.35, t);
+    float glowBell = max(0.0, 1.0 - xDist * xDist * 1.15);
+    float outerGlow = glowBell * glowBell * 0.34 * smoothstep(0.0, 0.35, t);
     float contrastRim = smoothstep(0.96, 0.44, xDist) * (1.0 - bodyProfile) * u_bgContrast * 0.42;
 
-    float longAlpha = smoothstep(0.0, 0.16, t) * pow(max(0.0001, t), 0.85) * smoothstep(1.0, 0.955, t);
+    float longAlpha = smoothstep(0.0, 0.16, t) * (t * (1.14 - 0.14 * t)) * smoothstep(1.0, 0.955, t);
     float headSpec = smoothstep(0.76, 0.96, t);
 
     vec3 streakCol = mix(v_colorA.rgb, v_colorB.rgb, smoothstep(0.22, 0.82, t));
@@ -1086,28 +1107,25 @@ export const PARTICLE_FRAGMENT_SHADER = `
   varying vec4 v_colorA;
   varying vec4 v_colorB;
 
+  uniform sampler2D u_noiseTex;
   uniform float u_frontMask;
   uniform float u_bgContrast;
-
-  float hash21(vec2 p) {
-    p = fract(p * vec2(127.1, 311.7));
-    p += dot(p, p + 34.23);
-    return fract(p.x * p.y);
-  }
 
   float sq(float x) {
     return x * x;
   }
 
-  float noise2(vec2 p) {
+  float fastExpNeg(float x) {
+    float t = max(0.0, 1.0 - x * 0.25);
+    t *= t;
+    return t * t;
+  }
+
+  float sampleMariaNoise(vec2 p) {
     vec2 i = floor(p);
     vec2 f = fract(p);
     vec2 u = f * f * (3.0 - 2.0 * f);
-    return mix(
-      mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
-      mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
-      u.y
-    );
+    return texture2D(u_noiseTex, (i + u + 0.5) / 256.0).r;
   }
 
   void main() {
@@ -1136,8 +1154,8 @@ export const PARTICLE_FRAGMENT_SHADER = `
         float ndotl = dot(vec3(np.x, -np.y, z), lightDir);
         float lit = smoothstep(-0.07, 0.14, ndotl);
 
-        float maria1 = noise2(np * 2.4 + vec2(1.7, 3.1));
-        float maria2 = noise2(np * 5.2 - vec2(0.8, 2.4));
+        float maria1 = sampleMariaNoise(np * 2.4 + vec2(1.7, 3.1));
+        float maria2 = sampleMariaNoise(np * 5.2 - vec2(0.8, 2.4));
         float surfaceAlbedo = 0.84 + 0.16 * smoothstep(0.32, 0.74, maria1 * 0.68 + maria2 * 0.32);
         float limb = 0.86 + 0.14 * z;
 
@@ -1159,9 +1177,9 @@ export const PARTICLE_FRAGMENT_SHADER = `
       float r = length(p);
       if (r >= 1.0) discard;
       float ringR = 0.42 + v_param * 0.46;
-      float ring1 = exp(-sq((r - ringR) * 11.5));
-      float ring2 = exp(-sq((r - ringR * 0.64) * 13.0)) * 0.42;
-      float glow = exp(-sq((r - ringR) * 4.5)) * 0.26;
+      float ring1 = fastExpNeg(sq((r - ringR) * 11.5));
+      float ring2 = fastExpNeg(sq((r - ringR * 0.64) * 13.0)) * 0.42;
+      float glow = fastExpNeg(sq((r - ringR) * 4.5)) * 0.26;
       float specArc = 0.72 + 0.28 * abs(p.y / max(0.05, r));
       col = mix(v_colorA.rgb, v_colorB.rgb, clamp(ring1 + specArc * 0.3, 0.0, 1.0));
       alpha = clamp((ring1 + ring2 + glow) * smoothstep(1.0, 0.84, r), 0.0, 1.0) * v_colorA.a;
@@ -1171,15 +1189,15 @@ export const PARTICLE_FRAGMENT_SHADER = `
       float lift = sin(clamp(v_param / 0.65, 0.0, 1.0) * 3.14159);
       vec2 arcP = vec2(p.x * 1.15, (p.y - 0.42) * 2.2);
       float arcR = length(arcP);
-      float crownArc = exp(-sq((arcR - (0.45 + v_param * 0.35)) * 8.5)) * smoothstep(0.45, 0.05, p.y);
+      float crownArc = fastExpNeg(sq((arcR - (0.45 + v_param * 0.35)) * 8.5)) * smoothstep(0.45, 0.05, p.y);
 
       float spread = 0.25 + v_param * 0.48;
       vec2 dLeft = p - vec2(-spread, 0.35 - lift * 0.78);
       vec2 dMid = p - vec2(0.0, 0.22 - lift * 1.05);
       vec2 dRight = p - vec2(spread, 0.38 - lift * 0.72);
-      float drops = exp(-dot(dLeft, dLeft) * 46.0)
-                  + exp(-dot(dMid, dMid) * 42.0)
-                  + exp(-dot(dRight, dRight) * 46.0);
+      float drops = fastExpNeg(dot(dLeft, dLeft) * 46.0)
+                  + fastExpNeg(dot(dMid, dMid) * 42.0)
+                  + fastExpNeg(dot(dRight, dRight) * 46.0);
 
       float total = clamp(crownArc * 0.78 + drops, 0.0, 1.0);
       col = mix(v_colorA.rgb, vec3(1.0), clamp(drops, 0.0, 1.0));
@@ -1204,8 +1222,8 @@ export const PARTICLE_FRAGMENT_SHADER = `
 
       // Razor-fine filament that tapers to zero at both tip and tail
       float taper = smoothstep(0.0, 0.22, xAlong) * smoothstep(1.0, 0.78, xAlong);
-      float filament = exp(-distY * distY * mix(64.0, 34.0, taper));
-      float wisp = exp(-distY * distY * 10.0) * 0.20;
+      float filament = fastExpNeg(distY * distY * mix(64.0, 34.0, taper));
+      float wisp = fastExpNeg(distY * distY * 10.0) * 0.20;
 
       float env = sin(prog * 3.14159);
       col = mix(v_colorB.rgb, v_colorA.rgb, filament);

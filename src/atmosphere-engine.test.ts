@@ -11,10 +11,13 @@ import {
   advanceFrameDeadline,
   bakeCloudAtlasPixels,
   hasAtmosphereLayerContent,
+  isAtmosphereTimeAnimated,
   parseCssColorToRgba,
+  resolveAtmospherePerformanceProfile,
   resolveAtmosphereTargetFps,
   resolveAtmosphereUniformTarget,
   resolveBackdropContrastBoost,
+  shouldRefreshOffscreenFbo,
 } from "./atmosphere-engine";
 import {
   ATMOSPHERE_FRAGMENT_SHADER,
@@ -269,7 +272,7 @@ describe("resolveAtmosphereUniformTarget", () => {
     expect(ATMOSPHERE_FRAGMENT_SHADER).toContain("beamTargetAngle");
   });
 
-  test("runs all focused scenes at 60 FPS and throttles unfocused windows to low power", () => {
+  test("adapts split-rate target FPS by preset, layer, scene motion, and explicit FPS cap", () => {
     const clearNight = {
       ...makeDefaultWeatherState(),
       condition: "clear" as const,
@@ -282,13 +285,37 @@ describe("resolveAtmosphereUniformTarget", () => {
       DEFAULT_PREFS,
       "back",
     );
+    // Balanced default throttles slow back layers to 15 FPS to prevent glass backdrop re-blur storms
     expect(
       resolveAtmosphereTargetFps(clearBack, clearNight, {
         windowFocused: true,
         lightningActive: false,
         transitioning: false,
+        kind: "back",
+        layerMode: "both",
+        performancePreset: "balanced",
       }),
-    ).toBe(60);
+    ).toBe(15);
+    expect(
+      resolveAtmosphereTargetFps(clearBack, clearNight, {
+        windowFocused: true,
+        lightningActive: false,
+        transitioning: false,
+        kind: "back",
+        layerMode: "both",
+        performancePreset: "performance",
+      }),
+    ).toBe(10);
+    expect(
+      resolveAtmosphereTargetFps(clearBack, clearNight, {
+        windowFocused: true,
+        lightningActive: false,
+        transitioning: false,
+        kind: "back",
+        layerMode: "both",
+        performancePreset: "eco",
+      }),
+    ).toBe(6);
     expect(
       resolveAtmosphereTargetFps(clearBack, clearNight, {
         windowFocused: false,
@@ -316,11 +343,50 @@ describe("resolveAtmosphereUniformTarget", () => {
       DEFAULT_PREFS,
       "back",
     );
+    const stormFront = resolveAtmosphereUniformTarget(
+      storm,
+      resolveSceneTokens(storm, 0.9),
+      DEFAULT_PREFS,
+      "front",
+    );
+    // High preset sustains 60 FPS on fast scenes; Balanced/Performance split-rate back vs front
     expect(
       resolveAtmosphereTargetFps(stormBack, storm, {
         windowFocused: true,
         lightningActive: false,
         transitioning: false,
+        kind: "back",
+        layerMode: "both",
+        performancePreset: "high",
+      }),
+    ).toBe(60);
+    expect(
+      resolveAtmosphereTargetFps(stormFront, storm, {
+        windowFocused: true,
+        lightningActive: false,
+        transitioning: false,
+        kind: "front",
+        layerMode: "both",
+        performancePreset: "balanced",
+      }),
+    ).toBe(30);
+    expect(
+      resolveAtmosphereTargetFps(stormBack, storm, {
+        windowFocused: true,
+        lightningActive: false,
+        transitioning: false,
+        kind: "back",
+        layerMode: "both",
+        performancePreset: "balanced",
+      }),
+    ).toBe(20);
+    // Lightning boosts up to 60 FPS (30 in eco) unless capped lower
+    expect(
+      resolveAtmosphereTargetFps(stormBack, storm, {
+        windowFocused: true,
+        lightningActive: true,
+        transitioning: false,
+        performancePreset: "balanced",
       }),
     ).toBe(60);
     expect(
@@ -328,61 +394,110 @@ describe("resolveAtmosphereUniformTarget", () => {
         windowFocused: true,
         lightningActive: true,
         transitioning: false,
+        performancePreset: "eco",
       }),
-    ).toBe(60);
-
-    const aurora = {
-      ...clearNight,
-      phenomenon: "aurora" as const,
-    };
-    const auroraBack = resolveAtmosphereUniformTarget(
-      aurora,
-      resolveSceneTokens(aurora, 0.7),
-      DEFAULT_PREFS,
-      "back",
-    );
+    ).toBe(30);
+    // Explicit FPS cap limits target cleanly and never raises `back` above its preset ceiling in `both` mode
     expect(
-      resolveAtmosphereTargetFps(auroraBack, aurora, {
+      resolveAtmosphereTargetFps(stormFront, storm, {
         windowFocused: true,
         lightningActive: false,
         transitioning: false,
+        kind: "front",
+        layerMode: "both",
+        performancePreset: "high",
+        fpsCap: 20,
       }),
-    ).toBe(60);
+    ).toBe(20);
     expect(
-      resolveAtmosphereTargetFps(auroraBack, aurora, {
-        windowFocused: false,
-        lightningActive: false,
-        transitioning: false,
-      }),
-    ).toBe(4);
-
-    const blossoms = {
-      ...makeDefaultWeatherState(),
-      condition: "clear" as const,
-      palette: "day" as const,
-      phenomenon: "blossoms" as const,
-      intensity: 0.7,
-    };
-    const blossomsBack = resolveAtmosphereUniformTarget(
-      blossoms,
-      resolveSceneTokens(blossoms, 0.7),
-      DEFAULT_PREFS,
-      "back",
-    );
-    expect(
-      resolveAtmosphereTargetFps(blossomsBack, blossoms, {
+      resolveAtmosphereTargetFps(stormBack, storm, {
         windowFocused: true,
         lightningActive: false,
         transitioning: false,
+        kind: "back",
+        layerMode: "both",
+        performancePreset: "eco",
+        fpsCap: 60,
       }),
-    ).toBe(60);
+    ).toBe(6);
     expect(
-      resolveAtmosphereTargetFps(blossomsBack, blossoms, {
-        windowFocused: false,
+      resolveAtmosphereTargetFps(stormBack, storm, {
+        windowFocused: true,
         lightningActive: false,
         transitioning: false,
+        kind: "back",
+        layerMode: "both",
+        performancePreset: "performance",
+        fpsCap: 60,
       }),
-    ).toBe(4);
+    ).toBe(15);
+    expect(
+      resolveAtmosphereTargetFps(clearBack, clearNight, {
+        windowFocused: true,
+        lightningActive: false,
+        transitioning: false,
+        kind: "back",
+        layerMode: "both",
+        performancePreset: "balanced",
+        fpsCap: 60,
+      }),
+    ).toBe(15);
+  });
+
+  test("caches offscreen FBOs between throttled refreshes and scales quality presets monotonically", () => {
+    expect(shouldRefreshOffscreenFbo(1000, Number.NEGATIVE_INFINITY, 12, false)).toBe(true);
+    expect(shouldRefreshOffscreenFbo(1020, 1000, 12, false)).toBe(false);
+    expect(shouldRefreshOffscreenFbo(1085, 1000, 12, false)).toBe(true);
+    expect(shouldRefreshOffscreenFbo(1010, 1000, 12, true)).toBe(true);
+
+    const clearDay = { ...makeDefaultWeatherState(), condition: "clear" as const, palette: "day" as const, intensity: 0.4 };
+    const clearU = resolveAtmosphereUniformTarget(clearDay, resolveSceneTokens(clearDay, 0.4), DEFAULT_PREFS, "back");
+    expect(isAtmosphereTimeAnimated(clearU)).toBe(true); // daytime god-rays active
+
+    const calmNight = { ...makeDefaultWeatherState(), condition: "cloudy" as const, palette: "night" as const, intensity: 0.4 };
+    const calmNightU = resolveAtmosphereUniformTarget(calmNight, resolveSceneTokens(calmNight, 0.4), DEFAULT_PREFS, "back");
+    expect(isAtmosphereTimeAnimated(calmNightU)).toBe(false);
+
+    const high = resolveAtmospherePerformanceProfile("high");
+    const balanced = resolveAtmospherePerformanceProfile("balanced");
+    const perf = resolveAtmospherePerformanceProfile("performance");
+    const eco = resolveAtmospherePerformanceProfile("eco");
+    expect(high.maxFrontPixels).toBeGreaterThan(balanced.maxFrontPixels);
+    expect(balanced.maxFrontPixels).toBeGreaterThan(perf.maxFrontPixels);
+    expect(perf.maxFrontPixels).toBeGreaterThan(eco.maxFrontPixels);
+    expect(high.fogQuality).toBeGreaterThan(balanced.fogQuality);
+    expect(balanced.fogQuality).toBeGreaterThan(perf.fogQuality);
+    expect(eco.backParticleScaleInBoth).toBe(0);
+  });
+
+  test("deduplicates front clouds & calm motes in both mode and removes costly shader/CSS hotspots", () => {
+    const cloudy = { ...makeDefaultWeatherState(), condition: "cloudy" as const, palette: "day" as const, intensity: 0.7 };
+    const cloudyFront = resolveAtmosphereUniformTarget(
+      cloudy,
+      resolveSceneTokens(cloudy, 0.7),
+      { ...DEFAULT_PREFS, layerMode: "both", performancePreset: "balanced" },
+      "front",
+    );
+    expect(cloudyFront.cloudOpacity).toBe(0);
+    expect(cloudyFront.moteOpacity).toBe(0);
+    expect(hasAtmosphereLayerContent(cloudyFront, cloudy, false)).toBe(false);
+
+    // Eco disables back particles in `both` mode, including motes
+    const clearDay = { ...makeDefaultWeatherState(), condition: "clear" as const, palette: "day" as const, intensity: 0.7 };
+    const ecoBack = resolveAtmosphereUniformTarget(
+      clearDay,
+      resolveSceneTokens(clearDay, 0.7),
+      { ...DEFAULT_PREFS, layerMode: "both", performancePreset: "eco" },
+      "back",
+    );
+    expect(ecoBack.moteOpacity).toBe(0);
+
+    expect(ATMOSPHERE_FRAGMENT_SHADER).toContain("uniform float u_fogQuality;");
+    expect(RAIN_FRAGMENT_SHADER).not.toContain("exp(");
+    expect(RAIN_FRAGMENT_SHADER).not.toContain("pow(");
+    expect(PARTICLE_FRAGMENT_SHADER).toContain("u_noiseTex");
+    expect(PARTICLE_FRAGMENT_SHADER).not.toContain("hash21");
+    expect(WEATHER_HUD_CSS).not.toContain("backdrop-filter: blur(18px)");
   });
 
   test("phase-aligned deadline pacer sustains ~60 FPS on 60Hz, 120Hz, and 144Hz displays", () => {
