@@ -1061,6 +1061,42 @@ export const WEATHER_HUD_CSS = `${STUDIO_DRAWER_CSS}
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
+.weather-hud-pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.weather-hud-pill-btn {
+  appearance: none;
+  flex: 1 1 auto;
+  min-height: 26px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(242, 246, 255, 0.78);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.weather-hud-pill-btn:hover {
+  background: rgba(255, 255, 255, 0.13);
+  color: #ffffff;
+}
+
+.weather-hud-pill-btn[data-active="true"],
+.weather-hud-pill-btn[aria-pressed="true"] {
+  background: rgba(139, 124, 246, 0.28);
+  border-color: rgba(167, 154, 255, 0.55);
+  color: #ffffff;
+}
+
 .weather-hud-chip,
 .weather-hud-preset {
   min-height: 35px;

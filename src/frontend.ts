@@ -514,11 +514,11 @@ function createHudWidget(
     presetsLabel.textContent = "Scene & Time of Day";
 
     const diurnalRow = document.createElement("div");
-    diurnalRow.className = "weather-hud-mode-row";
+    diurnalRow.className = "weather-hud-pill-row";
     for (const phase of ["dawn", "day", "dusk", "night"] as const) {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "weather-hud-mode-btn";
+      btn.className = "weather-hud-pill-btn";
       btn.textContent = phase.charAt(0).toUpperCase() + phase.slice(1);
       btn.title = `Switch scene time to ${phase}`;
       protectInteractive(btn);
@@ -531,7 +531,7 @@ function createHudWidget(
 
     let hudPresetCategory: string = "festivals";
     const catRow = document.createElement("div");
-    catRow.className = "weather-hud-mode-row";
+    catRow.className = "weather-hud-pill-row";
     const catBtns = new Map<string, HTMLButtonElement>();
     const presetGrid = document.createElement("div");
     presetGrid.className = "weather-hud-preset-grid";
@@ -558,8 +558,9 @@ function createHudWidget(
     for (const cat of WEATHER_PRESET_CATEGORIES) {
       const b = document.createElement("button");
       b.type = "button";
-      b.className = "weather-hud-mode-btn";
+      b.className = "weather-hud-pill-btn";
       b.textContent = shortCatLabels[cat.id] ?? cat.label;
+      b.title = cat.label;
       protectInteractive(b);
       b.addEventListener("click", (event) => {
         event.stopPropagation();

@@ -694,15 +694,21 @@ html[data-glass] .lws-tabs {
 }
 
 .lws-filter-strip {
-  display: inline-flex;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
 }
 
 .lws-filter-btn {
   appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  white-space: nowrap;
   height: 24px;
-  padding: 0 8px;
+  padding: 0 9px;
   border: 0;
   border-radius: 999px;
   background: transparent;
@@ -710,6 +716,7 @@ html[data-glass] .lws-tabs {
   font: inherit;
   font-size: calc(11px * var(--lumiverse-font-scale, 1));
   font-weight: 600;
+  line-height: 1;
   cursor: pointer;
   transition: background var(--lumiverse-transition-fast, 150ms ease), color var(--lumiverse-transition-fast, 150ms ease);
 }

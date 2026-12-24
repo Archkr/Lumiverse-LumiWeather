@@ -12665,9 +12665,20 @@ function createSettingsUI(sendToBackend, options) {
     diurnalStrip.appendChild(btn);
   }
   const filterStrip = el("div", "lws-filter-strip");
+  const shortCategoryLabels = {
+    festivals: "Festivals",
+    weather: "Weather",
+    interiors: "Cozy",
+    fantasy: "Fantasy",
+    scifi: "Sci-Fi"
+  };
   const filterDefs = [
-    { id: "all", label: "All" },
-    ...WEATHER_PRESET_CATEGORIES.map((c) => ({ id: c.id, label: c.label }))
+    { id: "all", label: "All", title: "All atmosphere presets" },
+    ...WEATHER_PRESET_CATEGORIES.map((c) => ({
+      id: c.id,
+      label: shortCategoryLabels[c.id] ?? c.label,
+      title: c.label
+    }))
   ];
   const filterBtns = new Map;
   const presetGrid = el("div", "lws-preset-grid");
@@ -12684,6 +12695,7 @@ function createSettingsUI(sendToBackend, options) {
   for (const def of filterDefs) {
     const btn = el("button", "lws-filter-btn", def.label);
     btn.type = "button";
+    btn.title = def.title;
     btn.setAttribute("aria-pressed", String(def.id === activePresetCategory));
     btn.addEventListener("click", () => applyPresetFilter(def.id));
     filterBtns.set(def.id, btn);
@@ -15041,15 +15053,21 @@ html[data-glass] .lws-tabs {
 }
 
 .lws-filter-strip {
-  display: inline-flex;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
 }
 
 .lws-filter-btn {
   appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  white-space: nowrap;
   height: 24px;
-  padding: 0 8px;
+  padding: 0 9px;
   border: 0;
   border-radius: 999px;
   background: transparent;
@@ -15057,6 +15075,7 @@ html[data-glass] .lws-tabs {
   font: inherit;
   font-size: calc(11px * var(--lumiverse-font-scale, 1));
   font-weight: 600;
+  line-height: 1;
   cursor: pointer;
   transition: background var(--lumiverse-transition-fast, 150ms ease), color var(--lumiverse-transition-fast, 150ms ease);
 }
@@ -17041,6 +17060,42 @@ var WEATHER_HUD_CSS = `${STUDIO_DRAWER_CSS}
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
+.weather-hud-pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.weather-hud-pill-btn {
+  appearance: none;
+  flex: 1 1 auto;
+  min-height: 26px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(242, 246, 255, 0.78);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.weather-hud-pill-btn:hover {
+  background: rgba(255, 255, 255, 0.13);
+  color: #ffffff;
+}
+
+.weather-hud-pill-btn[data-active="true"],
+.weather-hud-pill-btn[aria-pressed="true"] {
+  background: rgba(139, 124, 246, 0.28);
+  border-color: rgba(167, 154, 255, 0.55);
+  color: #ffffff;
+}
+
 .weather-hud-chip,
 .weather-hud-preset {
   min-height: 35px;
@@ -17686,11 +17741,11 @@ function createHudWidget(ctx, initialPosition, expanded, mobile, keyboardState, 
     presetsLabel.className = "weather-hud-section-label";
     presetsLabel.textContent = "Scene & Time of Day";
     const diurnalRow = document.createElement("div");
-    diurnalRow.className = "weather-hud-mode-row";
+    diurnalRow.className = "weather-hud-pill-row";
     for (const phase of ["dawn", "day", "dusk", "night"]) {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "weather-hud-mode-btn";
+      btn.className = "weather-hud-pill-btn";
       btn.textContent = phase.charAt(0).toUpperCase() + phase.slice(1);
       btn.title = `Switch scene time to ${phase}`;
       protectInteractive(btn);
@@ -17702,7 +17757,7 @@ function createHudWidget(ctx, initialPosition, expanded, mobile, keyboardState, 
     }
     let hudPresetCategory = "festivals";
     const catRow = document.createElement("div");
-    catRow.className = "weather-hud-mode-row";
+    catRow.className = "weather-hud-pill-row";
     const catBtns = new Map;
     const presetGrid = document.createElement("div");
     presetGrid.className = "weather-hud-preset-grid";
@@ -17727,8 +17782,9 @@ function createHudWidget(ctx, initialPosition, expanded, mobile, keyboardState, 
     for (const cat of WEATHER_PRESET_CATEGORIES) {
       const b = document.createElement("button");
       b.type = "button";
-      b.className = "weather-hud-mode-btn";
+      b.className = "weather-hud-pill-btn";
       b.textContent = shortCatLabels[cat.id] ?? cat.label;
+      b.title = cat.label;
       protectInteractive(b);
       b.addEventListener("click", (event) => {
         event.stopPropagation();

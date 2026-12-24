@@ -725,9 +725,20 @@ export function createSettingsUI(
   }
 
   const filterStrip = el("div", "lws-filter-strip");
-  const filterDefs: Array<{ id: PresetCategory; label: string }> = [
-    { id: "all", label: "All" },
-    ...WEATHER_PRESET_CATEGORIES.map((c) => ({ id: c.id as PresetCategory, label: c.label })),
+  const shortCategoryLabels: Record<WeatherPresetCategory, string> = {
+    festivals: "Festivals",
+    weather: "Weather",
+    interiors: "Cozy",
+    fantasy: "Fantasy",
+    scifi: "Sci-Fi",
+  };
+  const filterDefs: Array<{ id: PresetCategory; label: string; title: string }> = [
+    { id: "all", label: "All", title: "All atmosphere presets" },
+    ...WEATHER_PRESET_CATEGORIES.map((c) => ({
+      id: c.id as PresetCategory,
+      label: shortCategoryLabels[c.id] ?? c.label,
+      title: c.label,
+    })),
   ];
   const filterBtns = new Map<PresetCategory, HTMLButtonElement>();
   const presetGrid = el("div", "lws-preset-grid");
@@ -751,6 +762,7 @@ export function createSettingsUI(
   for (const def of filterDefs) {
     const btn = el("button", "lws-filter-btn", def.label);
     btn.type = "button";
+    btn.title = def.title;
     btn.setAttribute("aria-pressed", String(def.id === activePresetCategory));
     btn.addEventListener("click", () => applyPresetFilter(def.id));
     filterBtns.set(def.id, btn);
