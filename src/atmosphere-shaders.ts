@@ -65,6 +65,18 @@ export const SPRITE_CELL = {
   METEOR: 17,
   HAIL: 18,
   BUBBLE: 19,
+  LANTERN: 20,
+  CONFETTI: 21,
+  FIREWORK_SPARK: 22,
+  BOKEH_ORB: 23,
+  WISP: 24,
+  SPORE: 25,
+  AETHER_RUNE: 26,
+  POLLEN: 27,
+  DIAMOND_GLINT: 28,
+  KITE_BALLOON: 29,
+  PLANKTON: 30,
+  LEAF_SHADOW: 31,
 } as const;
 
 export const ATMOSPHERE_VERTEX_SHADER = `
@@ -116,11 +128,23 @@ export const ATMOSPHERE_FRAGMENT_SHADER = `
   uniform float u_isIndoor;
   uniform float u_isUnderwater;
   uniform float u_isVehicle;
+  uniform float u_isSpace;
+  uniform float u_isCanopy;
   uniform float u_indoorWarmth;
   uniform float u_rainbowOpacity;
   uniform float u_eclipseStrength;
   uniform float u_bloodMoon;
   uniform float u_heatHaze;
+  uniform float u_daylight;
+  uniform float u_twilight;
+  uniform float u_night;
+  uniform float u_neonHaze;
+  uniform float u_cosmicNebula;
+  uniform float u_wildfireHaze;
+  uniform float u_frostGlass;
+  uniform float u_fireworkFlash;
+  uniform vec2 u_fireworkPos;
+  uniform vec3 u_fireworkColor;
   uniform float u_lightningFlash;
   uniform float u_lightningX;
   uniform float u_backdropDarken;
@@ -231,11 +255,12 @@ export const ATMOSPHERE_FRAGMENT_SHADER = `
       composePremul(outRgb, outA, moonScatter, mAlpha, 0.65);
     }
 
-    // 3. Multi-curtain geomagnetic Aurora Borealis (emerald -> cyan -> violet -> rose)
+    // 3. Multi-curtain geomagnetic Aurora Borealis (night curtains / daylight nacreous shimmer)
     if (u_auroraOpacity > 0.004 && uv.y < 0.78) {
       float yFade = smoothstep(0.01, 0.18, uv.y) * smoothstep(0.78, 0.34, uv.y);
       float auroraAspect = max(aspect, 0.92);
       float xCentered = (uv.x - 0.5) * auroraAspect;
+      float dayPearl = smoothstep(0.45, 0.9, u_daylight);
 
       for (int c = 0; c < 2; c++) {
         float cf = float(c);
@@ -259,11 +284,32 @@ export const ATMOSPHERE_FRAGMENT_SHADER = `
           vec3 aCol = mix(emerald, cyan, smoothstep(0.18, 0.52, altT));
           aCol = mix(aCol, violet, smoothstep(0.48, 0.92, altT));
           aCol = mix(aCol, rose, smoothstep(0.22, 0.0, altT) * 0.42);
+          // Daytime polar twilight shifts toward delicate iridescent nacreous pearl
+          vec3 pearlCol = mix(vec3(0.92, 0.96, 1.0), mix(vec3(0.98, 0.82, 0.92), vec3(0.74, 0.95, 0.98), altT), 0.55);
+          aCol = mix(aCol, pearlCol, dayPearl * 0.72);
 
-          float aAlpha = intensity * u_auroraOpacity * (cf == 0.0 ? 0.78 : 0.55);
+          float aAlpha = intensity * u_auroraOpacity * (cf == 0.0 ? 0.78 : 0.55) * mix(1.0, 0.62, dayPearl);
           composePremul(outRgb, outA, aCol, aAlpha, 0.72);
         }
       }
+    }
+
+    // 3b. Deep-space Cosmic Nebula bands (cosmic-nebula phenomenon & space exposure)
+    if (u_cosmicNebula > 0.01) {
+      vec2 np = vec2((uv.x - 0.5) * aspect, uv.y - 0.44) + u_parallax * 0.01;
+      float diag = (np.x * 0.62 + np.y * 0.78);
+      float bandEnv = exp(-diag * diag * 3.8);
+      vec2 warp = sampleNoise2(np * 1.45 + vec2(u_time * 0.018, -u_time * 0.012));
+      float nebA = fbm3(np * 2.1 + warp * 1.15);
+      float nebB = fbm3(np * 3.4 - warp * 0.85 + vec2(4.2, 2.7));
+      float wisps = smoothstep(0.26, 0.84, nebA * 0.68 + nebB * 0.44) * (0.35 + 0.65 * bandEnv);
+      vec3 deepIndigo = vec3(0.18, 0.14, 0.48);
+      vec3 nebulaMagenta = vec3(0.78, 0.24, 0.68);
+      vec3 nebulaTeal = vec3(0.16, 0.78, 0.88);
+      vec3 nebCol = mix(deepIndigo, nebulaMagenta, smoothstep(0.32, 0.72, nebA));
+      nebCol = mix(nebCol, nebulaTeal, smoothstep(0.42, 0.82, nebB) * 0.65);
+      float nebAlpha = clamp(wisps * u_cosmicNebula * 0.58, 0.0, 0.66);
+      composePremul(outRgb, outA, nebCol, nebAlpha, 0.62);
     }
 
     // 4. Dual-lobe dynamic solar arc corona glow (+ total solar eclipse occultation & diamond-ring corona)
@@ -298,9 +344,11 @@ export const ATMOSPHERE_FRAGMENT_SHADER = `
       }
     }
 
-    // 5. Dynamic polar-fanning crepuscular god-rays (tracking solar arc position)
+    // 5. Dynamic polar-fanning crepuscular god-rays (warm sunbeams by day / silver moonbeams by night)
     if (u_beamOpacity > 0.003 && uv.y < 0.92) {
-      vec2 sunOrigin = vec2(u_sunPos.x, min(u_sunPos.y - 0.12, 0.06)) + u_parallax * 0.009;
+      float nightBeam = smoothstep(0.35, 0.8, u_night);
+      vec2 raySource = mix(u_sunPos, u_moonPos, nightBeam);
+      vec2 sunOrigin = vec2(raySource.x, min(raySource.y - 0.12, 0.06)) + u_parallax * 0.009;
       vec2 rel = vec2((uv.x - sunOrigin.x) * aspect, uv.y - sunOrigin.y);
       float dist = length(rel);
       float angle = atan(rel.x, max(0.02, rel.y));
@@ -314,13 +362,16 @@ export const ATMOSPHERE_FRAGMENT_SHADER = `
 
       float distFade = smoothstep(0.02, 0.28, dist) * smoothstep(1.38, 0.25, dist);
       float beamVal = corridor * (0.28 + 0.72 * shafts) * distFade;
-      vec3 beamTint = mix(u_beamColor.rgb, vec3(1.0, 0.97, 0.90), 0.25);
+      vec3 dayTint = mix(u_beamColor.rgb, vec3(1.0, 0.96, 0.86), 0.28);
+      vec3 moonTint = mix(vec3(0.68, 0.80, 0.98), vec3(0.88, 0.93, 1.0), 0.35);
+      vec3 beamTint = mix(dayTint, moonTint, nightBeam * 0.85);
       float bAlpha = clamp(beamVal * u_beamOpacity * (0.45 + u_beamColor.a * 0.85), 0.0, 0.72);
       composePremul(outRgb, outA, beamTint, bAlpha, 0.74);
     }
 
-    // 5b. Prismatic Rainbow Arc (primary + faint secondary bow)
+    // 5b. Prismatic Rainbow Arc (solar rainbow by day / ethereal pale-silver moonbow at night)
     if (u_rainbowOpacity > 0.01 && uv.y < 0.85) {
+      float moonbowMix = smoothstep(0.45, 0.85, u_night);
       vec2 bowCenter = vec2(0.56, 0.96) + u_parallax * 0.008;
       vec2 bp = vec2((uv.x - bowCenter.x) * aspect, uv.y - bowCenter.y);
       float br = length(bp);
@@ -328,29 +379,77 @@ export const ATMOSPHERE_FRAGMENT_SHADER = `
       if (abs(primaryBand) < 1.35) {
         float env = exp(-primaryBand * primaryBand * 2.2) * smoothstep(0.84, 0.42, uv.y);
         float t = clamp(primaryBand * 0.5 + 0.5, 0.0, 1.0);
-        // Smooth spectral gradient: violet -> blue -> cyan -> green -> yellow -> orange -> red
         vec3 prism = 0.54 + 0.46 * cos(6.28318 * (vec3(0.0, 0.33, 0.67) + (1.0 - t) * 0.78));
-        composePremul(outRgb, outA, prism, clamp(env * u_rainbowOpacity * 0.34, 0.0, 0.38), 0.65);
+        vec3 lunarSilver = mix(vec3(0.76, 0.84, 0.96), prism, 0.18);
+        vec3 bowCol = mix(prism, lunarSilver, moonbowMix);
+        float bowScale = mix(0.34, 0.24 * (0.45 + 0.55 * u_moonIllumination), moonbowMix);
+        composePremul(outRgb, outA, bowCol, clamp(env * u_rainbowOpacity * bowScale, 0.0, 0.38), 0.65);
       }
       float secondaryBand = (br - 0.84) / 0.065;
-      if (abs(secondaryBand) < 1.25) {
+      if (abs(secondaryBand) < 1.25 && moonbowMix < 0.75) {
         float env2 = exp(-secondaryBand * secondaryBand * 2.4) * smoothstep(0.76, 0.35, uv.y);
         float t2 = clamp(1.0 - (secondaryBand * 0.5 + 0.5), 0.0, 1.0);
         vec3 prism2 = 0.54 + 0.46 * cos(6.28318 * (vec3(0.0, 0.33, 0.67) + (1.0 - t2) * 0.78));
-        composePremul(outRgb, outA, prism2, clamp(env2 * u_rainbowOpacity * 0.14, 0.0, 0.16), 0.65);
+        composePremul(outRgb, outA, prism2, clamp(env2 * u_rainbowOpacity * (1.0 - moonbowMix) * 0.14, 0.0, 0.16), 0.65);
       }
     }
 
-    // 5c. Underwater shimmering caustic light bands & depth rays
+    // 5c. Underwater shimmering caustic light bands (turquoise day / abyssal bioluminescent night)
     if (u_isUnderwater > 0.5) {
       vec2 cp = vec2((uv.x - 0.5) * aspect * 2.4, uv.y * 1.8);
       vec2 caust1 = sampleNoise2(cp * 1.8 + vec2(u_time * 0.14, -u_time * 0.11));
       vec2 caust2 = sampleNoise2(cp * 2.9 - vec2(u_time * 0.10, u_time * 0.15) + caust1 * 0.85);
       float ridge = pow(max(0.0001, 1.0 - abs(caust2.x - 0.5) * 2.0), 3.2);
       float surfaceFade = smoothstep(0.92, 0.04, uv.y);
-      float causticAlpha = clamp(ridge * surfaceFade * 0.34, 0.0, 0.42);
-      vec3 causticCol = mix(vec3(0.18, 0.76, 0.88), vec3(0.68, 0.97, 1.0), ridge);
-      composePremul(outRgb, outA, causticCol, causticAlpha, 0.72);
+      float abyssNight = smoothstep(0.35, 0.85, u_night);
+      float causticAlpha = clamp(ridge * surfaceFade * mix(0.34, 0.14, abyssNight), 0.0, 0.42);
+      vec3 dayCaustic = mix(vec3(0.18, 0.76, 0.88), vec3(0.68, 0.97, 1.0), ridge);
+      vec3 nightCaustic = mix(vec3(0.08, 0.38, 0.62), vec3(0.24, 0.88, 0.86), ridge);
+      composePremul(outRgb, outA, mix(dayCaustic, nightCaustic, abyssNight), causticAlpha, 0.72);
+    }
+
+    // 5d. Neon Haze & Sweeping Entertainment-District Spotlights (diurnal: vibrant night / subtle day)
+    if (u_neonHaze > 0.01) {
+      float nightWeight = clamp(0.22 + 0.78 * max(u_night, u_twilight * 0.72), 0.22, 1.0);
+      float neonAmp = u_neonHaze * nightWeight;
+      // Two counter-sweeping volumetric concert/club spotlights rising from lower horizon
+      for (int s = 0; s < 2; s++) {
+        float sf = float(s);
+        vec2 origin = vec2(sf == 0.0 ? 0.22 : 0.78, 1.06);
+        vec2 rel = vec2((uv.x - origin.x) * aspect, origin.y - uv.y);
+        float ang = atan(rel.x, max(0.05, rel.y));
+        float sweep = (sf == 0.0 ? 0.28 : -0.28) + sin(u_time * (0.42 + sf * 0.15) + sf * 2.1) * 0.42;
+        float cone = exp(-sq((ang - sweep) * 7.8));
+        float beamDist = smoothstep(0.0, 0.25, rel.y) * smoothstep(1.35, 0.15, length(rel));
+        vec3 spotCol = sf == 0.0 ? vec3(0.16, 0.92, 1.0) : vec3(1.0, 0.22, 0.76);
+        composePremul(outRgb, outA, spotCol, clamp(cone * beamDist * neonAmp * 0.34, 0.0, 0.36), 0.78);
+      }
+      // Lower wet-pavement neon glow & pulsing city reflection along horizon
+      float lowBand = smoothstep(0.56, 1.0, uv.y);
+      float pulse = 0.82 + 0.18 * sin(u_time * 1.9 + uv.x * 5.0);
+      vec3 leftNeon = vec3(1.0, 0.20, 0.68);
+      vec3 rightNeon = vec3(0.14, 0.88, 1.0);
+      vec3 neonWash = mix(leftNeon, rightNeon, smoothstep(0.18, 0.82, uv.x + sin(u_time * 0.35) * 0.12));
+      composePremul(outRgb, outA, neonWash, clamp(lowBand * neonAmp * pulse * 0.26, 0.0, 0.30), 0.68);
+    }
+
+    // 5e. Wildfire Smoke Haze & Smoldering Horizon Glow
+    if (u_wildfireHaze > 0.01) {
+      float smolderBand = smoothstep(0.42, 1.0, uv.y);
+      float flicker = 0.84 + 0.16 * sin(u_time * 2.4 + uv.x * 4.5);
+      vec3 daySmoke = vec3(0.84, 0.46, 0.18);
+      vec3 nightEmber = vec3(0.95, 0.30, 0.10);
+      vec3 fireCol = mix(daySmoke, nightEmber, smoothstep(0.3, 0.85, u_night));
+      composePremul(outRgb, outA, fireCol, clamp(smolderBand * u_wildfireHaze * flicker * 0.34, 0.0, 0.38), 0.56);
+    }
+
+    // 5f. Canopy Overhead Komorebi Shading Vignette (forest canopy / pergola exposure)
+    if (u_isCanopy > 0.5) {
+      float topCanopy = smoothstep(0.42, 0.0, uv.y);
+      float dap = sampleNoise2(vec2(uv.x * 4.2 + sin(u_time * 0.35) * 0.18, uv.y * 3.4)).x;
+      float shade = topCanopy * smoothstep(0.32, 0.78, dap) * 0.28;
+      vec3 leafShade = mix(vec3(0.06, 0.16, 0.08), vec3(0.03, 0.07, 0.09), u_night);
+      composePremul(outRgb, outA, leafShade, shade, 0.0);
     }
 
     // 6. Horizon Mie scattering & twilight glow gradient
@@ -422,13 +521,22 @@ export const ATMOSPHERE_FRAGMENT_SHADER = `
       composePremul(outRgb, outA, baseMist, fAlpha, 0.08);
     }
 
-    // 8. Indoor windowpane glass reflection sheen, moving vehicle cabin sheen & warm interior hearth glow
-    if (u_isIndoor > 0.5 || u_isVehicle > 0.5) {
+    // 8. Indoor windowpane glass reflection sheen, moving vehicle cabin sheen, reactive frost glass & warm interior hearth glow
+    if (u_isIndoor > 0.5 || u_isVehicle > 0.5 || u_isSpace > 0.5) {
       float edgeDist = length((uv - 0.5) * vec2(1.0, 1.0));
-      float edgeVignette = smoothstep(0.38, 0.78, edgeDist) * (u_isVehicle > 0.5 ? 0.11 : 0.085);
+      float edgeVignette = smoothstep(0.38, 0.78, edgeDist) * (u_isSpace > 0.5 ? 0.15 : u_isVehicle > 0.5 ? 0.11 : 0.085);
       float sheenSweep = u_isVehicle > 0.5 ? fract(u_time * 0.22) * 0.95 : 0.58;
       float diagSheen = exp(-sq((uv.x * 0.75 + uv.y * 0.65 - sheenSweep) * 5.5)) * 0.045;
-      composePremul(outRgb, outA, vec3(0.68, 0.80, 0.94), edgeVignette + diagSheen, 0.45);
+      vec3 glassTint = u_isSpace > 0.5 ? vec3(0.38, 0.54, 0.84) : vec3(0.68, 0.80, 0.94);
+      composePremul(outRgb, outA, glassTint, edgeVignette + diagSheen, 0.45);
+    }
+    if (u_frostGlass > 0.01) {
+      float edgeDist = length((uv - 0.5) * vec2(1.18, 1.12));
+      vec2 fNoise = sampleNoise2(uv * vec2(10.0 * aspect, 10.0));
+      float crystal = smoothstep(0.46, 0.86, edgeDist + (fNoise.x - 0.5) * 0.24);
+      float frostAlpha = clamp(crystal * u_frostGlass * 0.42, 0.0, 0.46);
+      vec3 frostCol = mix(vec3(0.76, 0.89, 1.0), vec3(0.95, 0.98, 1.0), fNoise.y);
+      composePremul(outRgb, outA, frostCol, frostAlpha, 0.35);
     }
     if (u_indoorWarmth > 0.01) {
       float hearthPulse = 0.86 + 0.14 * sin(u_time * 2.9) * cos(u_time * 1.7 + 0.8);
@@ -442,7 +550,7 @@ export const ATMOSPHERE_FRAGMENT_SHADER = `
       composePremul(outRgb, outA, heatTint, clamp(heatBand * 0.18, 0.0, 0.22), 0.55);
     }
 
-    // 9. Multi-zone lightning atmospheric flash & upper cloud-deck glow
+    // 9. Multi-zone lightning atmospheric flash & colored firework sky-bloom illumination
     if (u_lightningFlash > 0.005) {
       vec2 lPos = vec2(u_lightningX, 0.16);
       float lDist = length(vec2((uv.x - lPos.x) * aspect, uv.y - lPos.y));
@@ -451,6 +559,12 @@ export const ATMOSPHERE_FRAGMENT_SHADER = `
       float flashAmt = clamp((coreGlow + sheetGlow) * u_lightningFlash, 0.0, 0.88);
       vec3 boltSkyTint = mix(vec3(0.76, 0.86, 1.0), vec3(0.96, 0.98, 1.0), exp(-lDist * 5.0));
       composePremul(outRgb, outA, boltSkyTint, flashAmt, 0.78);
+    }
+    if (u_fireworkFlash > 0.005) {
+      float fDist = length(vec2((uv.x - u_fireworkPos.x) * aspect, uv.y - u_fireworkPos.y));
+      float fGlow = exp(-fDist * 3.4) * 0.62 + exp(-fDist * 1.6) * 0.22;
+      float fAmt = clamp(fGlow * u_fireworkFlash, 0.0, 0.68);
+      composePremul(outRgb, outA, mix(u_fireworkColor, vec3(1.0, 0.98, 0.94), exp(-fDist * 7.0) * 0.45), fAmt, 0.78);
     }
 
     if (u_fogQuality > 0.25) {

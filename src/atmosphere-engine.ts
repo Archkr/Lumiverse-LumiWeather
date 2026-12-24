@@ -34,8 +34,8 @@ import {
   resolveViewportFxProfile,
   type ViewportFxProfile,
 } from "./fx-utils";
-import { clamp } from "./shared";
-import { resolveLunarPhase, resolveSolarArc } from "./time-utils";
+import { clamp, getActivePhenomena, hasPhenomenon } from "./shared";
+import { resolveDiurnalState, resolveLunarPhase, resolveSolarArc } from "./time-utils";
 import type {
   SceneTokens,
   WeatherCondition,
@@ -111,11 +111,20 @@ export interface AtmosphereUniforms {
   isUnderground: number;
   isUnderwater: number;
   isVehicle: number;
+  isSpace: number;
+  isCanopy: number;
   indoorWarmth: number;
   rainbowOpacity: number;
   eclipseStrength: number;
   bloodMoon: number;
   heatHaze: number;
+  daylight: number;
+  twilight: number;
+  night: number;
+  neonHaze: number;
+  cosmicNebula: number;
+  wildfireHaze: number;
+  frostGlass: number;
   backdropBoost: number;
   backdropDarken: number;
   renderAtmosphereShader: boolean;
@@ -256,21 +265,35 @@ function resolveCloudLightingPalette(
       ? [0.06, 0.10, 0.18, 1]
       : [0.15, 0.22, 0.32, 1];
     underGlowStrength = 0.08;
-  } else if (palette === "dawn" && !isStorm) {
+  } else if ((palette === "dawn" || palette === "golden-hour") && !isStorm) {
     core = mixRgb(cloudCore, [0.84, 0.78, 0.86, 1], 0.35, cloudCore[3]);
     edge = mixRgb(cloudEdge, [1.0, 0.88, 0.74, 1], 0.48, cloudEdge[3]);
     rimLight = [1.0, 0.87, 0.7, 1];
     underGlow = [0.98, 0.68, 0.48, 1];
     shadowTint = [0.22, 0.26, 0.44, 1];
     underGlowStrength = 0.46;
-  } else if (palette === "dusk" && !isStorm) {
+  } else if ((palette === "dusk" || palette === "twilight" || palette === "festival") && !isStorm) {
     core = mixRgb(cloudCore, [0.68, 0.6, 0.76, 1], 0.42, cloudCore[3]);
     edge = mixRgb(cloudEdge, [1.0, 0.76, 0.62, 1], 0.46, cloudEdge[3]);
-    rimLight = [1.0, 0.78, 0.6, 1];
-    underGlow = [0.96, 0.56, 0.42, 1];
+    rimLight = palette === "festival" ? [1.0, 0.78, 0.44, 1] : [1.0, 0.78, 0.6, 1];
+    underGlow = palette === "festival" ? [0.98, 0.56, 0.28, 1] : [0.96, 0.56, 0.42, 1];
     shadowTint = [0.18, 0.15, 0.34, 1];
     underGlowStrength = 0.52;
-  } else if (palette === "night" || isStorm) {
+  } else if (palette === "neon" && !isStorm) {
+    core = [0.22, 0.2, 0.38, cloudCore[3]];
+    edge = [0.58, 0.36, 0.74, cloudEdge[3]];
+    rimLight = [0.32, 0.88, 1.0, 1];
+    underGlow = [0.96, 0.28, 0.74, 1];
+    shadowTint = [0.06, 0.05, 0.16, 1];
+    underGlowStrength = 0.54;
+  } else if (palette === "ethereal" && !isStorm) {
+    core = mixRgb(cloudCore, [0.66, 0.82, 0.92, 1], 0.42, cloudCore[3]);
+    edge = [0.84, 0.96, 1.0, cloudEdge[3]];
+    rimLight = [0.68, 0.96, 0.92, 1];
+    underGlow = [0.74, 0.62, 0.98, 1];
+    shadowTint = [0.16, 0.22, 0.38, 1];
+    underGlowStrength = 0.42;
+  } else if (palette === "night" || palette === "noir" || isStorm) {
     core = isStorm
       ? [0.22, 0.29, 0.38, cloudCore[3]]
       : mixRgb([0.2, 0.28, 0.42, 1], cloudCore, 0.28, cloudCore[3]);
@@ -417,7 +440,9 @@ export function resolveAtmosphereUniformTarget(
     ? resolveLunarPhase(state.date, state.time, worldConfig.secondMoonCycleDays, 4.2)
     : null;
   const exposure: WeatherExposure = state.exposure ?? "outdoor";
-  const phenomenon: WeatherPhenomenon = state.phenomenon ?? "none";
+  const activePhenomena = getActivePhenomena(state);
+  const has = (p: WeatherPhenomenon) => hasPhenomenon(state, p);
+  const diurnal = resolveDiurnalState(state.palette, state.date, state.time, worldConfig.latitude);
   const isFront = kind === "front";
   const isBoth = prefs.layerMode === "both";
   const preset: WeatherPerformancePreset = prefs.performancePreset ?? "balanced";
@@ -428,7 +453,13 @@ export function resolveAtmosphereUniformTarget(
   const windVelocityX =
     windSpeed *
     windDirSign *
-    (exposure === "indoor" ? 0.35 : exposure === "underground" || exposure === "underwater" ? 0.15 : exposure === "vehicle" ? 1.65 : 1);
+    (exposure === "indoor"
+      ? 0.35
+      : exposure === "underground" || exposure === "underwater" || exposure === "space"
+        ? 0.15
+        : exposure === "vehicle"
+          ? 1.65
+          : 1);
 
   const renderAtmosphereShader = !isFront || !isBoth;
 
@@ -526,21 +557,49 @@ export function resolveAtmosphereUniformTarget(
   const isCozyIndoorScene =
     exposure === "indoor" &&
     prefs.indoorWarmthEnabled !== false &&
-    (state.palette === "night" ||
+    (diurnal.night >= 0.45 ||
+      diurnal.twilight >= 0.5 ||
+      state.palette === "night" ||
       state.palette === "dusk" ||
+      state.palette === "festival" ||
       state.condition === "rain" ||
       state.condition === "storm" ||
       state.condition === "snow");
   const isOpenSky = exposure !== "underground" && exposure !== "underwater";
   const rainbowStrength =
-    isOpenSky && !isFront && phenomenon === "rainbow"
+    isOpenSky && !isFront && has("rainbow")
       ? clamp(0.65 + effectiveIntensity * 0.35, 0.45, 1)
       : 0;
-  const eclipseStrength = isOpenSky && !isFront && phenomenon === "eclipse" ? 1 : 0;
-  const bloodMoon = isOpenSky && phenomenon === "blood-moon" ? 1 : 0;
+  const eclipseStrength = isOpenSky && !isFront && has("eclipse") ? 1 : 0;
+  const bloodMoon = isOpenSky && has("blood-moon") ? 1 : 0;
   const heatHaze =
-    isOpenSky && !isFront && phenomenon === "heat-haze"
+    isOpenSky && !isFront && has("heat-haze")
       ? clamp(0.45 + effectiveIntensity * 0.55, 0.35, 1)
+      : 0;
+  const neonHaze =
+    !isFront && (has("neon-haze") || state.palette === "neon")
+      ? clamp((has("neon-haze") ? 0.62 : 0.34) + effectiveIntensity * 0.36, 0.28, 1)
+      : 0;
+  const cosmicNebula =
+    !isFront && (has("cosmic-nebula") || exposure === "space")
+      ? clamp((has("cosmic-nebula") ? 0.72 : 0.56) + effectiveIntensity * 0.25, 0.4, 1)
+      : 0;
+  const wildfireHaze =
+    !isFront && has("wildfire-haze")
+      ? clamp(0.54 + effectiveIntensity * 0.42, 0.4, 1)
+      : 0;
+  const tempMatch = state.temperature.trim().match(/^(-?\d+(?:\.\d+)?)\s*\u00b0?\s*([FC])/i);
+  const tempF = tempMatch
+    ? tempMatch[2]!.toUpperCase() === "C"
+      ? Number.parseFloat(tempMatch[1]!) * 1.8 + 32
+      : Number.parseFloat(tempMatch[1]!)
+    : 65;
+  const isFreezingTemp = Number.isFinite(tempF) && tempF <= 34;
+  const frostGlass =
+    !isFront &&
+    (exposure === "indoor" || exposure === "vehicle") &&
+    (state.condition === "snow" || has("diamond-dust") || isFreezingTemp)
+      ? clamp(0.48 + effectiveIntensity * 0.45, 0.36, 1)
       : 0;
 
   return {
@@ -597,16 +656,25 @@ export function resolveAtmosphereUniformTarget(
     windAngleDeg: rainVector.angle,
     rainDensity: rainProfile.density,
     rainSpeedScale: rainProfile.speedScale,
-    isSandstorm: phenomenon === "sandstorm" ? 1 : 0,
+    isSandstorm: has("sandstorm") ? 1 : 0,
     isIndoor: exposure === "indoor" ? 1 : 0,
     isUnderground: exposure === "underground" ? 1 : 0,
     isUnderwater: exposure === "underwater" ? 1 : 0,
     isVehicle: exposure === "vehicle" ? 1 : 0,
-    indoorWarmth: isFront && isBoth ? 0 : (isCozyIndoorScene ? 1 : 0),
+    isSpace: exposure === "space" ? 1 : 0,
+    isCanopy: exposure === "canopy" ? 1 : 0,
+    indoorWarmth: isFront && isBoth ? 0 : (isCozyIndoorScene ? (diurnal.night >= 0.35 || diurnal.twilight >= 0.5 ? 1 : 0.72) : 0),
     rainbowOpacity: isFront && isBoth ? 0 : rainbowStrength,
     eclipseStrength: isFront && isBoth ? 0 : eclipseStrength,
     bloodMoon,
     heatHaze: isFront && isBoth ? 0 : heatHaze,
+    daylight: diurnal.daylight,
+    twilight: diurnal.twilight,
+    night: diurnal.night,
+    neonHaze: isFront && isBoth ? 0 : neonHaze,
+    cosmicNebula: isFront && isBoth ? 0 : cosmicNebula,
+    wildfireHaze: isFront && isBoth ? 0 : wildfireHaze,
+    frostGlass: isFront && isBoth ? 0 : frostGlass,
     backdropBoost: safeBackdropBoost,
     backdropDarken: isFront && isBoth ? 0 : clamp(backdropDarken, 0, 0.72),
     renderAtmosphereShader,
@@ -683,11 +751,20 @@ function createMutableUniformScratch(): MutableAtmosphereUniforms {
     isUnderground: 0,
     isUnderwater: 0,
     isVehicle: 0,
+    isSpace: 0,
+    isCanopy: 0,
     indoorWarmth: 0,
     rainbowOpacity: 0,
     eclipseStrength: 0,
     bloodMoon: 0,
     heatHaze: 0,
+    daylight: 1,
+    twilight: 0,
+    night: 0,
+    neonHaze: 0,
+    cosmicNebula: 0,
+    wildfireHaze: 0,
+    frostGlass: 0,
     backdropBoost: 0,
     backdropDarken: 0,
     renderAtmosphereShader: false,
@@ -746,11 +823,20 @@ function cloneUniforms(src: AtmosphereUniforms): AtmosphereUniforms {
   dst.isUnderground = src.isUnderground;
   dst.isUnderwater = src.isUnderwater;
   dst.isVehicle = src.isVehicle;
+  dst.isSpace = src.isSpace;
+  dst.isCanopy = src.isCanopy;
   dst.indoorWarmth = src.indoorWarmth;
   dst.rainbowOpacity = src.rainbowOpacity;
   dst.eclipseStrength = src.eclipseStrength;
   dst.bloodMoon = src.bloodMoon;
   dst.heatHaze = src.heatHaze;
+  dst.daylight = src.daylight;
+  dst.twilight = src.twilight;
+  dst.night = src.night;
+  dst.neonHaze = src.neonHaze;
+  dst.cosmicNebula = src.cosmicNebula;
+  dst.wildfireHaze = src.wildfireHaze;
+  dst.frostGlass = src.frostGlass;
   dst.backdropBoost = src.backdropBoost;
   dst.backdropDarken = src.backdropDarken;
   dst.renderAtmosphereShader = src.renderAtmosphereShader;
@@ -816,11 +902,20 @@ function interpolateUniformsInto(
   dst.isUnderground = lerp(from.isUnderground, to.isUnderground, ease);
   dst.isUnderwater = lerp(from.isUnderwater, to.isUnderwater, ease);
   dst.isVehicle = lerp(from.isVehicle, to.isVehicle, ease);
+  dst.isSpace = lerp(from.isSpace, to.isSpace, ease);
+  dst.isCanopy = lerp(from.isCanopy, to.isCanopy, ease);
   dst.indoorWarmth = lerp(from.indoorWarmth, to.indoorWarmth, ease);
   dst.rainbowOpacity = lerp(from.rainbowOpacity, to.rainbowOpacity, ease);
   dst.eclipseStrength = lerp(from.eclipseStrength, to.eclipseStrength, ease);
   dst.bloodMoon = lerp(from.bloodMoon, to.bloodMoon, ease);
   dst.heatHaze = lerp(from.heatHaze, to.heatHaze, ease);
+  dst.daylight = lerp(from.daylight, to.daylight, ease);
+  dst.twilight = lerp(from.twilight, to.twilight, ease);
+  dst.night = lerp(from.night, to.night, ease);
+  dst.neonHaze = lerp(from.neonHaze, to.neonHaze, ease);
+  dst.cosmicNebula = lerp(from.cosmicNebula, to.cosmicNebula, ease);
+  dst.wildfireHaze = lerp(from.wildfireHaze, to.wildfireHaze, ease);
+  dst.frostGlass = lerp(from.frostGlass, to.frostGlass, ease);
   dst.backdropBoost = lerp(from.backdropBoost, to.backdropBoost, ease);
   dst.backdropDarken = lerp(from.backdropDarken, to.backdropDarken, ease);
   dst.renderAtmosphereShader = to.renderAtmosphereShader;
@@ -1052,26 +1147,34 @@ export function isAtmosphereTimeAnimated(u: AtmosphereUniforms): boolean {
   if (u.auroraOpacity > 0.004) return true;
   if (u.beamOpacity > 0.06) return true;
   if (u.isUnderwater > 0.5) return true;
+  if (u.isCanopy > 0.5) return true;
   if (u.heatHaze > 0.01) return true;
+  if (u.neonHaze > 0.01) return true;
+  if (u.cosmicNebula > 0.01) return true;
+  if (u.wildfireHaze > 0.01) return true;
   if (u.indoorWarmth > 0.01) return true;
   if (u.isVehicle > 0.5) return true;
   if (u.eclipseStrength > 0.01) return true;
   return false;
 }
 
+function hasParticlePhenomena(state: WeatherState): boolean {
+  return getActivePhenomena(state).some((p) => !SHADER_ONLY_PHENOMENA.has(p));
+}
+
 function hasFastLayerMotion(u: AtmosphereUniforms, state: WeatherState): boolean {
-  const phenomenon: WeatherPhenomenon = state.phenomenon ?? "none";
   const exposure: WeatherExposure = state.exposure ?? "outdoor";
-  if (u.rainOpacity > 0.01 && u.rainDensity > 0.01 && u.isUnderground < 0.5 && u.isUnderwater < 0.5) return true;
-  if (u.snowOpacity > 0.01 && u.isUnderground < 0.5 && u.isUnderwater < 0.5) return true;
-  if (exposure === "underwater") return true;
-  if (u.phenomenonOpacity > 0.01 && !SHADER_ONLY_PHENOMENA.has(phenomenon)) return true;
+  if (u.rainOpacity > 0.01 && u.rainDensity > 0.01 && u.isUnderground < 0.5 && u.isUnderwater < 0.5 && u.isSpace < 0.5) return true;
+  if (u.snowOpacity > 0.01 && u.isUnderground < 0.5 && u.isUnderwater < 0.5 && u.isSpace < 0.5) return true;
+  if (exposure === "underwater" || exposure === "canopy" || exposure === "space") return true;
+  if (u.phenomenonOpacity > 0.01 && hasParticlePhenomena(state)) return true;
   if (u.windowDropletOpacity > 0.01 && (exposure === "indoor" || exposure === "vehicle")) return true;
+  if (exposure === "vehicle" && u.night > 0.35) return true;
   if (
     exposure !== "underground" &&
     exposure !== "indoor" &&
     exposure !== "vehicle" &&
-    (state.condition === "storm" || phenomenon === "sandstorm" || Math.abs(u.windVelocityX) >= 0.95)
+    (state.condition === "storm" || hasPhenomenon(state, "sandstorm") || Math.abs(u.windVelocityX) >= 0.95)
   ) {
     return true;
   }
@@ -1098,16 +1201,17 @@ export function hasAtmosphereLayerContent(
 ): boolean {
   if (u.renderAtmosphereShader) return true;
   if (lightningActive) return true;
-  if (u.cloudOpacity > 0.005 && u.isUnderground < 0.5 && u.isUnderwater < 0.5) return true;
+  if (u.cloudOpacity > 0.005 && u.isUnderground < 0.5 && u.isUnderwater < 0.5 && u.isSpace < 0.5) return true;
   if (u.starOpacity > 0.005 || u.moonlightOpacity > 0.005) return true;
-  if (u.rainOpacity > 0.01 && u.rainDensity > 0.01 && u.isUnderground < 0.5 && u.isUnderwater < 0.5) return true;
-  if (u.snowOpacity > 0.01 && u.isUnderground < 0.5 && u.isUnderwater < 0.5) return true;
+  if (u.rainOpacity > 0.01 && u.rainDensity > 0.01 && u.isUnderground < 0.5 && u.isUnderwater < 0.5 && u.isSpace < 0.5) return true;
+  if (u.snowOpacity > 0.01 && u.isUnderground < 0.5 && u.isUnderwater < 0.5 && u.isSpace < 0.5) return true;
 
-  const phenomenon: WeatherPhenomenon = state.phenomenon ?? "none";
+  const activePhenomena = getActivePhenomena(state);
   const exposure: WeatherExposure = state.exposure ?? "outdoor";
-  if (exposure === "underwater") return true;
-  if (u.moteOpacity > 0.008 && phenomenon === "none") return true;
-  if (u.phenomenonOpacity > 0.01 && !SHADER_ONLY_PHENOMENA.has(phenomenon)) return true;
+  if (exposure === "underwater" || exposure === "canopy" || exposure === "space") return true;
+  if (exposure === "vehicle" && u.night > 0.35) return true;
+  if (u.moteOpacity > 0.008 && activePhenomena.length === 0) return true;
+  if (u.phenomenonOpacity > 0.01 && hasParticlePhenomena(state)) return true;
   if (u.windowDropletOpacity > 0.01 && (exposure === "indoor" || exposure === "vehicle")) return true;
 
   const condition = state.condition;
@@ -1115,7 +1219,7 @@ export function hasAtmosphereLayerContent(
     exposure !== "underground" &&
     exposure !== "indoor" &&
     exposure !== "vehicle" &&
-    (condition === "storm" || phenomenon === "sandstorm" || Math.abs(u.windVelocityX) >= 0.95)
+    (condition === "storm" || hasPhenomenon(state, "sandstorm") || Math.abs(u.windVelocityX) >= 0.95)
   ) {
     return true;
   }
@@ -1821,6 +1925,40 @@ export class AtmosphereEngine {
   private targetParallaxY = 0;
   private parallaxX = 0;
   private parallaxY = 0;
+  private pointerNormX = 0.5;
+  private pointerNormY = 0.5;
+  private pointerActive = false;
+  private fireworkNextLaunchAt = 0;
+  private fireworkFlash = 0;
+  private fireworkFlashX = 0.5;
+  private fireworkFlashY = 0.25;
+  private fireworkFlashColor: [number, number, number] = [1, 0.82, 0.38];
+  private bolideLastTriggeredSlot = -1;
+  private readonly fireworkShells: {
+    x: number;
+    y: number;
+    vx: number;
+    vy: number;
+    targetY: number;
+    style: "chrysanthemum" | "willow" | "crackle";
+    rgb: [number, number, number];
+    secondaryRgb: [number, number, number];
+    daytime: boolean;
+  }[] = [];
+  private readonly fireworkSparks: {
+    x: number;
+    y: number;
+    vx: number;
+    vy: number;
+    age: number;
+    life: number;
+    sizePx: number;
+    drag: number;
+    gravity: number;
+    twinkle: boolean;
+    rgb: [number, number, number];
+    secondaryRgb: [number, number, number];
+  }[] = [];
 
   constructor(
     private readonly root: HTMLElement,
@@ -1909,6 +2047,92 @@ export class AtmosphereEngine {
     if (this.destroyed) return;
     this.targetParallaxX = clamp(Number.isFinite(x) ? x : 0, -1, 1);
     this.targetParallaxY = clamp(Number.isFinite(y) ? y : 0, -1, 1);
+  }
+
+  setPointerNormalized(x01: number, y01: number, active = true): void {
+    if (this.destroyed) return;
+    this.pointerNormX = clamp(Number.isFinite(x01) ? x01 : 0.5, 0, 1);
+    this.pointerNormY = clamp(Number.isFinite(y01) ? y01 : 0.5, 0, 1);
+    this.pointerActive = active;
+  }
+
+  triggerFirework(normX?: number, normY?: number): void {
+    if (this.destroyed || !this.visible) return;
+    const x = clamp(Number.isFinite(normX) ? (normX as number) : 0.16 + Math.random() * 0.68, 0.08, 0.92);
+    const targetY = clamp(Number.isFinite(normY) ? (normY as number) : 0.14 + Math.random() * 0.28, 0.08, 0.52);
+    this.launchFireworkShell(x, targetY, (this.currentUniforms?.daylight ?? 0) > 0.68);
+    this.dirty = true;
+    this.atmoFboDirty = true;
+    this.syncLoopState();
+  }
+
+  private launchFireworkShell(x: number, targetY: number, daytime: boolean): void {
+    const palettes: [[number, number, number], [number, number, number]][] = [
+      [[1.0, 0.84, 0.36], [1.0, 0.48, 0.16]], // Gold willow
+      [[1.0, 0.28, 0.48], [1.0, 0.72, 0.82]], // Crimson / rose peony
+      [[0.22, 0.92, 1.0], [0.46, 0.58, 1.0]], // Electric cyan
+      [[0.36, 1.0, 0.64], [0.82, 1.0, 0.44]], // Emerald sparkle
+      [[0.78, 0.42, 1.0], [1.0, 0.52, 0.86]], // Violet festival
+      [[1.0, 0.62, 0.22], [1.0, 0.94, 0.68]], // Warm amber chrysanthemum
+    ];
+    const picked = palettes[Math.floor(Math.random() * palettes.length)] ?? palettes[0]!;
+    const styles: ("chrysanthemum" | "willow" | "crackle")[] = ["chrysanthemum", "willow", "crackle"];
+    const style = styles[Math.floor(Math.random() * styles.length)] ?? "chrysanthemum";
+    if (this.fireworkShells.length >= 6) this.fireworkShells.shift();
+    this.fireworkShells.push({
+      x,
+      y: 0.98,
+      vx: (Math.random() - 0.5) * 0.06,
+      vy: -(0.78 + Math.random() * 0.28),
+      targetY,
+      style,
+      rgb: picked[0],
+      secondaryRgb: picked[1],
+      daytime,
+    });
+  }
+
+  private detonateFireworkShell(shell: {
+    x: number;
+    y: number;
+    style: "chrysanthemum" | "willow" | "crackle";
+    rgb: [number, number, number];
+    secondaryRgb: [number, number, number];
+    daytime: boolean;
+  }): void {
+    const count = shell.style === "willow" ? 26 : shell.style === "crackle" ? 30 : 24;
+    const baseSpeed = shell.style === "willow" ? 0.22 : 0.28;
+    for (let i = 0; i < count; i += 1) {
+      const ang = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.22;
+      const ring = i % 3 === 0 ? 0.58 : 0.92 + Math.random() * 0.34;
+      const spd = baseSpeed * ring;
+      if (this.fireworkSparks.length >= 220) this.fireworkSparks.shift();
+      this.fireworkSparks.push({
+        x: shell.x,
+        y: shell.y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd * 1.12 - (shell.style === "willow" ? 0.03 : 0.01),
+        age: 0,
+        life: shell.style === "willow" ? 1.55 + Math.random() * 0.45 : 1.05 + Math.random() * 0.38,
+        sizePx: shell.daytime ? 4.2 + Math.random() * 2.4 : 3.4 + Math.random() * 2.2,
+        drag: shell.style === "willow" ? 0.94 : 0.92,
+        gravity: shell.style === "willow" ? 0.28 : 0.19,
+        twinkle: shell.style === "crackle" || i % 4 === 0,
+        rgb: i % 3 === 0 ? shell.secondaryRgb : shell.rgb,
+        secondaryRgb: shell.secondaryRgb,
+      });
+    }
+    if (!shell.daytime) {
+      this.fireworkFlash = 0.85;
+      this.fireworkFlashX = shell.x;
+      this.fireworkFlashY = shell.y;
+      this.fireworkFlashColor = [...shell.rgb];
+      this.atmoFboDirty = true;
+    }
+    if (this.kind === "back" || this.prefs?.layerMode !== "both") {
+      const dist = clamp(0.25 + (1 - shell.y) * 0.55, 0.15, 0.9);
+      fireworkBurstListener?.(shell.x, dist, shell.style);
+    }
   }
 
   applyBackdropBoostFromProbe(nextBoost: number, nowMs: number): void {
@@ -2475,11 +2699,23 @@ export class AtmosphereEngine {
         "u_isIndoor",
         "u_isUnderwater",
         "u_isVehicle",
+        "u_isSpace",
+        "u_isCanopy",
         "u_indoorWarmth",
         "u_rainbowOpacity",
         "u_eclipseStrength",
         "u_bloodMoon",
         "u_heatHaze",
+        "u_daylight",
+        "u_twilight",
+        "u_night",
+        "u_neonHaze",
+        "u_cosmicNebula",
+        "u_wildfireHaze",
+        "u_frostGlass",
+        "u_fireworkFlash",
+        "u_fireworkPos",
+        "u_fireworkColor",
         "u_lightningFlash",
         "u_lightningX",
         "u_backdropDarken",
@@ -3419,6 +3655,14 @@ export class AtmosphereEngine {
     gl.uniform1f(loc.u_time ?? null, this.elapsedSeconds);
     gl.uniform1f(loc.u_lightningFlash ?? null, lightningFlicker * (0.45 + u.flashOpacity));
     gl.uniform1f(loc.u_lightningX ?? null, this.lightningX);
+    gl.uniform1f(loc.u_fireworkFlash ?? null, this.fireworkFlash);
+    gl.uniform2f(loc.u_fireworkPos ?? null, this.fireworkFlashX, this.fireworkFlashY);
+    gl.uniform3f(
+      loc.u_fireworkColor ?? null,
+      this.fireworkFlashColor[0],
+      this.fireworkFlashColor[1],
+      this.fireworkFlashColor[2],
+    );
     gl.uniform2f(loc.u_moonPos ?? null, moonX, moonY);
     gl.uniform2f(loc.u_sunPos ?? null, u.sunPosX, u.sunPosY);
     gl.uniform2f(loc.u_parallax ?? null, this.parallaxX, this.parallaxY);
@@ -3447,11 +3691,20 @@ export class AtmosphereEngine {
       gl.uniform1f(loc.u_isIndoor ?? null, u.isIndoor);
       gl.uniform1f(loc.u_isUnderwater ?? null, u.isUnderwater);
       gl.uniform1f(loc.u_isVehicle ?? null, u.isVehicle);
+      gl.uniform1f(loc.u_isSpace ?? null, u.isSpace);
+      gl.uniform1f(loc.u_isCanopy ?? null, u.isCanopy);
       gl.uniform1f(loc.u_indoorWarmth ?? null, u.indoorWarmth);
       gl.uniform1f(loc.u_rainbowOpacity ?? null, u.rainbowOpacity);
       gl.uniform1f(loc.u_eclipseStrength ?? null, u.eclipseStrength);
       gl.uniform1f(loc.u_bloodMoon ?? null, u.bloodMoon);
       gl.uniform1f(loc.u_heatHaze ?? null, u.heatHaze);
+      gl.uniform1f(loc.u_daylight ?? null, u.daylight);
+      gl.uniform1f(loc.u_twilight ?? null, u.twilight);
+      gl.uniform1f(loc.u_night ?? null, u.night);
+      gl.uniform1f(loc.u_neonHaze ?? null, u.neonHaze);
+      gl.uniform1f(loc.u_cosmicNebula ?? null, u.cosmicNebula);
+      gl.uniform1f(loc.u_wildfireHaze ?? null, u.wildfireHaze);
+      gl.uniform1f(loc.u_frostGlass ?? null, u.frostGlass);
       gl.uniform1f(loc.u_backdropDarken ?? null, u.backdropDarken);
       this.atmoPaletteDirty = false;
     }
@@ -3933,10 +4186,16 @@ export class AtmosphereEngine {
   ): void {
     if (!this.state) return;
     const condition: WeatherCondition = this.state.condition;
-    const phenomenon: WeatherPhenomenon = this.state.phenomenon ?? "none";
+    const activePhenomena = getActivePhenomena(this.state);
+    const phenomenon: WeatherPhenomenon = activePhenomena[0] ?? "none";
     const exposure: WeatherExposure = this.state.exposure ?? "outdoor";
     const isBackInBoth = this.kind === "back" && this.prefs?.layerMode === "both";
     const particleBudgetScale = perf.particleScale * (isBackInBoth ? perf.backParticleScaleInBoth : 1);
+
+    if (this.fireworkFlash > 0.002 && dt > 0) {
+      this.fireworkFlash = Math.max(0, this.fireworkFlash - dt * 2.4);
+      this.atmoFboDirty = true;
+    }
 
     this.spriteInstanceCount = 0;
     this.dynamicInstanceCount = 0;
@@ -4164,7 +4423,7 @@ export class AtmosphereEngine {
       }
     }
 
-    // 4b. Rising translucent air bubbles when exposure === "underwater"
+    // 4b. Rising translucent air bubbles + nocturnal bioluminescent plankton when exposure === "underwater"
     if (particleBudgetScale > 0 && exposure === "underwater") {
       const bubbleCount = scaledPoolCount(34, fxProfile.particleCountScale * particleBudgetScale, 8);
       const pxOff = this.parallaxX * 0.015;
@@ -4181,7 +4440,7 @@ export class AtmosphereEngine {
           b.x = ((b.x % 1) + 1) % 1;
         }
         const rPx = (3.5 + (b.sizePx % 7)) * fxProfile.particleSizeScale;
-        const alpha = clamp(0.28 + b.opacity * 0.48, 0.16, 0.76);
+        const alpha = clamp((0.28 + b.opacity * 0.48) * (1 - u.night * 0.25), 0.14, 0.76);
         this.pushSpriteInstance(
           b.x + pxOff,
           b.y + pyOff,
@@ -4200,11 +4459,126 @@ export class AtmosphereEngine {
           0.92,
         );
       }
+      // At dusk/night, drifting bioluminescent plankton illuminates the deep current
+      if (u.night > 0.22 || u.twilight > 0.45) {
+        const bioStrength = clamp(Math.max(u.night, u.twilight * 0.55), 0, 1);
+        const bioCount = scaledPoolCount(28, fxProfile.particleCountScale * particleBudgetScale, 8);
+        for (let k = 0; k < bioCount; k += 1) {
+          const idx = (k * 2 + 1) % this.phenomenonParticles.length;
+          const p = this.phenomenonParticles[idx];
+          const px = (((p.x + Math.sin(this.elapsedSeconds * 0.45 + p.phase) * 0.03) % 1) + 1) % 1;
+          const py = (((p.y + Math.cos(this.elapsedSeconds * 0.38 + p.phase * 1.4) * 0.025) % 1) + 1) % 1;
+          const pulse = 0.4 + 0.6 * Math.sin(this.elapsedSeconds * 2.4 + p.phase * 2.1);
+          const alpha = clamp(bioStrength * pulse * 0.85, 0, 0.9);
+          if (alpha < 0.03) continue;
+          const rPx = (2.6 + (p.sizePx % 4.2)) * fxProfile.particleSizeScale;
+          const isTeal = k % 3 !== 0;
+          this.pushSpriteInstance(
+            px + pxOff,
+            py + pyOff,
+            rPx,
+            rPx,
+            0,
+            SPRITE_CELL.PLANKTON,
+            0,
+            0,
+            isTeal ? 0.24 : 0.48,
+            isTeal ? 0.98 : 0.72,
+            1.0,
+            alpha,
+            0.08,
+            0.62,
+            0.96,
+          );
+        }
+      }
     }
 
-    // 5. Phenomena sprites (blossoms, embers, fireflies, ashfall, sandstorm, autumn-leaves, meteor-shower, hail)
-    if (particleBudgetScale > 0 && u.phenomenonOpacity > 0.01 && !SHADER_ONLY_PHENOMENA.has(phenomenon)) {
-      this.emitPhenomena(u, phenomenon, clientW, clientH, dt, fxProfile, particleBudgetScale);
+    // 4c. Nocturnal passing streetlamp / station / headlight bokeh sweeps when exposure === "vehicle"
+    if (particleBudgetScale > 0 && exposure === "vehicle" && (u.night > 0.25 || u.twilight > 0.4)) {
+      const lampStrength = clamp(Math.max(u.night, u.twilight * 0.65), 0, 1);
+      const lampCount = scaledPoolCount(14, fxProfile.particleCountScale * particleBudgetScale, 5);
+      for (let k = 0; k < lampCount; k += 1) {
+        const speed = 0.55 + (k % 5) * 0.22;
+        const lx = 1.12 - (((this.elapsedSeconds * speed + k * 0.31) % 1.28));
+        const ly = 0.14 + ((k * 0.19) % 0.64);
+        const isWarm = k % 4 !== 0;
+        const rPx = (16 + (k % 5) * 9) * fxProfile.particleSizeScale;
+        const alpha = clamp(lampStrength * (0.16 + (k % 3) * 0.08), 0, 0.36);
+        this.pushSpriteInstance(
+          lx,
+          ly,
+          rPx * 1.85,
+          rPx * 0.82,
+          -0.06,
+          SPRITE_CELL.BOKEH_ORB,
+          4,
+          0,
+          isWarm ? 1.0 : 0.82,
+          isWarm ? 0.76 : 0.92,
+          isWarm ? 0.38 : 1.0,
+          alpha,
+          isWarm ? 0.96 : 0.52,
+          isWarm ? 0.48 : 0.74,
+          isWarm ? 0.16 : 1.0,
+        );
+      }
+    }
+
+    // 4d. Canopy overhead swaying komorebi dappled light bokeh when exposure === "canopy"
+    if (particleBudgetScale > 0 && exposure === "canopy") {
+      const dappleCount = scaledPoolCount(18, fxProfile.particleCountScale * particleBudgetScale, 6);
+      const isNight = u.night > 0.45;
+      for (let k = 0; k < dappleCount; k += 1) {
+        const p = this.phenomenonParticles[sampledPoolIndex(k, dappleCount, this.phenomenonParticles.length)];
+        const swayX = Math.sin(this.elapsedSeconds * 0.65 + p.phase) * 0.024;
+        const swayY = Math.cos(this.elapsedSeconds * 0.48 + p.phase * 1.2) * 0.016;
+        const pulse = 0.55 + 0.45 * Math.sin(this.elapsedSeconds * 1.1 + p.phase);
+        const rPx = (18 + (k % 5) * 10) * fxProfile.particleSizeScale;
+        const alpha = clamp(pulse * (isNight ? 0.18 : 0.26), 0.04, 0.32);
+        this.pushSpriteInstance(
+          ((p.x + swayX + 1) % 1),
+          clamp(p.y * 0.72 + swayY, 0.04, 0.78),
+          rPx,
+          rPx * 0.76,
+          Math.sin(this.elapsedSeconds * 0.4 + p.phase) * 0.4,
+          SPRITE_CELL.LEAF_SHADOW,
+          0,
+          0,
+          isNight ? 0.72 : 1.0,
+          isNight ? 0.86 : 0.95,
+          isNight ? 1.0 : 0.68,
+          alpha,
+          isNight ? 0.42 : 0.88,
+          isNight ? 0.64 : 0.78,
+          isNight ? 0.92 : 0.36,
+        );
+      }
+    }
+
+    // 5. Stacked Phenomena sprites (supports up to 3 simultaneous phenomena + live firework shells)
+    const particlePhenomena = activePhenomena.filter((p) => !SHADER_ONLY_PHENOMENA.has(p));
+    if (particleBudgetScale > 0 && u.phenomenonOpacity > 0.01 && particlePhenomena.length > 0) {
+      const stackScale = particlePhenomena.length > 1 ? 1 / Math.sqrt(particlePhenomena.length) : 1;
+      for (let i = 0; i < particlePhenomena.length; i += 1) {
+        this.emitPhenomena(
+          u,
+          particlePhenomena[i]!,
+          clientW,
+          clientH,
+          dt,
+          fxProfile,
+          particleBudgetScale * stackScale,
+          i,
+        );
+      }
+    }
+    // Render active manually-triggered or ongoing firework shells/sparks even when phenomenon changes
+    if (
+      particleBudgetScale > 0 &&
+      (this.fireworkShells.length > 0 || this.fireworkSparks.length > 0 || activePhenomena.includes("fireworks"))
+    ) {
+      this.emitFireworks(u, clientW, clientH, dt, fxProfile, activePhenomena.includes("fireworks"));
     }
 
     // 6. Refractive indoor / moving vehicle windowpane droplets + trailing wet rivulets
@@ -4246,6 +4620,122 @@ export class AtmosphereEngine {
     }
   }
 
+  private emitFireworks(
+    u: AtmosphereUniforms,
+    clientW: number,
+    clientH: number,
+    dt: number,
+    fxProfile: ViewportFxProfile,
+    autoSpawn: boolean,
+  ): void {
+    const isDaytime = u.daylight > 0.68;
+    // Only auto-launch on the primary layer (`back` in `both` mode, or active layer otherwise)
+    const ownsSpawning = this.kind === "back" || this.prefs?.layerMode !== "both";
+    if (autoSpawn && ownsSpawning && !this.reducedMotion && dt > 0) {
+      if (this.elapsedSeconds >= this.fireworkNextLaunchAt) {
+        const x = 0.14 + Math.random() * 0.72;
+        const targetY = 0.12 + Math.random() * 0.28;
+        this.launchFireworkShell(x, targetY, isDaytime);
+        const cadence = isDaytime ? 2.6 : 1.55;
+        this.fireworkNextLaunchAt = this.elapsedSeconds + cadence * (0.65 + Math.random() * 0.85);
+      }
+    }
+
+    // Update & render ascending mortar shells
+    for (let i = this.fireworkShells.length - 1; i >= 0; i -= 1) {
+      const shell = this.fireworkShells[i]!;
+      if (dt > 0) {
+        shell.x += shell.vx * dt;
+        shell.y += shell.vy * dt;
+        shell.vy += 0.42 * dt;
+      }
+      if (shell.y <= shell.targetY || shell.vy >= -0.05) {
+        this.fireworkShells.splice(i, 1);
+        this.detonateFireworkShell(shell);
+        continue;
+      }
+      const angle = Math.atan2(shell.vy * clientH, shell.vx * clientW);
+      const lenPx = (shell.daytime ? 26 : 34) * fxProfile.particleSizeScale;
+      this.pushSpriteInstance(
+        shell.x,
+        shell.y,
+        lenPx * 0.5,
+        3.2 * fxProfile.particleSizeScale,
+        angle,
+        SPRITE_CELL.FIREWORK_SPARK,
+        0,
+        0,
+        shell.daytime ? 0.94 : 1.0,
+        shell.daytime ? 0.94 : 0.92,
+        shell.daytime ? 0.96 : 0.74,
+        shell.daytime ? 0.65 : 0.92,
+        shell.rgb[0],
+        shell.rgb[1],
+        shell.rgb[2],
+      );
+    }
+
+    // Update & render starburst sparks
+    for (let i = this.fireworkSparks.length - 1; i >= 0; i -= 1) {
+      const sp = this.fireworkSparks[i]!;
+      if (dt > 0) {
+        sp.age += dt;
+        const damping = Math.pow(sp.drag, dt * 60);
+        sp.vx *= damping;
+        sp.vy = sp.vy * damping + sp.gravity * dt;
+        sp.x += sp.vx * dt;
+        sp.y += sp.vy * dt;
+      }
+      if (sp.age >= sp.life) {
+        this.fireworkSparks.splice(i, 1);
+        continue;
+      }
+      const prog = sp.age / sp.life;
+      const fade = Math.pow(1 - prog, 1.45);
+      const twinkle = sp.twinkle ? 0.55 + 0.45 * Math.sin(this.elapsedSeconds * 28 + i * 1.9) : 1;
+      const alpha = clamp(fade * twinkle * (isDaytime ? 0.72 : 0.98), 0, 1);
+      if (alpha < 0.02) continue;
+
+      const angle = Math.atan2(sp.vy * clientH, sp.vx * clientW);
+      const speedLen = clamp(Math.hypot(sp.vx, sp.vy) * 95, 6, 36) * fxProfile.particleSizeScale;
+      const rPx = sp.sizePx * fxProfile.particleSizeScale * (1 - prog * 0.35);
+      // In daylight, sparks resemble colorful festive smoke/streamer trails
+      const cell = isDaytime ? SPRITE_CELL.CONFETTI : SPRITE_CELL.FIREWORK_SPARK;
+      this.pushSpriteInstance(
+        sp.x + this.parallaxX * 0.01,
+        sp.y + this.parallaxY * 0.008,
+        isDaytime ? rPx * 1.5 : speedLen * 0.5,
+        isDaytime ? rPx * 0.95 : rPx * 0.75,
+        angle,
+        cell,
+        0,
+        0,
+        sp.rgb[0],
+        sp.rgb[1],
+        sp.rgb[2],
+        alpha,
+        sp.secondaryRgb[0],
+        sp.secondaryRgb[1],
+        sp.secondaryRgb[2],
+      );
+    }
+  }
+
+  private applyCursorEddy(p: PhenomenonParticle, dt: number): void {
+    if (!this.pointerActive || this.prefs?.interactiveFxEnabled === false || dt <= 0) return;
+    const dx = p.x - this.pointerNormX;
+    const dy = p.y - this.pointerNormY;
+    const distSq = dx * dx + dy * dy;
+    const radius = 0.14;
+    if (distSq > 0.00008 && distSq < radius * radius) {
+      const dist = Math.sqrt(distSq);
+      const force = (1 - dist / radius) * 0.24 * dt;
+      // Gentle tangential swirl + slight outward push
+      p.x += ((dx / dist) * 0.55 - (dy / dist) * 0.85) * force;
+      p.y += ((dy / dist) * 0.55 + (dx / dist) * 0.85) * force;
+    }
+  }
+
   private emitPhenomena(
     u: AtmosphereUniforms,
     phenomenon: WeatherPhenomenon,
@@ -4254,36 +4744,221 @@ export class AtmosphereEngine {
     dt: number,
     fxProfile: ViewportFxProfile,
     densityScale: number,
+    stackIndex = 0,
   ): void {
-    const activeCount = scaledPoolCount(this.phenomenonParticles.length, fxProfile.particleCountScale * densityScale, 8);
+    if (phenomenon === "fireworks") return; // Handled by dedicated `emitFireworks` physics system
+
+    const poolLen = this.phenomenonParticles.length;
+    const activeCount = scaledPoolCount(poolLen, fxProfile.particleCountScale * densityScale, 8);
+    const poolOffset = (stackIndex * 19) % Math.max(1, poolLen);
+    const isNight = u.night > 0.5;
+    const isDay = u.daylight > 0.62;
+    const isDusk = u.twilight > 0.45;
+
     for (let k = 0; k < activeCount; k += 1) {
-      const p = this.phenomenonParticles[sampledPoolIndex(k, activeCount, this.phenomenonParticles.length)];
+      const rawIdx = (sampledPoolIndex(k, activeCount, poolLen) + poolOffset) % poolLen;
+      const p = this.phenomenonParticles[rawIdx];
 
       let vx = 0;
       let vy = 0;
 
-      if (phenomenon === "embers") {
+      if (phenomenon === "embers" || phenomenon === "wildfire-haze") {
         vx = u.windVelocityX * 0.038 + Math.sin(this.elapsedSeconds * 2.4 + p.phase) * 0.035;
-        vy = -(p.speedY * 1.55 + 0.03);
+        vy = -(p.speedY * (phenomenon === "wildfire-haze" ? 1.15 : 1.55) + 0.03);
         if (dt > 0) {
           p.x += vx * dt;
           p.y += vy * dt;
+          this.applyCursorEddy(p, dt);
           if (p.y < -0.05) {
             p.y = 1.05;
             p.x = Math.random();
           }
         }
-      } else if (phenomenon === "fireflies") {
-        vx = Math.cos(this.elapsedSeconds * 0.75 + p.phase) * 0.02;
-        vy = Math.sin(this.elapsedSeconds * 0.92 + p.phase * 1.3) * 0.016;
+      } else if (phenomenon === "sky-lanterns") {
+        vx = u.windVelocityX * 0.018 + Math.sin(this.elapsedSeconds * 0.72 + p.phase) * 0.016;
+        vy = -(0.024 + p.speedY * 0.48);
         if (dt > 0) {
           p.x += vx * dt;
-          p.y = clamp(p.y + vy * dt, 0.22, 0.95);
+          p.y += vy * dt;
+          this.applyCursorEddy(p, dt * 0.6);
+          if (p.y < -0.08) {
+            p.y = 1.08;
+            p.x = 0.06 + Math.random() * 0.88;
+          }
         }
-      } else if (phenomenon === "sandstorm") {
+      } else if (phenomenon === "festival-lights") {
+        // Gentle swaying overhead string-light garlands & floating bokeh orbs
+        const stringRow = k % 3;
+        const tSpan = (k + 0.5) / Math.max(1, activeCount);
+        const catenarySag = Math.sin(tSpan * Math.PI) * (0.06 + stringRow * 0.025);
+        const baseX = tSpan;
+        const baseY = 0.06 + stringRow * 0.095 + catenarySag;
+        const sway = Math.sin(this.elapsedSeconds * 1.1 + p.phase) * 0.008;
+        const pulse = 0.74 + 0.26 * Math.sin(this.elapsedSeconds * 2.3 + p.phase * 1.7);
+        const rPx = (isDay ? 6.5 + (k % 4) * 2.2 : 10.5 + (k % 5) * 4.2) * fxProfile.particleSizeScale;
+        // Festival lantern palette: warm amber, vermilion, gold, soft peach, rose
+        const colorIdx = k % 4;
+        const cA =
+          colorIdx === 0
+            ? [1.0, 0.84, 0.42]
+            : colorIdx === 1
+              ? [1.0, 0.44, 0.28]
+              : colorIdx === 2
+                ? [1.0, 0.94, 0.66]
+                : [1.0, 0.58, 0.74];
+        const alpha = clamp(u.phenomenonOpacity * pulse * (isDay ? 0.46 : isDusk ? 0.78 : 0.9), 0.08, 0.92);
+        this.pushSpriteInstance(
+          baseX + sway + this.parallaxX * 0.014,
+          baseY + this.parallaxY * 0.01,
+          rPx,
+          rPx,
+          0,
+          isDay ? SPRITE_CELL.CONFETTI : SPRITE_CELL.BOKEH_ORB,
+          0,
+          0,
+          cA[0]!,
+          cA[1]!,
+          cA[2]!,
+          alpha,
+          cA[0]! * 0.88,
+          cA[1]! * 0.52,
+          cA[2]! * 0.35,
+        );
+        continue;
+      } else if (phenomenon === "neon-haze") {
+        // Floating neon bokeh orbs & wet-air mist glints (subdued by day, vibrant at night)
+        vx = u.windVelocityX * 0.015 + Math.sin(this.elapsedSeconds * 0.6 + p.phase) * 0.012;
+        vy = -0.008 + Math.cos(this.elapsedSeconds * 0.55 + p.phase) * 0.008;
+        if (dt > 0) {
+          p.x += vx * dt;
+          p.y = (((p.y + vy * dt) % 1) + 1) % 1;
+        }
+        const nightBoost = clamp(0.28 + 0.72 * Math.max(u.night, u.twilight * 0.7), 0.28, 1);
+        const pulse = 0.6 + 0.4 * Math.sin(this.elapsedSeconds * 2.6 + p.phase * 2);
+        const alpha = clamp(u.phenomenonOpacity * nightBoost * pulse * 0.52, 0.04, 0.62);
+        const rPx = (9 + (k % 6) * 5.5) * fxProfile.particleSizeScale;
+        const tone = k % 3;
+        const rA = tone === 0 ? 1.0 : tone === 1 ? 0.16 : 0.72;
+        const gA = tone === 0 ? 0.24 : tone === 1 ? 0.92 : 0.36;
+        const bA = tone === 0 ? 0.76 : tone === 1 ? 1.0 : 1.0;
+        this.pushSpriteInstance(
+          ((p.x % 1) + 1) % 1,
+          p.y,
+          rPx,
+          rPx,
+          0,
+          SPRITE_CELL.BOKEH_ORB,
+          0,
+          0,
+          rA,
+          gA,
+          bA,
+          alpha,
+          rA * 0.7,
+          gA * 0.7,
+          bA * 0.9,
+        );
+        continue;
+      } else if (phenomenon === "confetti") {
+        vx = u.windVelocityX * 0.052 + Math.sin(this.elapsedSeconds * 2.2 + p.phase) * 0.055;
+        vy = p.speedY * 0.78 + 0.032;
+        if (dt > 0) {
+          p.x += vx * dt;
+          p.y += vy * dt;
+          this.applyCursorEddy(p, dt);
+          if (p.y > 1.06) {
+            p.y = -0.06;
+            p.x = Math.random();
+          }
+        }
+      } else if (phenomenon === "fireflies" || phenomenon === "will-o-wisps" || phenomenon === "spores" || phenomenon === "pollen") {
+        const speedMul = phenomenon === "pollen" ? 0.55 : phenomenon === "will-o-wisps" ? 0.7 : 1;
+        vx =
+          (phenomenon === "pollen" ? u.windVelocityX * 0.028 : 0) +
+          Math.cos(this.elapsedSeconds * 0.75 * speedMul + p.phase) * 0.022;
+        vy =
+          (phenomenon === "spores" ? -0.012 : 0) +
+          Math.sin(this.elapsedSeconds * 0.92 * speedMul + p.phase * 1.3) * 0.016;
+        if (dt > 0) {
+          p.x += vx * dt;
+          p.y = clamp(p.y + vy * dt, 0.14, 0.96);
+          this.applyCursorEddy(p, dt);
+        }
+      } else if (phenomenon === "arcane-aether") {
+        vx = Math.sin(this.elapsedSeconds * 1.1 + p.phase) * 0.018;
+        vy = -(0.022 + p.speedY * 0.45);
+        if (dt > 0) {
+          p.x += vx * dt;
+          p.y += vy * dt;
+          this.applyCursorEddy(p, dt);
+          if (p.y < -0.06) {
+            p.y = 1.06;
+            p.x = Math.random();
+          }
+        }
+      } else if (phenomenon === "diamond-dust" || phenomenon === "god-rays" || phenomenon === "cosmic-nebula") {
+        vx = u.windVelocityX * 0.014 + Math.sin(this.elapsedSeconds * 0.8 + p.phase) * 0.01;
+        vy = phenomenon === "diamond-dust" ? 0.015 + p.speedY * 0.25 : -0.008 + Math.cos(this.elapsedSeconds * 0.5 + p.phase) * 0.008;
+        if (dt > 0) {
+          p.x += vx * dt;
+          p.y = (((p.y + vy * dt) % 1) + 1) % 1;
+          this.applyCursorEddy(p, dt * 0.5);
+        }
+      } else if (phenomenon === "leaf-canopy") {
+        const swayX = Math.sin(this.elapsedSeconds * 0.72 + p.phase) * 0.028;
+        const swayY = Math.cos(this.elapsedSeconds * 0.54 + p.phase * 1.3) * 0.018;
+        const pulse = 0.52 + 0.48 * Math.sin(this.elapsedSeconds * 1.2 + p.phase);
+        const rPx = (16 + (k % 5) * 9) * fxProfile.particleSizeScale;
+        const alpha = clamp(u.phenomenonOpacity * pulse * (isNight ? 0.24 : 0.34), 0.04, 0.42);
+        this.pushSpriteInstance(
+          ((p.x + swayX + 1) % 1),
+          clamp(p.y * 0.78 + swayY, 0.04, 0.82),
+          rPx,
+          rPx * 0.78,
+          Math.sin(this.elapsedSeconds * 0.45 + p.phase) * 0.45,
+          SPRITE_CELL.LEAF_SHADOW,
+          0,
+          0,
+          isNight ? 0.74 : 1.0,
+          isNight ? 0.86 : 0.96,
+          isNight ? 1.0 : 0.72,
+          alpha,
+          isNight ? 0.36 : 0.42,
+          isNight ? 0.58 : 0.78,
+          isNight ? 0.88 : 0.32,
+        );
+        continue;
+      } else if (phenomenon === "whirlwind") {
+        // Spiraling vortex orbit around drifting center
+        const cx = 0.5 + Math.sin(this.elapsedSeconds * 0.32) * 0.26;
+        const orbitAngle = this.elapsedSeconds * (2.6 + (k % 5) * 0.45) + p.phase * 3.1;
+        const radius = 0.08 + ((k * 0.019) % 0.32);
+        const wx = clamp(cx + Math.cos(orbitAngle) * radius, 0.02, 0.98);
+        const wy = clamp(0.18 + ((p.y + this.elapsedSeconds * 0.14) % 0.78), 0.06, 0.96);
+        const rPx = p.sizePx * (k % 2 === 0 ? 1.1 : 3.2) * fxProfile.particleSizeScale;
+        const alpha = clamp(u.phenomenonOpacity * p.opacity * 0.84, 0.08, 0.88);
+        this.pushSpriteInstance(
+          wx,
+          wy,
+          rPx,
+          k % 2 === 0 ? rPx * 0.7 : rPx * 0.22,
+          orbitAngle + Math.PI * 0.5,
+          k % 2 === 0 ? SPRITE_CELL.AUTUMN_LEAF : SPRITE_CELL.SAND_STREAK,
+          0,
+          0,
+          isNight ? 0.68 : 0.92,
+          isNight ? 0.66 : 0.78,
+          isNight ? 0.64 : 0.56,
+          alpha,
+          0.54,
+          0.44,
+          0.32,
+        );
+        continue;
+      } else if (phenomenon === "sandstorm" || phenomenon === "monsoon" || phenomenon === "acid-rain") {
         const sign = u.windVelocityX >= 0 ? 1 : -1;
-        vx = (0.62 + p.speedX * 4.5) * sign;
-        vy = Math.sin(this.elapsedSeconds * 3.1 + p.phase) * 0.025;
+        vx = (phenomenon === "monsoon" ? 0.78 : phenomenon === "acid-rain" ? 0.18 : 0.62 + p.speedX * 4.5) * sign;
+        vy = phenomenon === "acid-rain" ? 0.68 + p.speedY * 3.2 : phenomenon === "monsoon" ? 0.45 + p.speedY * 2.2 : Math.sin(this.elapsedSeconds * 3.1 + p.phase) * 0.025;
         if (dt > 0) {
           p.x += vx * dt;
           p.y = (((p.y + vy * dt) % 1) + 1) % 1;
@@ -4294,13 +4969,13 @@ export class AtmosphereEngine {
         if (dt > 0) {
           p.x += vx * dt;
           p.y += vy * dt;
+          this.applyCursorEddy(p, dt);
           if (p.y > 1.08) {
             p.y = -0.08;
             p.x = Math.random();
           }
         }
       } else if (phenomenon === "meteor-shower") {
-        // Only emit periodic shooting stars from a sparse subset of the pool
         const slotPeriod = 4.5 + (k % 7) * 1.15;
         const localCycle = (this.elapsedSeconds + p.phase * 1.7) % slotPeriod;
         const streakDur = 0.72;
@@ -4314,24 +4989,32 @@ export class AtmosphereEngine {
         const cx = startX + dirX * prog + this.parallaxX * 0.008;
         const cy = startY + dirY * prog + this.parallaxY * 0.006;
         const angle = Math.atan2(dirY * clientH, dirX * clientW);
-        const lenPx = (52 + (k % 4) * 20) * fxProfile.particleSizeScale;
-        const alpha = clamp(u.phenomenonOpacity * env * 1.1, 0, 0.98);
+        const isBolide = k === 0;
+        if (isBolide && prog < 0.12 && this.kind === "back") {
+          const cycleSlot = Math.floor((this.elapsedSeconds + p.phase * 1.7) / slotPeriod);
+          if (cycleSlot !== this.bolideLastTriggeredSlot) {
+            this.bolideLastTriggeredSlot = cycleSlot;
+            bolideStreakListener?.(cx);
+          }
+        }
+        const lenPx = ((isBolide ? 92 : 52) + (k % 4) * 20) * fxProfile.particleSizeScale;
+        const alpha = clamp(u.phenomenonOpacity * env * (isDay ? 0.56 : 1.12), 0, 0.98);
         this.pushSpriteInstance(
           cx,
           cy,
           lenPx * 0.5,
-          3.4 * fxProfile.particleSizeScale,
+          (isBolide ? 4.8 : 3.4) * fxProfile.particleSizeScale,
           angle,
           SPRITE_CELL.METEOR,
           0,
           0,
-          0.95,
-          0.97,
-          1.0,
+          isDay ? 0.96 : 0.95,
+          isDay ? 0.92 : 0.97,
+          isDay ? 0.84 : 1.0,
           alpha,
-          0.62,
-          0.84,
-          1.0,
+          isDay ? 0.84 : 0.62,
+          isDay ? 0.76 : 0.84,
+          isDay ? 0.68 : 1.0,
         );
         continue;
       } else if (phenomenon === "hail") {
@@ -4351,6 +5034,7 @@ export class AtmosphereEngine {
         if (dt > 0) {
           p.x += vx * dt;
           p.y += vy * dt;
+          this.applyCursorEddy(p, dt);
           if (p.y > 1.06) {
             p.y = -0.06;
             p.x = Math.random();
@@ -4365,6 +5049,10 @@ export class AtmosphereEngine {
         const pitchScale = 0.36 + 0.64 * Math.abs(Math.cos(spin * 0.85));
         const alpha = clamp(u.phenomenonOpacity * p.opacity, 0.05, 0.95);
         const rPx = p.sizePx * 0.92 * fxProfile.particleSizeScale;
+        // Diurnal petal lighting: rosy pink by day, honey-pink at dusk, silver-lilac moonlight at night
+        const rA = isNight ? 0.84 : isDusk ? 1.0 : 1.0;
+        const gA = isNight ? 0.84 : isDusk ? 0.74 : 0.77;
+        const bA = isNight ? 0.96 : isDusk ? 0.74 : 0.87;
         this.pushSpriteInstance(
           p.x,
           p.y,
@@ -4374,17 +5062,96 @@ export class AtmosphereEngine {
           SPRITE_CELL.BLOSSOM,
           0,
           0,
-          1.0,
-          0.77,
-          0.87,
+          rA,
+          gA,
+          bA,
           alpha,
-          0.98,
-          0.52,
-          0.73,
+          isNight ? 0.56 : 0.98,
+          isNight ? 0.62 : 0.52,
+          isNight ? 0.84 : 0.73,
         );
-      } else if (phenomenon === "embers") {
+      } else if (phenomenon === "sky-lanterns") {
+        const wobble = Math.sin(this.elapsedSeconds * 1.4 + p.phase) * 0.14;
+        const flicker = 0.84 + 0.16 * Math.sin(this.elapsedSeconds * 5.2 + p.phase * 2.3);
+        const rPx = (isDay ? 10.5 + (p.sizePx % 7) : 9.5 + (p.sizePx % 8)) * fxProfile.particleSizeScale;
+        const alpha = clamp(u.phenomenonOpacity * p.opacity * (isDay ? 0.82 : flicker * 1.08), 0.12, 0.96);
+        if (isDay) {
+          // Daytime festival kites / colorful paper balloons
+          const tone = k % 4;
+          const rA = tone === 0 ? 0.98 : tone === 1 ? 0.28 : tone === 2 ? 0.98 : 0.92;
+          const gA = tone === 0 ? 0.36 : tone === 1 ? 0.78 : tone === 2 ? 0.76 : 0.42;
+          const bA = tone === 0 ? 0.34 : tone === 1 ? 0.96 : tone === 2 ? 0.22 : 0.86;
+          this.pushSpriteInstance(
+            p.x + this.parallaxX * 0.016,
+            p.y + this.parallaxY * 0.012,
+            rPx,
+            rPx * 1.28,
+            wobble,
+            SPRITE_CELL.KITE_BALLOON,
+            0,
+            0,
+            rA,
+            gA,
+            bA,
+            alpha,
+            rA * 0.65,
+            gA * 0.65,
+            bA * 0.65,
+          );
+        } else {
+          // Dusk & night candlelit paper sky lanterns
+          this.pushSpriteInstance(
+            p.x + this.parallaxX * 0.016,
+            p.y + this.parallaxY * 0.012,
+            rPx,
+            rPx * 1.32,
+            wobble,
+            SPRITE_CELL.LANTERN,
+            0,
+            0,
+            1.0,
+            0.84,
+            0.46,
+            alpha,
+            0.96,
+            0.42,
+            0.14,
+          );
+        }
+      } else if (phenomenon === "confetti") {
+        const spin = this.elapsedSeconds * p.spinSpeed * 1.9 + p.phase;
+        const flip = 0.25 + 0.75 * Math.abs(Math.cos(spin));
+        const rPx = (5.2 + (p.sizePx % 5.5)) * fxProfile.particleSizeScale;
+        const alpha = clamp(u.phenomenonOpacity * p.opacity * (isNight ? 0.86 : 0.96), 0.14, 0.96);
+        const tone = k % 5;
+        const cols: [number, number, number][] = [
+          [1.0, 0.28, 0.48],
+          [1.0, 0.84, 0.22],
+          [0.24, 0.88, 1.0],
+          [0.42, 0.96, 0.56],
+          [0.84, 0.46, 1.0],
+        ];
+        const c = cols[tone]!;
+        this.pushSpriteInstance(
+          p.x + this.parallaxX * 0.018,
+          p.y + this.parallaxY * 0.014,
+          rPx,
+          rPx * flip,
+          spin * 0.85,
+          SPRITE_CELL.CONFETTI,
+          0,
+          0,
+          c[0],
+          c[1],
+          c[2],
+          alpha,
+          c[0] * 0.62,
+          c[1] * 0.62,
+          c[2] * 0.62,
+        );
+      } else if (phenomenon === "embers" || phenomenon === "wildfire-haze") {
         const flicker = 0.65 + 0.35 * Math.sin(this.elapsedSeconds * 8.5 + p.phase);
-        const alpha = clamp(u.phenomenonOpacity * p.opacity * flicker * 1.18, 0.05, 0.98);
+        const alpha = clamp(u.phenomenonOpacity * p.opacity * flicker * (isDay ? 0.74 : 1.18), 0.05, 0.98);
         const angle = Math.atan2(vy * clientH, vx * clientW) - Math.PI * 0.5;
         const rPx = p.sizePx * 0.82 * fxProfile.particleSizeScale;
         this.pushSpriteInstance(
@@ -4393,38 +5160,175 @@ export class AtmosphereEngine {
           rPx * 0.85,
           rPx * 1.45,
           angle,
-          SPRITE_CELL.EMBER,
+          isDay && phenomenon === "wildfire-haze" ? SPRITE_CELL.ASH : SPRITE_CELL.EMBER,
           0,
           0,
-          1.0,
-          0.5,
-          0.16,
+          isDay ? 0.62 : 1.0,
+          isDay ? 0.38 : 0.5,
+          isDay ? 0.24 : 0.16,
           alpha,
-          0.92,
-          0.18,
-          0.05,
+          isDay ? 0.28 : 0.92,
+          isDay ? 0.22 : 0.18,
+          isDay ? 0.18 : 0.05,
         );
       } else if (phenomenon === "fireflies") {
-        const pulse = Math.pow(0.5 + 0.5 * Math.sin(this.elapsedSeconds * 2.15 + p.phase), 2.3);
-        const alpha = clamp(u.phenomenonOpacity * pulse * 1.15, 0, 0.98);
+        // Diurnal: sunlit golden pollen & drifting butterflies by day, pulsing fireflies at dusk/night!
+        const pulse = isDay
+          ? 0.58 + 0.42 * Math.sin(this.elapsedSeconds * 3.4 + p.phase)
+          : Math.pow(0.5 + 0.5 * Math.sin(this.elapsedSeconds * 2.15 + p.phase), 2.3);
+        const alpha = clamp(u.phenomenonOpacity * pulse * (isDay ? 0.76 : 1.15), 0, 0.98);
         if (alpha < 0.02) continue;
-        const rPx = p.sizePx * 1.35 * fxProfile.particleSizeScale;
+        const rPx = p.sizePx * (isDay ? 0.95 : 1.35) * fxProfile.particleSizeScale;
+        this.pushSpriteInstance(
+          p.x,
+          p.y,
+          rPx,
+          rPx,
+          isDay ? Math.sin(this.elapsedSeconds * 4 + p.phase) * 0.4 : 0,
+          isDay ? SPRITE_CELL.POLLEN : SPRITE_CELL.FIREFLY,
+          0,
+          0,
+          isDay ? 1.0 : 0.76,
+          isDay ? 0.92 : 1.0,
+          isDay ? 0.52 : 0.34,
+          alpha,
+          isDay ? 0.96 : 0.34,
+          isDay ? 0.74 : 0.86,
+          isDay ? 0.32 : 0.28,
+        );
+      } else if (phenomenon === "will-o-wisps") {
+        const pulse = 0.45 + 0.55 * Math.sin(this.elapsedSeconds * 1.6 + p.phase);
+        const alpha = clamp(u.phenomenonOpacity * pulse * (isDay ? 0.38 : 0.96), 0.04, 0.96);
+        const rPx = p.sizePx * (isDay ? 0.9 : 1.65) * fxProfile.particleSizeScale;
+        const isViolet = k % 3 === 0;
         this.pushSpriteInstance(
           p.x,
           p.y,
           rPx,
           rPx,
           0,
-          SPRITE_CELL.FIREFLY,
+          SPRITE_CELL.WISP,
           0,
           0,
-          0.76,
+          isViolet ? 0.74 : 0.28,
+          isViolet ? 0.52 : 0.96,
           1.0,
-          0.34,
           alpha,
-          0.34,
-          0.86,
-          0.28,
+          isViolet ? 0.46 : 0.12,
+          isViolet ? 0.24 : 0.68,
+          0.92,
+        );
+      } else if (phenomenon === "spores") {
+        const pulse = 0.52 + 0.48 * Math.sin(this.elapsedSeconds * 1.8 + p.phase);
+        const alpha = clamp(u.phenomenonOpacity * pulse * (isDay ? 0.56 : 0.92), 0.05, 0.92);
+        const rPx = p.sizePx * 0.95 * fxProfile.particleSizeScale;
+        this.pushSpriteInstance(
+          p.x,
+          p.y,
+          rPx,
+          rPx,
+          this.elapsedSeconds * 0.5 + p.phase,
+          SPRITE_CELL.SPORE,
+          0,
+          0,
+          isDay ? 0.94 : 0.38,
+          isDay ? 0.92 : 0.98,
+          isDay ? 0.76 : 0.78,
+          alpha,
+          isDay ? 0.72 : 0.14,
+          isDay ? 0.68 : 0.74,
+          isDay ? 0.48 : 0.62,
+        );
+      } else if (phenomenon === "pollen") {
+        const shimmer = 0.65 + 0.35 * Math.sin(this.elapsedSeconds * 2.0 + p.phase);
+        const alpha = clamp(u.phenomenonOpacity * shimmer * (isNight ? 0.42 : 0.86), 0.06, 0.88);
+        const rPx = p.sizePx * 0.88 * fxProfile.particleSizeScale;
+        this.pushSpriteInstance(
+          p.x,
+          p.y,
+          rPx,
+          rPx,
+          this.elapsedSeconds * 0.7 + p.phase,
+          SPRITE_CELL.POLLEN,
+          0,
+          0,
+          isNight ? 0.82 : 1.0,
+          isNight ? 0.88 : 0.95,
+          isNight ? 0.96 : 0.66,
+          alpha,
+          isNight ? 0.62 : 0.96,
+          isNight ? 0.72 : 0.82,
+          isNight ? 0.86 : 0.38,
+        );
+      } else if (phenomenon === "arcane-aether") {
+        const pulse = 0.55 + 0.45 * Math.sin(this.elapsedSeconds * 2.5 + p.phase);
+        const alpha = clamp(u.phenomenonOpacity * pulse * (isDay ? 0.62 : 0.96), 0.06, 0.96);
+        const rPx = p.sizePx * 1.15 * fxProfile.particleSizeScale;
+        const isCyan = k % 2 === 0;
+        this.pushSpriteInstance(
+          p.x,
+          p.y,
+          rPx,
+          rPx * 1.25,
+          Math.sin(this.elapsedSeconds * 0.9 + p.phase) * 0.35,
+          SPRITE_CELL.AETHER_RUNE,
+          0,
+          0,
+          isCyan ? 0.46 : 0.82,
+          isCyan ? 0.96 : 0.62,
+          1.0,
+          alpha,
+          isCyan ? 0.22 : 0.54,
+          isCyan ? 0.68 : 0.34,
+          0.98,
+        );
+      } else if (phenomenon === "diamond-dust") {
+        const glint = Math.pow(0.5 + 0.5 * Math.sin(this.elapsedSeconds * 5.8 + p.phase * 3.1), 4.0);
+        const alpha = clamp(u.phenomenonOpacity * (0.18 + glint * 0.92), 0.04, 0.98);
+        const rPx = (4.2 + (p.sizePx % 5.8) * (0.7 + glint * 0.6)) * fxProfile.particleSizeScale;
+        // Prismatic rainbow sparkle by day, icy blue-white moonlight glint by night
+        const prism = k % 3;
+        const rA = isDay ? (prism === 0 ? 1.0 : prism === 1 ? 0.76 : 0.94) : 0.86;
+        const gA = isDay ? (prism === 0 ? 0.86 : prism === 1 ? 0.98 : 0.84) : 0.94;
+        const bA = isDay ? (prism === 0 ? 0.96 : prism === 1 ? 1.0 : 1.0) : 1.0;
+        this.pushSpriteInstance(
+          p.x,
+          p.y,
+          rPx,
+          rPx,
+          this.elapsedSeconds * 0.6 + p.phase,
+          SPRITE_CELL.DIAMOND_GLINT,
+          0,
+          0,
+          rA,
+          gA,
+          bA,
+          alpha,
+          0.66,
+          0.84,
+          1.0,
+        );
+      } else if (phenomenon === "god-rays" || phenomenon === "cosmic-nebula") {
+        const pulse = 0.45 + 0.55 * Math.sin(this.elapsedSeconds * 1.4 + p.phase);
+        const alpha = clamp(u.phenomenonOpacity * pulse * 0.58, 0.04, 0.68);
+        const rPx = (3.4 + (p.sizePx % 4.5)) * fxProfile.particleSizeScale;
+        const isSpaceNeb = phenomenon === "cosmic-nebula";
+        this.pushSpriteInstance(
+          p.x,
+          p.y,
+          rPx,
+          rPx,
+          0,
+          isSpaceNeb ? SPRITE_CELL.STAR_SPIKE : SPRITE_CELL.MOTE,
+          0,
+          0,
+          isSpaceNeb ? 0.86 : isNight ? 0.78 : 1.0,
+          isSpaceNeb ? 0.76 : isNight ? 0.88 : 0.96,
+          isSpaceNeb ? 1.0 : isNight ? 1.0 : 0.76,
+          alpha,
+          isSpaceNeb ? 0.48 : 0.92,
+          isSpaceNeb ? 0.36 : 0.84,
+          1.0,
         );
       } else if (phenomenon === "ashfall") {
         const alpha = clamp(u.phenomenonOpacity * p.opacity * 0.88, 0.04, 0.86);
@@ -4438,46 +5342,49 @@ export class AtmosphereEngine {
           SPRITE_CELL.ASH,
           0,
           0,
-          0.84,
-          0.87,
-          0.92,
+          isNight ? 0.68 : 0.84,
+          isNight ? 0.68 : 0.87,
+          isNight ? 0.74 : 0.92,
           alpha,
           0.44,
           0.47,
           0.53,
         );
-      } else if (phenomenon === "sandstorm") {
-        const alpha = clamp(u.phenomenonOpacity * p.opacity * 0.55, 0.03, 0.62);
+      } else if (phenomenon === "sandstorm" || phenomenon === "monsoon" || phenomenon === "acid-rain") {
+        const isAcid = phenomenon === "acid-rain";
+        const isMonsoon = phenomenon === "monsoon";
+        const alpha = clamp(u.phenomenonOpacity * p.opacity * (isAcid ? 0.78 : 0.55), 0.04, 0.82);
+        const angle = isAcid ? Math.atan2(vy * clientH, vx * clientW) - Math.PI * 0.5 : isMonsoon ? 0.36 : 0.04;
         this.pushSpriteInstance(
           p.x + this.parallaxX * 0.016,
           p.y + this.parallaxY * 0.012,
-          p.sizePx * 5.2 * fxProfile.streakWidthScale,
-          p.sizePx * 0.42 * fxProfile.particleSizeScale,
-          0.04,
-          SPRITE_CELL.SAND_STREAK,
+          isAcid ? 2.4 * fxProfile.particleSizeScale : p.sizePx * 5.2 * fxProfile.streakWidthScale,
+          isAcid ? 18 * fxProfile.particleSizeScale : p.sizePx * 0.42 * fxProfile.particleSizeScale,
+          angle,
+          isAcid ? SPRITE_CELL.RAIN : SPRITE_CELL.SAND_STREAK,
           0,
           0,
-          0.95,
-          0.79,
-          0.55,
+          isAcid ? 0.34 : isMonsoon ? 0.78 : isNight ? 0.62 : 0.95,
+          isAcid ? 1.0 : isMonsoon ? 0.88 : isNight ? 0.48 : 0.79,
+          isAcid ? 0.76 : isMonsoon ? 0.96 : isNight ? 0.34 : 0.55,
           alpha,
-          0.78,
-          0.56,
-          0.33,
+          isAcid ? 0.14 : isMonsoon ? 0.48 : 0.78,
+          isAcid ? 0.78 : isMonsoon ? 0.64 : 0.56,
+          isAcid ? 0.94 : isMonsoon ? 0.82 : 0.33,
         );
       } else if (phenomenon === "autumn-leaves") {
         const spin = this.elapsedSeconds * p.spinSpeed * 1.15 + p.phase;
         const pitchScale = 0.34 + 0.66 * Math.abs(Math.cos(spin * 0.78));
         const alpha = clamp(u.phenomenonOpacity * p.opacity * 0.96, 0.06, 0.95);
         const rPx = p.sizePx * 1.18 * fxProfile.particleSizeScale;
-        // Alternate warm maple tones: crimson, burnt orange, amber gold
         const tone = k % 3;
-        const rA = tone === 0 ? 0.92 : tone === 1 ? 0.98 : 0.98;
-        const gA = tone === 0 ? 0.24 : tone === 1 ? 0.46 : 0.72;
-        const bA = tone === 0 ? 0.14 : tone === 1 ? 0.12 : 0.18;
-        const rB = tone === 0 ? 0.58 : tone === 1 ? 0.74 : 0.82;
-        const gB = tone === 0 ? 0.12 : tone === 1 ? 0.22 : 0.40;
-        const bB = tone === 0 ? 0.08 : tone === 1 ? 0.08 : 0.10;
+        const nightDim = isNight ? 0.68 : 1;
+        const rA = (tone === 0 ? 0.92 : tone === 1 ? 0.98 : 0.98) * nightDim;
+        const gA = (tone === 0 ? 0.24 : tone === 1 ? 0.46 : 0.72) * nightDim;
+        const bA = (tone === 0 ? 0.14 : tone === 1 ? 0.12 : 0.18) * (isNight ? 1.25 : 1);
+        const rB = (tone === 0 ? 0.58 : tone === 1 ? 0.74 : 0.82) * nightDim;
+        const gB = (tone === 0 ? 0.12 : tone === 1 ? 0.22 : 0.40) * nightDim;
+        const bB = (tone === 0 ? 0.08 : tone === 1 ? 0.08 : 0.10) * (isNight ? 1.2 : 1);
         this.pushSpriteInstance(
           p.x + this.parallaxX * 0.018,
           p.y + this.parallaxY * 0.014,
@@ -4636,6 +5543,31 @@ export class AtmosphereEngine {
 }
 
 const engines = new WeakMap<HTMLElement, AtmosphereEngine>();
+type FireworkBurstListener = (panX01: number, distance01: number, style: "chrysanthemum" | "willow" | "crackle") => void;
+type BolideStreakListener = (panX01: number) => void;
+let fireworkBurstListener: FireworkBurstListener | null = null;
+let bolideStreakListener: BolideStreakListener | null = null;
+
+export function setAtmosphereFireworkListener(listener: FireworkBurstListener | null): void {
+  fireworkBurstListener = listener;
+}
+
+export function setAtmosphereBolideListener(listener: BolideStreakListener | null): void {
+  bolideStreakListener = listener;
+}
+
+export function triggerAtmosphereFirework(normX?: number, normY?: number): void {
+  for (const engine of activeEngines) {
+    engine.triggerFirework(normX, normY);
+    break;
+  }
+}
+
+export function setAtmospherePointer(x01: number, y01: number, active = true): void {
+  for (const engine of activeEngines) {
+    engine.setPointerNormalized(x01, y01, active);
+  }
+}
 
 export function updateAtmosphereEngine(
   root: HTMLElement,

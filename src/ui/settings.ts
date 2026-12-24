@@ -2,15 +2,25 @@ import type {
   SpindleComponentsHelper,
   SpindleConnectionOrganizationSnapshot,
 } from "lumiverse-spindle-types";
-import { buildPresetWeatherState, matchWeatherScenePreset, WEATHER_SCENE_PRESETS, type WeatherScenePreset } from "../presets";
+import {
+  buildPresetWeatherState,
+  matchWeatherScenePreset,
+  WEATHER_PRESET_CATEGORIES,
+  WEATHER_SCENE_PRESETS,
+  type WeatherScenePreset,
+} from "../presets";
 import { decodeForecastText, encodeForecastText, forecastTextHint } from "../forecast-text";
 import { MAX_FORECAST_DAYS, normalizeTemperatureToken } from "../forecast-utils";
 import {
+  MAX_STACKED_PHENOMENA,
+  SOUNDSCAPE_BIOME_OVERRIDES,
   WEATHER_EXPOSURES,
+  WEATHER_PALETTES,
   WEATHER_PHENOMENA,
   WEATHER_SEASONS,
   WEATHER_WIND_DIRECTIONS,
   formatTemperatureForUnit,
+  getActivePhenomena,
   parseStoryDateTime,
   resolveLunarPhase,
 } from "../shared";
@@ -18,6 +28,7 @@ import type {
   ConnectionProfileSummary,
   CustomAmbientTrackConfig,
   CustomAmbientTrackRouting,
+  CustomAmbientTrackSlot,
   LocationClimateMemoryEntry,
   SidecarTriggerMode,
   SoundVolumeChannel,
@@ -31,6 +42,7 @@ import type {
   WeatherPalette,
   WeatherPhenomenon,
   WeatherPrefs,
+  WeatherPresetCategory,
   WeatherSeason,
   WeatherState,
   WeatherTimeStep,
@@ -39,7 +51,18 @@ import type {
   WeatherWorldConfig,
 } from "../types";
 import { describeActiveSoundscapeLayers, type SoundscapeProfile } from "../soundscape";
-import { formatSolarHour, hourFromStoryTime, resolveHudTimePhase, resolveSolarArc, type SolarArc } from "../time-utils";
+import { triggerAtmosphereFirework } from "../atmosphere-engine";
+import {
+  formatSolarHour,
+  hourFromStoryTime,
+  isTimePhasePalette,
+  resolveDiurnalState,
+  resolveHudTimePhase,
+  resolveSolarArc,
+  timeForDiurnalPhase,
+  type SolarArc,
+  type SolarPhase,
+} from "../time-utils";
 import { conditionIcon } from "../weather-icons";
 import { DEFAULT_WORLD_CONFIG, LATITUDE_PRESETS, formatWorldDate } from "../world-config";
 import {
@@ -54,7 +77,7 @@ import {
 
 const MAX_CUSTOM_TRACK_BYTES = 6 * 1024 * 1024;
 const CONDITIONS: WeatherCondition[] = ["clear", "cloudy", "rain", "storm", "snow", "fog"];
-const PALETTES: WeatherPalette[] = ["dawn", "day", "dusk", "night", "storm", "mist", "snow"];
+const PALETTES: WeatherPalette[] = [...WEATHER_PALETTES];
 
 const PALETTE_SWATCHES: Record<WeatherPalette, string> = {
   dawn: "#fb923c",
@@ -64,6 +87,12 @@ const PALETTE_SWATCHES: Record<WeatherPalette, string> = {
   storm: "#94a3b8",
   mist: "#94a3b8",
   snow: "#7dd3fc",
+  festival: "#f59e0b",
+  neon: "#ec4899",
+  "golden-hour": "#fbbf24",
+  twilight: "#a78bfa",
+  ethereal: "#2dd4bf",
+  noir: "#64748b",
 };
 
 const PHENOMENON_TINTS: Partial<Record<WeatherPhenomenon, string>> = {
@@ -77,14 +106,29 @@ const PHENOMENON_TINTS: Partial<Record<WeatherPhenomenon, string>> = {
   eclipse: "#fbbf24",
   "heat-haze": "#fb923c",
   hail: "#bae6fd",
+  fireworks: "#f59e0b",
+  "sky-lanterns": "#fb923c",
+  "festival-lights": "#fbbf24",
+  "neon-haze": "#ec4899",
+  confetti: "#e879f9",
+  "god-rays": "#fde047",
+  pollen: "#facc15",
+  "diamond-dust": "#7dd3fc",
+  "leaf-canopy": "#4ade80",
+  monsoon: "#38bdf8",
+  "wildfire-haze": "#ea580c",
+  whirlwind: "#d97706",
+  "will-o-wisps": "#2dd4bf",
+  "arcane-aether": "#a855f7",
+  spores: "#34d399",
+  "cosmic-nebula": "#c084fc",
+  "acid-rain": "#10b981",
 };
 
-type PresetCategory = "all" | "weather" | "skies" | "places";
+type PresetCategory = "all" | WeatherPresetCategory;
 
-function presetCategoryOf(preset: WeatherScenePreset): Exclude<PresetCategory, "all"> {
-  if (preset.state.exposure && preset.state.exposure !== "outdoor") return "places";
-  if ((preset.state.phenomenon && preset.state.phenomenon !== "none") || preset.id === "clear-night") return "skies";
-  return "weather";
+function presetCategoryOf(preset: WeatherScenePreset): WeatherPresetCategory {
+  return preset.category;
 }
 
 function presetTintOf(preset: WeatherScenePreset): string {
@@ -92,6 +136,8 @@ function presetTintOf(preset: WeatherScenePreset): string {
     return PHENOMENON_TINTS[preset.state.phenomenon] ?? PALETTE_SWATCHES[preset.state.palette];
   }
   if (preset.state.exposure === "underwater") return "#22d3ee";
+  if (preset.state.exposure === "space") return "#818cf8";
+  if (preset.state.exposure === "canopy") return "#4ade80";
   if (preset.state.exposure === "indoor") return "#f59e0b";
   if (preset.state.exposure === "vehicle") return "#fb923c";
   return PALETTE_SWATCHES[preset.state.palette];
@@ -107,6 +153,9 @@ const GRANULAR_MACROS = [
   "{{weather_season}}",
   "{{weather_exposure}}",
   "{{weather_phenomenon}}",
+  "{{weather_phenomena}}",
+  "{{weather_biome}}",
+  "{{weather_phase}}",
   "{{weather_moon}}",
   "{{weather_forecast}}",
   "{{weather_sunrise}}",
@@ -252,6 +301,7 @@ export interface SettingsSyncOptions {
   locationMemory?: LocationClimateMemoryEntry[];
   almanac?: WeatherAlmanac;
   customTrack?: CustomAmbientTrackConfig | null;
+  customTracks?: (CustomAmbientTrackConfig | null)[];
   soundProfile?: SoundscapeProfile | null;
   efficiencyMode?: boolean;
 }
@@ -627,23 +677,63 @@ export function createSettingsUI(
   }
   scenePanel.appendChild(timeBar);
 
-  // Compact Atmospheric Preset Palette with Inline Mood Filters
+  // Compact Atmospheric Preset Palette with Inline Mood Filters + Diurnal Phase Strip
   const presetsBlock = el("section", "lws-section-block");
   const presetsHead = el("div", "lws-section-head");
   presetsHead.appendChild(el("h4", "lws-section-title", "Atmosphere presets"));
 
+  let selectedDiurnalOverride: SolarPhase | null = null;
+  const diurnalStrip = el("div", "lws-filter-strip");
+  diurnalStrip.title = "Switch time of day to preview day/night variations of any scene or preset";
+  const diurnalDefs: Array<{ id: SolarPhase; label: string }> = [
+    { id: "dawn", label: "Dawn" },
+    { id: "day", label: "Day" },
+    { id: "dusk", label: "Dusk" },
+    { id: "night", label: "Night" },
+  ];
+  const diurnalBtns = new Map<SolarPhase, HTMLButtonElement>();
+  const syncDiurnalButtons = (activePhase: SolarPhase | null) => {
+    for (const [phaseId, btn] of diurnalBtns) {
+      btn.setAttribute("aria-pressed", String(activePhase === phaseId));
+    }
+  };
+  for (const def of diurnalDefs) {
+    const btn = el("button", "lws-filter-btn", def.label);
+    btn.type = "button";
+    btn.setAttribute("aria-pressed", "false");
+    btn.addEventListener("click", () => {
+      selectedDiurnalOverride = def.id;
+      syncDiurnalButtons(def.id);
+      if (!currentState) return;
+      const nextTime = timeForDiurnalPhase(def.id, currentState.date, currentWorldConfig.latitude);
+      const nextPalette = isTimePhasePalette(currentState.palette) ? def.id : currentState.palette;
+      explicitError = null;
+      syncNotice();
+      manualDraftDirty = false;
+      sendToBackend({
+        type: "set_manual_state",
+        state: {
+          ...currentState,
+          time: nextTime,
+          palette: nextPalette,
+          source: "manual",
+        },
+      });
+    });
+    diurnalBtns.set(def.id, btn);
+    diurnalStrip.appendChild(btn);
+  }
+
   const filterStrip = el("div", "lws-filter-strip");
   const filterDefs: Array<{ id: PresetCategory; label: string }> = [
     { id: "all", label: "All" },
-    { id: "weather", label: "Weather" },
-    { id: "skies", label: "Skies" },
-    { id: "places", label: "Places" },
+    ...WEATHER_PRESET_CATEGORIES.map((c) => ({ id: c.id as PresetCategory, label: c.label })),
   ];
   const filterBtns = new Map<PresetCategory, HTMLButtonElement>();
   const presetGrid = el("div", "lws-preset-grid");
   const presetEntries: Array<{
     preset: WeatherScenePreset;
-    category: Exclude<PresetCategory, "all">;
+    category: WeatherPresetCategory;
     btn: HTMLButtonElement;
     metaEl: HTMLSpanElement;
   }> = [];
@@ -666,7 +756,7 @@ export function createSettingsUI(
     filterBtns.set(def.id, btn);
     filterStrip.appendChild(btn);
   }
-  presetsHead.appendChild(filterStrip);
+  presetsHead.appendChild(diurnalStrip);
 
   for (const preset of WEATHER_SCENE_PRESETS) {
     const btn = el("button", "lws-preset");
@@ -685,7 +775,12 @@ export function createSettingsUI(
     btn.append(icon, textCol);
 
     btn.addEventListener("click", () => {
-      const next = buildPresetWeatherState(preset.id, currentState);
+      const next = buildPresetWeatherState(
+        preset.id,
+        currentState,
+        selectedDiurnalOverride,
+        currentWorldConfig.latitude,
+      );
       if (!next) return;
       explicitError = null;
       syncNotice();
@@ -697,7 +792,7 @@ export function createSettingsUI(
     presetGrid.appendChild(btn);
   }
 
-  presetsBlock.append(presetsHead, presetGrid);
+  presetsBlock.append(presetsHead, filterStrip, presetGrid);
   scenePanel.appendChild(presetsBlock);
 
   // Manual Scene Editor (Clean Hairline Disclosure)
@@ -754,14 +849,61 @@ export function createSettingsUI(
     }),
   );
 
+  let manualStackedPhenomena: WeatherPhenomenon[] = [];
+  const manualPhenomenaChips = el("div", "lws-chip-list");
+  const renderManualPhenomenaChips = () => {
+    manualPhenomenaChips.innerHTML = "";
+    if (manualStackedPhenomena.length === 0) {
+      manualPhenomenaChips.appendChild(el("span", "lws-hint", "Stack up to 3 phenomena together"));
+      return;
+    }
+    for (const phen of manualStackedPhenomena) {
+      const chip = el("span", "lws-chip");
+      chip.appendChild(el("span", undefined, formatLabelWords(phen)));
+      const rm = el("button", undefined, "×");
+      rm.type = "button";
+      rm.title = `Remove ${formatLabelWords(phen)}`;
+      rm.addEventListener("click", () => {
+        manualStackedPhenomena = manualStackedPhenomena.filter((p) => p !== phen);
+        manualPhenomenonSelect.setValue(manualStackedPhenomena[0] ?? "none");
+        manualDraftDirty = true;
+        renderManualPhenomenaChips();
+      });
+      chip.appendChild(rm);
+      manualPhenomenaChips.appendChild(chip);
+    }
+  };
+
   const manualPhenomenonSelect = track(
     createSelectControl(components, {
       value: "none",
-      ariaLabel: "Phenomenon",
+      ariaLabel: "Add phenomenon",
       searchThreshold: 8,
       options: WEATHER_PHENOMENA.map((p) => ({
         value: p,
-        label: p === "none" ? "None" : formatLabelWords(p),
+        label: p === "none" ? "None (clear stack)" : formatLabelWords(p),
+      })),
+      onChange: (value) => {
+        const picked = value as WeatherPhenomenon;
+        if (picked === "none") {
+          manualStackedPhenomena = [];
+        } else if (!manualStackedPhenomena.includes(picked)) {
+          manualStackedPhenomena = [...manualStackedPhenomena, picked].slice(-MAX_STACKED_PHENOMENA);
+        }
+        manualDraftDirty = true;
+        renderManualPhenomenaChips();
+      },
+    }),
+  );
+
+  const manualBiomeSelect = track(
+    createSelectControl(components, {
+      value: "auto",
+      ariaLabel: "Scene biome",
+      searchThreshold: 12,
+      options: SOUNDSCAPE_BIOME_OVERRIDES.map((b) => ({
+        value: b,
+        label: b === "auto" ? "Auto (from location)" : formatLabelWords(b),
       })),
       onChange: () => { manualDraftDirty = true; },
     }),
@@ -848,12 +990,15 @@ export function createSettingsUI(
     }
 
     const seasonValue = manualSeasonSelect.getValue() as WeatherSeason | "";
+    const activePhenomena = [...manualStackedPhenomena];
     return {
       condition: manualConditionSelect.getValue() as WeatherCondition,
       palette: manualPaletteSelect.getValue() as WeatherPalette,
       seasonOverride: seasonValue || null,
       exposure: manualExposureSelect.getValue() as WeatherExposure,
-      phenomenon: manualPhenomenonSelect.getValue() as WeatherPhenomenon,
+      phenomenon: activePhenomena[0] ?? "none",
+      phenomena: activePhenomena,
+      biome: manualBiomeSelect.getValue() as SoundscapeBiomeOverride,
       location: locationInput.value.trim() || undefined,
       date: dateValue || undefined,
       time: timeValue || undefined,
@@ -897,7 +1042,8 @@ export function createSettingsUI(
     makeField("Palette", manualPaletteSelect.element),
     makeField("Season", manualSeasonSelect.element),
     makeField("Exposure", manualExposureSelect.element),
-    makeField("Phenomenon", manualPhenomenonSelect.element),
+    makeField("Phenomena (up to 3)", manualPhenomenonSelect.element),
+    makeField("Venue / Biome", manualBiomeSelect.element),
     makeField("Location", locationInput),
     makeField("Story date", dateInput),
     makeField("Story time", timeInput),
@@ -906,6 +1052,7 @@ export function createSettingsUI(
     makeField("Wind direction", manualWindDirectionSelect.element),
     makeField("Summary", summaryInput),
   );
+  renderManualPhenomenaChips();
 
   const manualActions = el("div", "lws-btn-row");
   const applyManualBtn = el("button", "lws-btn lws-btn-primary", "Apply manual scene");
@@ -931,6 +1078,7 @@ export function createSettingsUI(
   manualSection.body.append(
     makeSwitchRow("Manual override", manualOverrideSwitch, "Lock this chat to custom weather values."),
     manualGrid,
+    makeField("Active phenomenon stack", manualPhenomenaChips),
     manualIntensitySlider.element,
     makeField("Forecast outlook", forecastInput),
     el("p", "lws-hint", forecastTextHint()),
@@ -984,6 +1132,13 @@ export function createSettingsUI(
       checked: true,
       ariaLabel: "Subtle depth parallax",
       onChange: (checked) => savePrefs({ parallaxEnabled: checked }),
+    }),
+  );
+  const interactiveFxSwitch = track(
+    createSwitchControl(components, {
+      checked: true,
+      ariaLabel: "Interactive cursor swirl",
+      onChange: (checked) => savePrefs({ interactiveFxEnabled: checked }),
     }),
   );
   const transitionsSwitch = track(
@@ -1145,18 +1300,28 @@ export function createSettingsUI(
     makeSwitchRow("Lightning flashes", lightningSwitch),
     makeSwitchRow("Indoor hearth glow", indoorWarmthSwitch),
     makeSwitchRow("Subtle depth parallax", parallaxSwitch),
+    makeSwitchRow("Interactive cursor swirl", interactiveFxSwitch),
     makeSwitchRow("Blend scene changes", transitionsSwitch),
     makeSwitchRow("Pause motion", pauseSwitch),
     makeSwitchRow("Show forecast on HUD", forecastSwitch),
   );
 
-  const resetPositionBtn = el("button", "lws-btn lws-btn-sm lws-btn-ghost", "Reset floating HUD position");
+  const fxActionRow = el("div", "lws-btn-row");
+  const launchFireworkBtn = el("button", "lws-btn lws-btn-sm", "Launch firework");
+  launchFireworkBtn.type = "button";
+  launchFireworkBtn.title = "Launch a live firework starburst in the current sky";
+  launchFireworkBtn.addEventListener("click", () => {
+    triggerAtmosphereFirework();
+  });
+
+  const resetPositionBtn = el("button", "lws-btn lws-btn-sm lws-btn-ghost", "Reset HUD position");
   resetPositionBtn.type = "button";
   resetPositionBtn.addEventListener("click", () => {
     sendToBackend({ type: "reset_widget_position" });
   });
+  fxActionRow.append(launchFireworkBtn, resetPositionBtn);
 
-  visualSection.append(visualHead, intensitySlider.element, fxSelectGrid, fxSwitchList, resetPositionBtn);
+  visualSection.append(visualHead, intensitySlider.element, fxSelectGrid, fxSwitchList, fxActionRow);
   atmospherePanel.appendChild(visualSection);
 
   // Soundscape Deck
@@ -1202,15 +1367,23 @@ export function createSettingsUI(
     createSelectControl(components, {
       value: "auto",
       ariaLabel: "Biome ambience",
-      searchThreshold: 12,
+      searchThreshold: 10,
       options: [
-        { value: "auto", label: "Auto (match location)" },
+        { value: "auto", label: "Auto (match scene/location)" },
         { value: "none", label: "None (weather only)" },
+        { value: "festival", label: "Festival & matsuri" },
+        { value: "entertainment", label: "Entertainment / nightlife district" },
+        { value: "market", label: "Marketplace & night market" },
+        { value: "tavern", label: "Tavern & sunlit cafe" },
+        { value: "cathedral", label: "Cathedral & ancient ruins" },
+        { value: "swamp", label: "Swamp & misty marsh" },
+        { value: "industrial", label: "Industrial / cyberpunk" },
+        { value: "starship", label: "Starship & orbital hull" },
         { value: "coastal", label: "Coastal ocean" },
         { value: "forest", label: "Forest & woodland" },
         { value: "water", label: "Brook & river" },
-        { value: "urban", label: "City dusk" },
-        { value: "cozy-interior", label: "Cozy interior" },
+        { value: "urban", label: "City street" },
+        { value: "cozy-interior", label: "Cozy study / hearth" },
         { value: "alpine", label: "Alpine ridge" },
         { value: "desert", label: "Arid desert" },
         { value: "nautical", label: "Open sea / ship deck" },
@@ -1338,6 +1511,20 @@ export function createSettingsUI(
       onChange: (checked) => savePrefs({ phenomenaAudioEnabled: checked }),
     }),
   );
+  const microEventsSwitch = track(
+    createSwitchControl(components, {
+      checked: true,
+      ariaLabel: "Living world micro-events",
+      onChange: (checked) => savePrefs({ microEventsEnabled: checked }),
+    }),
+  );
+  const worldChimesSwitch = track(
+    createSwitchControl(components, {
+      checked: true,
+      ariaLabel: "Clock-synced bell chimes",
+      onChange: (checked) => savePrefs({ worldChimesEnabled: checked }),
+    }),
+  );
 
   const soundTogglesList = el("div", "lws-switch-list");
   soundTogglesList.append(
@@ -1348,14 +1535,22 @@ export function createSettingsUI(
     makeSwitchRow("Wildlife & nature calls", wildlifeSwitch),
     makeSwitchRow("Air bed / room tone", airBedSwitch),
     makeSwitchRow("Phenomena & wind chimes", phenomenaAudioSwitch),
+    makeSwitchRow("Living world micro-events", microEventsSwitch),
+    makeSwitchRow("Clock-synced bell chimes", worldChimesSwitch),
   );
   soundOptionsDisclosure.body.appendChild(soundTogglesList);
 
   soundDeck.append(soundDeckHead, activeLayerChips, soundSelectGrid, volumeStack, soundOptionsDisclosure.details);
   atmospherePanel.appendChild(soundDeck);
 
-  // Per-Chat Custom Ambient Loop Dropzone
-  const customTrackDisclosure = makeDisclosure("Per-chat custom ambient loop", false);
+  // Per-Chat 3-Slot Custom Ambient Soundboard
+  const customTrackDisclosure = makeDisclosure("Per-chat custom soundboard (3 slots)", false);
+  let activeCustomSlot: CustomAmbientTrackSlot = 0;
+  let currentCustomTracks: (CustomAmbientTrackConfig | null)[] = [null, null, null];
+  let currentChatAvailable = false;
+
+  const customSlotStrip = el("div", "lws-filter-strip");
+  const customSlotBtns: HTMLButtonElement[] = [];
   const customTrackFileInput = el("input");
   customTrackFileInput.type = "file";
   customTrackFileInput.accept = "audio/*";
@@ -1363,7 +1558,7 @@ export function createSettingsUI(
 
   const dropzone = el("div", "lws-dropzone");
   const dropzoneCopy = el("div", "lws-dropzone-copy");
-  const customTrackTitle = el("div", "lws-dropzone-title", "No custom track attached");
+  const customTrackTitle = el("div", "lws-dropzone-title", "No custom track in Slot 1");
   const customTrackHint = el("span", "lws-hint", "MP3, OGG, or WAV up to 6 MB");
   dropzoneCopy.append(customTrackTitle, customTrackHint);
 
@@ -1376,14 +1571,15 @@ export function createSettingsUI(
   customTrackClearBtn.type = "button";
   customTrackClearBtn.hidden = true;
   customTrackClearBtn.addEventListener("click", () => {
+    const slotToClear = activeCustomSlot;
     void confirmAction({
-      title: "Remove custom ambient loop?",
-      message: "This removes the uploaded ambient audio track from the current chat.",
+      title: `Remove Slot ${slotToClear + 1} track?`,
+      message: `This removes the uploaded ambient audio track from Slot ${slotToClear + 1} in the current chat.`,
       confirmLabel: "Remove track",
       destructive: true,
     }).then((ok) => {
       if (!ok) return;
-      sendToBackend({ type: "clear_custom_track" });
+      sendToBackend({ type: "clear_custom_track", slot: slotToClear });
     });
   });
   dropzoneActions.append(customTrackUploadBtn, customTrackClearBtn);
@@ -1396,7 +1592,7 @@ export function createSettingsUI(
     createSwitchControl(components, {
       checked: true,
       ariaLabel: "Play custom track",
-      onChange: (checked) => sendToBackend({ type: "update_custom_track", enabled: checked }),
+      onChange: (checked) => sendToBackend({ type: "update_custom_track", slot: activeCustomSlot, enabled: checked }),
     }),
   );
 
@@ -1410,7 +1606,11 @@ export function createSettingsUI(
         { value: "exterior", label: "Exterior (follows shelter acoustics)" },
       ],
       onChange: (value) =>
-        sendToBackend({ type: "update_custom_track", routing: value as CustomAmbientTrackRouting }),
+        sendToBackend({
+          type: "update_custom_track",
+          slot: activeCustomSlot,
+          routing: value as CustomAmbientTrackRouting,
+        }),
     }),
   );
 
@@ -1425,21 +1625,74 @@ export function createSettingsUI(
       format: { suffix: "%" },
       onDragValue: (live) => {
         if (live === null) return;
+        const slot = activeCustomSlot;
         if (customTrackVolumeTimer !== null) window.clearTimeout(customTrackVolumeTimer);
         customTrackVolumeTimer = window.setTimeout(() => {
           customTrackVolumeTimer = null;
-          sendToBackend({ type: "update_custom_track", volume: live / 100 });
+          sendToBackend({ type: "update_custom_track", slot, volume: live / 100 });
         }, 90);
       },
       onCommit: (next) => {
+        const slot = activeCustomSlot;
         if (customTrackVolumeTimer !== null) {
           window.clearTimeout(customTrackVolumeTimer);
           customTrackVolumeTimer = null;
         }
-        sendToBackend({ type: "update_custom_track", volume: next / 100 });
+        sendToBackend({ type: "update_custom_track", slot, volume: next / 100 });
       },
     }),
   );
+
+  const syncCustomSlotUi = () => {
+    const activeCount = currentCustomTracks.filter((t) => t?.enabled).length;
+    const loadedCount = currentCustomTracks.filter(Boolean).length;
+    customTrackDisclosure.setMeta(
+      activeCount > 0 ? `${activeCount} active` : loadedCount > 0 ? `${loadedCount} paused` : "Empty",
+      activeCount > 0 ? "primary" : undefined,
+    );
+    for (const s of [0, 1, 2] as const) {
+      const btn = customSlotBtns[s];
+      if (!btn) continue;
+      const t = currentCustomTracks[s];
+      btn.textContent = t ? `Slot ${s + 1} · ${t.enabled ? "On" : "Off"}` : `Slot ${s + 1}`;
+      btn.setAttribute("aria-pressed", String(s === activeCustomSlot));
+    }
+    const activeTrack = currentCustomTracks[activeCustomSlot] ?? null;
+    customTrackUploadBtn.disabled = !currentChatAvailable;
+    if (activeTrack) {
+      const kb = Math.max(1, Math.round(activeTrack.sizeBytes / 1024));
+      customTrackTitle.textContent = activeTrack.name;
+      customTrackHint.textContent = kb >= 1024 ? `${(kb / 1024).toFixed(1)} MB` : `${kb} KB`;
+      customTrackClearBtn.hidden = false;
+      customTrackClearBtn.disabled = !currentChatAvailable;
+      customTrackControls.hidden = false;
+      customTrackEnabledSwitch.setValue(activeTrack.enabled);
+      customTrackEnabledSwitch.setDisabled(!currentChatAvailable);
+      customTrackRoutingSelect.setValue(activeTrack.routing);
+      customTrackRoutingSelect.setDisabled(!currentChatAvailable);
+      if (customTrackVolumeTimer === null) {
+        customTrackVolumeSlider.setValue(Math.round(activeTrack.volume * 100));
+      }
+      customTrackVolumeSlider.setDisabled(!currentChatAvailable);
+    } else {
+      customTrackTitle.textContent = `No custom track in Slot ${activeCustomSlot + 1}`;
+      customTrackHint.textContent = "MP3, OGG, or WAV up to 6 MB";
+      customTrackClearBtn.hidden = true;
+      customTrackControls.hidden = true;
+    }
+  };
+
+  for (const s of [0, 1, 2] as const) {
+    const btn = el("button", "lws-filter-btn", `Slot ${s + 1}`);
+    btn.type = "button";
+    btn.setAttribute("aria-pressed", String(s === 0));
+    btn.addEventListener("click", () => {
+      activeCustomSlot = s;
+      syncCustomSlotUi();
+    });
+    customSlotBtns.push(btn);
+    customSlotStrip.appendChild(btn);
+  }
 
   customTrackFileInput.addEventListener("change", () => {
     const file = customTrackFileInput.files?.[0];
@@ -1457,12 +1710,14 @@ export function createSettingsUI(
     }
     explicitError = null;
     syncNotice();
+    const targetSlot = activeCustomSlot;
     void file
       .arrayBuffer()
       .then((buffer) => {
         const base64 = arrayBufferToBase64(buffer);
         sendToBackend({
           type: "upload_custom_track",
+          slot: targetSlot,
           name: file.name,
           base64,
           routing: customTrackRoutingSelect.getValue() as CustomAmbientTrackRouting,
@@ -1479,7 +1734,7 @@ export function createSettingsUI(
     makeField("Acoustic routing", customTrackRoutingSelect.element),
     customTrackVolumeSlider.element,
   );
-  customTrackDisclosure.body.append(customTrackFileInput, dropzone, customTrackControls);
+  customTrackDisclosure.body.append(customSlotStrip, customTrackFileInput, dropzone, customTrackControls);
   atmospherePanel.appendChild(customTrackDisclosure.details);
 
   // =========================================================================
@@ -1932,7 +2187,10 @@ export function createSettingsUI(
       manualPaletteSelect.setValue("day");
       manualSeasonSelect.setValue("");
       manualExposureSelect.setValue("outdoor");
+      manualStackedPhenomena = [];
       manualPhenomenonSelect.setValue("none");
+      manualBiomeSelect.setValue("auto");
+      renderManualPhenomenaChips();
       manualWindDirectionSelect.setValue("none");
       locationInput.value = "";
       dateInput.value = "";
@@ -1949,7 +2207,10 @@ export function createSettingsUI(
     manualPaletteSelect.setValue(state.palette);
     manualSeasonSelect.setValue(state.seasonOverride ?? "");
     manualExposureSelect.setValue(state.exposure ?? "outdoor");
-    manualPhenomenonSelect.setValue(state.phenomenon ?? "none");
+    manualStackedPhenomena = getActivePhenomena(state);
+    manualPhenomenonSelect.setValue(manualStackedPhenomena[0] ?? "none");
+    manualBiomeSelect.setValue(state.biome ?? "auto");
+    renderManualPhenomenaChips();
     manualWindDirectionSelect.setValue(state.windDirection ?? "none");
     if (document.activeElement !== locationInput) locationInput.value = state.location;
     if (document.activeElement !== dateInput) dateInput.value = state.date;
@@ -2104,13 +2365,22 @@ export function createSettingsUI(
       }
 
       const chatAvailable = Boolean(chatId);
+      currentChatAvailable = chatAvailable;
       const isSidecar = (prefs.trackingMode ?? "sidecar") === "sidecar";
       const worldConfig = syncOpts?.worldConfig ?? currentWorldConfig;
       currentWorldConfig = worldConfig;
       const locationMemory = syncOpts?.locationMemory ?? [];
       const almanac = syncOpts?.almanac;
       const customTrack = syncOpts?.customTrack ?? null;
+      currentCustomTracks = syncOpts?.customTracks ?? [customTrack, null, null];
       const soundProfile = syncOpts?.soundProfile ?? null;
+
+      syncDiurnalButtons(
+        state
+          ? resolveDiurnalState(state.palette, state.date, state.time, worldConfig.latitude).phase
+          : selectedDiurnalOverride,
+      );
+      for (const [, dBtn] of diurnalBtns) dBtn.disabled = !chatAvailable;
 
       syncNotice();
 
@@ -2160,6 +2430,7 @@ export function createSettingsUI(
       manualSeasonSelect.setDisabled(!chatAvailable);
       manualExposureSelect.setDisabled(!chatAvailable);
       manualPhenomenonSelect.setDisabled(!chatAvailable);
+      manualBiomeSelect.setDisabled(!chatAvailable);
       manualWindDirectionSelect.setDisabled(!chatAvailable);
       manualIntensitySlider.setDisabled(!chatAvailable);
       locationInput.disabled = !chatAvailable;
@@ -2181,6 +2452,7 @@ export function createSettingsUI(
       lightningSwitch.setValue(prefs.lightningFlashEnabled);
       indoorWarmthSwitch.setValue(prefs.indoorWarmthEnabled !== false);
       parallaxSwitch.setValue(prefs.parallaxEnabled !== false);
+      interactiveFxSwitch.setValue(prefs.interactiveFxEnabled !== false);
       transitionsSwitch.setValue(prefs.transitionsEnabled);
       pauseSwitch.setValue(prefs.pauseEffects);
       forecastSwitch.setValue(prefs.showForecast);
@@ -2207,6 +2479,8 @@ export function createSettingsUI(
       wildlifeSwitch.setValue(prefs.wildlifeEnabled !== false);
       airBedSwitch.setValue(prefs.airBedEnabled !== false);
       phenomenaAudioSwitch.setValue(prefs.phenomenaAudioEnabled !== false);
+      microEventsSwitch.setValue(prefs.microEventsEnabled !== false);
+      worldChimesSwitch.setValue(prefs.worldChimesEnabled !== false);
 
       if (!volumeSaveTimers.has("soundVolume")) masterVolSlider.setValue(Math.round((prefs.soundVolume ?? 0.55) * 100));
       if (!volumeSaveTimers.has("rainVolume")) rainVolSlider.setValue(Math.round((prefs.rainVolume ?? 1) * 100));
@@ -2214,7 +2488,7 @@ export function createSettingsUI(
       if (!volumeSaveTimers.has("thunderVolume")) thunderVolSlider.setValue(Math.round((prefs.thunderVolume ?? 1) * 100));
       if (!volumeSaveTimers.has("ambienceVolume")) ambienceVolSlider.setValue(Math.round((prefs.ambienceVolume ?? 1) * 100));
 
-      const activeSoundSummary = describeActiveSoundscapeLayers(soundProfile, customTrack);
+      const activeSoundSummary = describeActiveSoundscapeLayers(soundProfile, currentCustomTracks);
       activeLayerChips.innerHTML = "";
       if (!soundOn) {
         soundDeckSub.textContent = "Muted · enable to mix weather & biome audio";
@@ -2235,30 +2509,7 @@ export function createSettingsUI(
         }
       }
 
-      customTrackUploadBtn.disabled = !chatAvailable;
-      if (customTrack) {
-        const kb = Math.max(1, Math.round(customTrack.sizeBytes / 1024));
-        customTrackDisclosure.setMeta(customTrack.enabled ? "Active" : "Paused", customTrack.enabled ? "primary" : undefined);
-        customTrackTitle.textContent = customTrack.name;
-        customTrackHint.textContent = kb >= 1024 ? `${(kb / 1024).toFixed(1)} MB` : `${kb} KB`;
-        customTrackClearBtn.hidden = false;
-        customTrackClearBtn.disabled = !chatAvailable;
-        customTrackControls.hidden = false;
-        customTrackEnabledSwitch.setValue(customTrack.enabled);
-        customTrackEnabledSwitch.setDisabled(!chatAvailable);
-        customTrackRoutingSelect.setValue(customTrack.routing);
-        customTrackRoutingSelect.setDisabled(!chatAvailable);
-        if (customTrackVolumeTimer === null) {
-          customTrackVolumeSlider.setValue(Math.round(customTrack.volume * 100));
-        }
-        customTrackVolumeSlider.setDisabled(!chatAvailable);
-      } else {
-        customTrackDisclosure.setMeta("None");
-        customTrackTitle.textContent = "No custom track attached";
-        customTrackHint.textContent = "MP3, OGG, or WAV up to 6 MB";
-        customTrackClearBtn.hidden = true;
-        customTrackControls.hidden = true;
-      }
+      syncCustomSlotUi();
 
       // --- Tab 3: Tracking ---
       sidecarModeCard.setAttribute("aria-pressed", String(isSidecar));

@@ -6,7 +6,7 @@
 
 **A living atmosphere, sky, soundscape, and world-calendar engine for Lumiverse.**
 
-[![Version](https://img.shields.io/badge/version-1.9.0-8b7cf6)](./spindle.json)
+[![Version](https://img.shields.io/badge/version-2.0.0-8b7cf6)](./spindle.json)
 [![Lumiverse](https://img.shields.io/badge/Lumiverse-%E2%89%A5%201.2.0-d4a35a)](https://github.com/prolix-oc/Lumiverse)
 [![Milestone](https://img.shields.io/badge/Lumiverse%20first-first%20non--dev%20extension-d4a35a)](#lumiverse-first)
 [![WebGL2](https://img.shields.io/badge/renderer-60%20FPS%20WebGL2-5ea9d6)](#visual-atmosphere-engine)
@@ -51,9 +51,9 @@ LumiWeather brings story-driven weather, astronomical skies, adaptive ambient so
 | Capability | What it does |
 |---|---|
 | **60 FPS WebGL2 atmosphere** | GPU-instanced weather particles, volumetric clouds with rim-lighting and adaptive backdrop shadows, analytical rain, smooth palette blending, and depth parallax. |
-| **13 atmospheric phenomena** | Layer `aurora`, `blossoms`, `embers`, `ashfall`, `fireflies`, `sandstorm`, `autumn-leaves`, `meteor-shower`, `rainbow`, `eclipse`, `blood-moon`, `heat-haze`, or `hail` over any scene. |
-| **6 spatial exposures** | Understands `outdoor`, `sheltered`, `indoor`, `underground`, `underwater`, and `vehicle` scenes — shifting both visuals (windowpane rivulets, hearth glow, ocean caustics) and room acoustics. |
-| **Hybrid WebAudio soundscape** | Blends real-time synthesis with 13 bundled seamless stereo loops across 8 biomes, 4 acoustic mix presets, automatic TTS/media ducking, and a per-chat custom ambient track uploader. |
+| **30 stacked phenomena + Diurnal FX** | Stack up to 3 simultaneous phenomena (`fireworks`, `sky-lanterns`, `festival-lights`, `neon-haze`, `confetti`, `god-rays`, `pollen`, `diamond-dust`, `leaf-canopy`, `monsoon`, `wildfire-haze`, `whirlwind`, `will-o-wisps`, `arcane-aether`, `spores`, `cosmic-nebula`, `acid-rain`, plus all 13 classic phenomena) with automatic Dawn/Day/Dusk/Night variations and interactive cursor swirl. |
+| **8 spatial exposures & 13 palettes** | Understands `outdoor`, `sheltered`, `canopy`, `indoor`, `underground`, `underwater`, `vehicle`, and `space` scenes plus 6 new mood palettes (`festival`, `neon`, `golden-hour`, `twilight`, `ethereal`, `noir`) — transforming both visuals (bioluminescent night reefs, night vehicle streetlamp bokeh, frosted glass) and room acoustics. |
+| **Soundscape 2.0 & 3-slot mixer** | Blends real-time synthesis with 21 bundled seamless stereo loops across 16 diurnal biomes (including **Festival**, **Entertainment / Nightlife**, **Market**, **Tavern / Cafe**, **Cathedral**, **Swamp**, **Industrial**, and **Starship**), 6 spatial acoustic spaces, firework/bolide/hourly-chime sync, Living World micro-events, TTS ducking, and a 3-slot per-chat custom soundboard. |
 | **Zero-tag Sidecar mode** | Tracks scene state silently after each completed turn using your chosen connection & model, injecting a cache-friendly read-only state note at the prompt tail. |
 | **Classic inline tag mode** | Optional zero-extra-call mode using `{{weather_tracker}}` and hidden `<weather-state>` tags with full edit/delete/swipe history reconciliation. |
 | **World calendars & twin moons** | Supports Gregorian, Day Counter, 12-month Fantasy calendars, and Stardates — plus hemisphere latitude, polar day/night, primary & secondary lunar cycles, climate rules, and 24-location memory. |
@@ -94,7 +94,7 @@ flowchart TD
 | Requirement | Details |
 |---|---|
 | **Lumiverse** | `1.2.0` or newer |
-| **Extension version** | `1.9.0` (`lumi_weather`) |
+| **Extension version** | `2.0.0` (`lumi_weather`) |
 | **Sidecar mode** | Any saved Lumiverse connection profile (a fast, inexpensive model works great) |
 | **Inline Tag / Manual modes** | Works with any chat model; requires zero extra LLM calls |
 | **Permissions** | `interceptor`, `generation`, `ui_panels`, `chats`, `chat_mutation` |

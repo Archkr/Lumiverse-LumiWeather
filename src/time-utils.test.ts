@@ -44,7 +44,7 @@ describe("weather time model", () => {
     expect(isTimePhasePalette("storm")).toBe(false);
     expect(isTimePhasePalette("mist")).toBe(false);
     expect(isTimePhasePalette("snow")).toBe(false);
-    expect(WEATHER_PALETTES.length).toBe(7);
+    expect(WEATHER_PALETTES.length).toBe(13);
   });
 
   test("keeps the coarse hour table stable for dates that cannot be parsed", () => {

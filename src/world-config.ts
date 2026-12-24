@@ -1,6 +1,8 @@
 import { isRealCalendarDate } from "./forecast-utils";
 import {
   WEATHER_CALENDAR_MODES,
+  WEATHER_CONDITIONS,
+  WEATHER_PALETTES,
   clamp,
   normalizeExposure,
   normalizePhenomenon,
@@ -200,8 +202,8 @@ export function normalizeLocationKey(location: string): string {
   return location.trim().toLowerCase().replace(/\s+/g, " ");
 }
 
-const VALID_CONDITIONS = new Set<WeatherCondition>(["clear", "cloudy", "rain", "storm", "snow", "fog"]);
-const VALID_PALETTES = new Set<WeatherPalette>(["dawn", "day", "dusk", "night", "storm", "mist", "snow"]);
+const VALID_CONDITIONS = new Set<WeatherCondition>(WEATHER_CONDITIONS);
+const VALID_PALETTES = new Set<WeatherPalette>(WEATHER_PALETTES);
 
 export function normalizeLocationMemory(input: unknown): LocationClimateMemoryEntry[] {
   if (!Array.isArray(input)) return [];

@@ -46,13 +46,30 @@ export const WEATHER_MANUAL_STATE_VAR = "weather_manual_state_json";
 export const WEATHER_WORLD_CONFIG_VAR = "lumi_weather_world_v1";
 export const WEATHER_LOCATION_MEMORY_VAR = "lumi_weather_location_memory_v1";
 export const WEATHER_CUSTOM_TRACK_VAR = "lumi_weather_custom_track_v1";
+export const WEATHER_CUSTOM_TRACKS_VAR = "lumi_weather_custom_tracks_v2";
 export const WEATHER_TAG_NAME = "weather-state";
+export const MAX_STACKED_PHENOMENA = 3;
+export const CUSTOM_TRACK_SLOT_COUNT = 3;
 
 export const WEATHER_CONDITIONS: WeatherCondition[] = ["clear", "cloudy", "rain", "storm", "snow", "fog"];
 export const WEATHER_LAYERS: WeatherLayerMode[] = ["back", "front", "both"];
 export const WEATHER_PERFORMANCE_PRESETS: WeatherPerformancePreset[] = ["high", "balanced", "performance", "eco"];
 export const WEATHER_FPS_CAPS: WeatherFpsCap[] = ["auto", 60, 30, 20, 15];
-export const WEATHER_PALETTES: WeatherPalette[] = ["dawn", "day", "dusk", "night", "storm", "mist", "snow"];
+export const WEATHER_PALETTES: WeatherPalette[] = [
+  "dawn",
+  "day",
+  "dusk",
+  "night",
+  "storm",
+  "mist",
+  "snow",
+  "festival",
+  "neon",
+  "golden-hour",
+  "twilight",
+  "ethereal",
+  "noir",
+];
 export const WEATHER_EXPOSURES: WeatherExposure[] = [
   "outdoor",
   "sheltered",
@@ -60,6 +77,8 @@ export const WEATHER_EXPOSURES: WeatherExposure[] = [
   "underground",
   "underwater",
   "vehicle",
+  "space",
+  "canopy",
 ];
 export const WEATHER_PHENOMENA: WeatherPhenomenon[] = [
   "none",
@@ -76,6 +95,23 @@ export const WEATHER_PHENOMENA: WeatherPhenomenon[] = [
   "blood-moon",
   "heat-haze",
   "hail",
+  "fireworks",
+  "sky-lanterns",
+  "festival-lights",
+  "neon-haze",
+  "confetti",
+  "god-rays",
+  "pollen",
+  "diamond-dust",
+  "leaf-canopy",
+  "monsoon",
+  "wildfire-haze",
+  "whirlwind",
+  "will-o-wisps",
+  "arcane-aether",
+  "spores",
+  "cosmic-nebula",
+  "acid-rain",
 ];
 export const WEATHER_CALENDAR_MODES: WeatherCalendarMode[] = [
   "gregorian",
@@ -116,6 +152,14 @@ export const SOUNDSCAPE_BIOME_OVERRIDES: SoundscapeBiomeOverride[] = [
   "alpine",
   "desert",
   "nautical",
+  "festival",
+  "entertainment",
+  "market",
+  "tavern",
+  "cathedral",
+  "swamp",
+  "industrial",
+  "starship",
 ];
 export const SOUNDSCAPE_HEARTH_MODES: SoundscapeHearthMode[] = ["auto", "on", "off"];
 export const SOUNDSCAPE_MIX_PRESETS: SoundscapeMixPreset[] = ["balanced", "asmr", "cinematic", "study"];
@@ -142,6 +186,7 @@ export const DEFAULT_PREFS: WeatherPrefs = {
   includeSensoryCues: true,
   indoorWarmthEnabled: true,
   parallaxEnabled: true,
+  interactiveFxEnabled: true,
   soundEnabled: false,
   soundWarmthEnabled: true,
   soundBiomeOverride: "auto",
@@ -153,6 +198,8 @@ export const DEFAULT_PREFS: WeatherPrefs = {
   wildlifeEnabled: true,
   airBedEnabled: true,
   phenomenaAudioEnabled: true,
+  microEventsEnabled: true,
+  worldChimesEnabled: true,
   soundVolume: 0.45,
   rainVolume: 1,
   windVolume: 1,
@@ -317,7 +364,129 @@ export function normalizeCustomAmbientTrackConfig(input: unknown): CustomAmbient
   const volume = clamp(parseNumeric(input.volume) ?? 0.65, 0, 1);
   const enabled = typeof input.enabled === "boolean" ? input.enabled : true;
   const sizeBytes = Math.max(0, Math.round(parseNumeric(input.sizeBytes) ?? 0));
-  return { name, enabled, volume, routing, sizeBytes };
+  const rawSlot = parseNumeric(input.slot);
+  const slot: 0 | 1 | 2 = rawSlot === 1 ? 1 : rawSlot === 2 ? 2 : 0;
+  return { slot, name, enabled, volume, routing, sizeBytes };
+}
+
+export function normalizeCustomAmbientTracks(input: unknown): (CustomAmbientTrackConfig | null)[] {
+  const slots: (CustomAmbientTrackConfig | null)[] = [null, null, null];
+  if (Array.isArray(input)) {
+    for (let i = 0; i < input.length && i < CUSTOM_TRACK_SLOT_COUNT; i += 1) {
+      const normalized = normalizeCustomAmbientTrackConfig(input[i]);
+      if (normalized) {
+        const slotIdx = normalized.slot ?? (i as 0 | 1 | 2);
+        slots[slotIdx] = { ...normalized, slot: slotIdx };
+      }
+    }
+    return slots;
+  }
+  const single = normalizeCustomAmbientTrackConfig(input);
+  if (single) {
+    slots[single.slot ?? 0] = single;
+  }
+  return slots;
+}
+
+const BIOME_ALIASES: Record<string, SoundscapeBiomeOverride> = {
+  auto: "auto",
+  none: "none",
+  coastal: "coastal",
+  coast: "coastal",
+  beach: "coastal",
+  harbor: "coastal",
+  forest: "forest",
+  woods: "forest",
+  woodland: "forest",
+  jungle: "forest",
+  water: "water",
+  river: "water",
+  lake: "water",
+  brook: "water",
+  stream: "water",
+  urban: "urban",
+  city: "urban",
+  downtown: "urban",
+  "cozy-interior": "cozy-interior",
+  "cozy interior": "cozy-interior",
+  study: "cozy-interior",
+  library: "cozy-interior",
+  manor: "cozy-interior",
+  alpine: "alpine",
+  mountain: "alpine",
+  summit: "alpine",
+  desert: "desert",
+  dunes: "desert",
+  canyon: "desert",
+  nautical: "nautical",
+  ship: "nautical",
+  deck: "nautical",
+  sea: "nautical",
+  festival: "festival",
+  matsuri: "festival",
+  carnival: "festival",
+  fair: "festival",
+  fairground: "festival",
+  parade: "festival",
+  lantern: "festival",
+  "lantern festival": "festival",
+  entertainment: "entertainment",
+  nightlife: "entertainment",
+  "entertainment district": "entertainment",
+  "neon district": "entertainment",
+  club: "entertainment",
+  arcade: "entertainment",
+  boardwalk: "entertainment",
+  "red light": "entertainment",
+  market: "market",
+  bazaar: "market",
+  plaza: "market",
+  "night market": "market",
+  marketplace: "market",
+  tavern: "tavern",
+  pub: "tavern",
+  inn: "tavern",
+  cafe: "tavern",
+  coffeehouse: "tavern",
+  bar: "tavern",
+  lounge: "tavern",
+  cathedral: "cathedral",
+  church: "cathedral",
+  temple: "cathedral",
+  shrine: "cathedral",
+  ruins: "cathedral",
+  abbey: "cathedral",
+  monastery: "cathedral",
+  swamp: "swamp",
+  marsh: "swamp",
+  bog: "swamp",
+  bayou: "swamp",
+  wetlands: "swamp",
+  industrial: "industrial",
+  factory: "industrial",
+  cyberpunk: "industrial",
+  foundry: "industrial",
+  warehouse: "industrial",
+  starship: "starship",
+  spaceship: "starship",
+  orbital: "starship",
+  station: "starship",
+  "space station": "starship",
+  bridge: "starship",
+  cockpit: "starship",
+};
+
+export function normalizeSceneBiome(
+  value: unknown,
+  fallback: SoundscapeBiomeOverride = "auto",
+): SoundscapeBiomeOverride {
+  if (typeof value !== "string") return fallback;
+  const normalized = value.trim().toLowerCase().replace(/[\s_-]+/g, " ");
+  const dashed = normalized.replace(/\s+/g, "-");
+  if (SOUNDSCAPE_BIOME_OVERRIDES.includes(dashed as SoundscapeBiomeOverride)) {
+    return dashed as SoundscapeBiomeOverride;
+  }
+  return BIOME_ALIASES[normalized] ?? fallback;
 }
 
 const EXPOSURE_ALIASES: Record<string, WeatherExposure> = {
@@ -330,7 +499,6 @@ const EXPOSURE_ALIASES: Record<string, WeatherExposure> = {
   "open air": "outdoor",
   sheltered: "sheltered",
   porch: "sheltered",
-  canopy: "sheltered",
   awning: "sheltered",
   covered: "sheltered",
   veranda: "sheltered",
@@ -338,6 +506,14 @@ const EXPOSURE_ALIASES: Record<string, WeatherExposure> = {
   gazebo: "sheltered",
   eaves: "sheltered",
   overhang: "sheltered",
+  canopy: "canopy",
+  "forest canopy": "canopy",
+  "tree canopy": "canopy",
+  treetops: "canopy",
+  pergola: "canopy",
+  arbor: "canopy",
+  glade: "canopy",
+  "under trees": "canopy",
   indoor: "indoor",
   indoors: "indoor",
   inside: "indoor",
@@ -378,6 +554,16 @@ const EXPOSURE_ALIASES: Record<string, WeatherExposure> = {
   subway: "vehicle",
   tram: "vehicle",
   "cabin window": "vehicle",
+  space: "space",
+  starship: "space",
+  spaceship: "space",
+  orbital: "space",
+  orbit: "space",
+  "space station": "space",
+  "zero g": "space",
+  "zero-g": "space",
+  cosmos: "space",
+  void: "space",
 };
 
 export function normalizeExposure(value: unknown, fallback: WeatherExposure = "outdoor"): WeatherExposure {
@@ -396,7 +582,7 @@ const PHENOMENON_ALIASES: Record<string, WeatherPhenomenon> = {
   "northern lights": "aurora",
   "polar lights": "aurora",
   "southern lights": "aurora",
-  aether: "aurora",
+  aether: "arcane-aether",
   blossoms: "blossoms",
   blossom: "blossoms",
   "cherry blossoms": "blossoms",
@@ -419,8 +605,8 @@ const PHENOMENON_ALIASES: Record<string, WeatherPhenomenon> = {
   "lightning bugs": "fireflies",
   bioluminescence: "fireflies",
   glowworms: "fireflies",
-  wisps: "fireflies",
-  spores: "fireflies",
+  wisps: "will-o-wisps",
+  spores: "spores",
   sandstorm: "sandstorm",
   "dust storm": "sandstorm",
   duststorm: "sandstorm",
@@ -463,12 +649,166 @@ const PHENOMENON_ALIASES: Record<string, WeatherPhenomenon> = {
   hailstorm: "hail",
   sleet: "hail",
   "ice pellets": "hail",
+  fireworks: "fireworks",
+  firework: "fireworks",
+  pyrotechnics: "fireworks",
+  hanabi: "fireworks",
+  "sky lanterns": "sky-lanterns",
+  "sky-lanterns": "sky-lanterns",
+  lanterns: "sky-lanterns",
+  "paper lanterns": "sky-lanterns",
+  "floating lanterns": "sky-lanterns",
+  "festival lights": "festival-lights",
+  "festival-lights": "festival-lights",
+  "string lights": "festival-lights",
+  "lantern garlands": "festival-lights",
+  bokeh: "festival-lights",
+  festive: "festival-lights",
+  "neon haze": "neon-haze",
+  "neon-haze": "neon-haze",
+  neon: "neon-haze",
+  "neon glow": "neon-haze",
+  spotlights: "neon-haze",
+  nightlife: "neon-haze",
+  confetti: "confetti",
+  streamers: "confetti",
+  parade: "confetti",
+  "god rays": "god-rays",
+  "god-rays": "god-rays",
+  sunbeams: "god-rays",
+  moonbeams: "god-rays",
+  "crepuscular rays": "god-rays",
+  pollen: "pollen",
+  dandelion: "pollen",
+  "dandelion seeds": "pollen",
+  "dandelion drift": "pollen",
+  "diamond dust": "diamond-dust",
+  "diamond-dust": "diamond-dust",
+  "ice crystals": "diamond-dust",
+  glint: "diamond-dust",
+  "leaf canopy": "leaf-canopy",
+  "leaf-canopy": "leaf-canopy",
+  komorebi: "leaf-canopy",
+  "dappled light": "leaf-canopy",
+  monsoon: "monsoon",
+  squall: "monsoon",
+  downpour: "monsoon",
+  "wildfire haze": "wildfire-haze",
+  "wildfire-haze": "wildfire-haze",
+  "wildfire smoke": "wildfire-haze",
+  smoke: "wildfire-haze",
+  smog: "wildfire-haze",
+  whirlwind: "whirlwind",
+  vortex: "whirlwind",
+  "debris swirl": "whirlwind",
+  dustdevil: "whirlwind",
+  "will o wisps": "will-o-wisps",
+  "will-o-wisps": "will-o-wisps",
+  "will o the wisps": "will-o-wisps",
+  "ghost lights": "will-o-wisps",
+  "arcane aether": "arcane-aether",
+  "arcane-aether": "arcane-aether",
+  arcane: "arcane-aether",
+  mana: "arcane-aether",
+  "mana drift": "arcane-aether",
+  runes: "arcane-aether",
+  "bioluminescent spores": "spores",
+  "fungal spores": "spores",
+  "cosmic nebula": "cosmic-nebula",
+  "cosmic-nebula": "cosmic-nebula",
+  nebula: "cosmic-nebula",
+  "cosmic rift": "cosmic-nebula",
+  starfield: "cosmic-nebula",
+  "acid rain": "acid-rain",
+  "acid-rain": "acid-rain",
+  "acid drizzle": "acid-rain",
+  "neon rain": "acid-rain",
+  "hologram rain": "acid-rain",
 };
 
 export function normalizePhenomenon(value: unknown, fallback: WeatherPhenomenon = "none"): WeatherPhenomenon {
   if (typeof value !== "string") return fallback;
   const normalized = value.trim().toLowerCase().replace(/[\s_-]+/g, " ");
+  const dashed = normalized.replace(/\s+/g, "-");
+  if (WEATHER_PHENOMENA.includes(dashed as WeatherPhenomenon)) {
+    return dashed as WeatherPhenomenon;
+  }
   return PHENOMENON_ALIASES[normalized] ?? fallback;
+}
+
+/**
+ * Parses a single phenomenon string, comma/pipe-delimited string, or string array
+ * into a deduplicated list of up to `MAX_STACKED_PHENOMENA` (3) active phenomena.
+ */
+export function normalizePhenomena(
+  value: unknown,
+  fallback: WeatherPhenomenon[] = [],
+): WeatherPhenomenon[] {
+  if (value === undefined || value === null) return fallback.filter((p) => p !== "none").slice(0, MAX_STACKED_PHENOMENA);
+  const tokens: string[] = [];
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (typeof item === "string") {
+        tokens.push(...item.split(/[,|;]+/));
+      }
+    }
+  } else if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return [];
+    tokens.push(...trimmed.split(/[,|;]+/));
+  } else {
+    return fallback.filter((p) => p !== "none").slice(0, MAX_STACKED_PHENOMENA);
+  }
+
+  const out: WeatherPhenomenon[] = [];
+  let sawExplicitNone = false;
+  for (const rawToken of tokens) {
+    const token = rawToken.trim();
+    if (!token) continue;
+    const low = token.toLowerCase();
+    if (low === "none" || low === "off" || low === "clear" || low === "normal") {
+      sawExplicitNone = true;
+      continue;
+    }
+    const resolved = normalizePhenomenon(token, "none");
+    if (resolved !== "none" && !out.includes(resolved)) {
+      out.push(resolved);
+      if (out.length >= MAX_STACKED_PHENOMENA) break;
+    }
+  }
+  if (out.length === 0 && !sawExplicitNone && tokens.length > 0) {
+    return fallback.filter((p) => p !== "none").slice(0, MAX_STACKED_PHENOMENA);
+  }
+  return out;
+}
+
+/** Returns the active non-"none" phenomena list (up to 3) for any WeatherState. */
+export function getActivePhenomena(state?: Pick<WeatherState, "phenomenon" | "phenomena"> | null): WeatherPhenomenon[] {
+  if (!state) return [];
+  if (Array.isArray(state.phenomena) && state.phenomena.length > 0) {
+    const out: WeatherPhenomenon[] = [];
+    for (const item of state.phenomena) {
+      if (item && item !== "none" && !out.includes(item)) {
+        out.push(item);
+        if (out.length >= MAX_STACKED_PHENOMENA) break;
+      }
+    }
+    if (out.length > 0) return out;
+  }
+  if (state.phenomenon && state.phenomenon !== "none") {
+    return [state.phenomenon];
+  }
+  return [];
+}
+
+/** Checks whether a specific phenomenon is active anywhere in the stacked phenomena list. */
+export function hasPhenomenon(
+  state: Pick<WeatherState, "phenomenon" | "phenomena"> | null | undefined,
+  target: WeatherPhenomenon,
+): boolean {
+  if (!state) return false;
+  if (target === "none") return getActivePhenomena(state).length === 0;
+  return getActivePhenomena(state).includes(target);
 }
 
 function parseNumeric(value: unknown): number | null {
@@ -499,6 +839,8 @@ export function makeDefaultWeatherState(now = Date.now()): WeatherState {
     seasonOverride: null,
     exposure: "outdoor",
     phenomenon: "none",
+    phenomena: [],
+    biome: "auto",
     forecast: [],
     updatedAt: now,
     source: "story",
@@ -523,7 +865,23 @@ export function normalizeWeatherState(
   const updatedAt = parseNumeric(source.updatedAt) ?? Date.now();
   const windDirectionValue = source.windDirection ?? source.winddirection ?? source.wind_direction ?? source["wind-direction"];
   const exposureValue = source.exposure ?? source.shelter ?? source.setting;
-  const phenomenonValue = source.phenomenon ?? source.phenomena ?? source.anomaly;
+  const fallbackPhenomena = getActivePhenomena(fallback);
+  const rawPhenomenaInput =
+    source.phenomena !== undefined
+      ? source.phenomena
+      : source.phenomenon !== undefined
+        ? source.phenomenon
+        : source.anomaly;
+  const phenomena =
+    rawPhenomenaInput !== undefined
+      ? normalizePhenomena(rawPhenomenaInput, fallbackPhenomena)
+      : fallbackPhenomena;
+  const primaryPhenomenon: WeatherPhenomenon = phenomena[0] ?? "none";
+  const biomeValue = source.biome ?? source.venue ?? source.district;
+  const biome =
+    biomeValue !== undefined
+      ? normalizeSceneBiome(biomeValue, fallback.biome ?? "auto")
+      : (fallback.biome ?? "auto");
 
   // A tag that omits the projection keeps the one already in play, so a single
   // day-to-day tag does not erase a multi-day outlook.
@@ -549,7 +907,9 @@ export function normalizeWeatherState(
     season: seasonOverride ?? derivedSeason ?? fallback.season,
     seasonOverride,
     exposure: normalizeExposure(exposureValue, fallback.exposure ?? "outdoor"),
-    phenomenon: normalizePhenomenon(phenomenonValue, fallback.phenomenon ?? "none"),
+    phenomenon: primaryPhenomenon,
+    phenomena,
+    biome,
     forecast,
     updatedAt,
     source: normalizeSource(source.source, fallback.source),
@@ -573,7 +933,15 @@ export function normalizeStoredWeatherState(input: unknown): WeatherState {
 
 /** Apply a transport-safe manual patch while preserving untouched fields. */
 export function applyManualWeatherState(previous: WeatherState, patch: Partial<WeatherState>, now = Date.now()): WeatherState {
-  const merged = { ...previous, ...patch, updatedAt: now, source: "manual" };
+  const merged: Record<string, unknown> = { ...previous, ...patch, updatedAt: now, source: "manual" };
+  // If caller explicitly patched `phenomenon` without `phenomena`, replace the active phenomena list cleanly.
+  if (patch.phenomenon !== undefined && patch.phenomena === undefined) {
+    merged.phenomena = patch.phenomenon === "none" ? [] : [patch.phenomenon];
+  } else if (patch.phenomena !== undefined && patch.phenomenon === undefined) {
+    const cleanList = normalizePhenomena(patch.phenomena, []);
+    merged.phenomena = cleanList;
+    merged.phenomenon = cleanList[0] ?? "none";
+  }
   // Older callers can still set an explicit season without the new metadata.
   if (patch.seasonOverride === undefined && patch.season !== undefined) {
     merged.seasonOverride = patch.season;
@@ -669,6 +1037,10 @@ export function normalizePrefs(input: unknown): WeatherPrefs {
       typeof source.parallaxEnabled === "boolean"
         ? source.parallaxEnabled
         : Boolean(DEFAULT_PREFS.parallaxEnabled ?? true),
+    interactiveFxEnabled:
+      typeof source.interactiveFxEnabled === "boolean"
+        ? source.interactiveFxEnabled
+        : Boolean(DEFAULT_PREFS.interactiveFxEnabled ?? true),
     soundEnabled:
       typeof source.soundEnabled === "boolean" ? source.soundEnabled : Boolean(DEFAULT_PREFS.soundEnabled),
     soundWarmthEnabled:
@@ -696,6 +1068,14 @@ export function normalizePrefs(input: unknown): WeatherPrefs {
       typeof source.phenomenaAudioEnabled === "boolean"
         ? source.phenomenaAudioEnabled
         : Boolean(DEFAULT_PREFS.phenomenaAudioEnabled ?? true),
+    microEventsEnabled:
+      typeof source.microEventsEnabled === "boolean"
+        ? source.microEventsEnabled
+        : Boolean(DEFAULT_PREFS.microEventsEnabled ?? true),
+    worldChimesEnabled:
+      typeof source.worldChimesEnabled === "boolean"
+        ? source.worldChimesEnabled
+        : Boolean(DEFAULT_PREFS.worldChimesEnabled ?? true),
     soundVolume: clamp(parseNumeric(source.soundVolume) ?? (DEFAULT_PREFS.soundVolume ?? 0.45), 0, 1),
     rainVolume: clamp(parseNumeric(source.rainVolume) ?? (DEFAULT_PREFS.rainVolume ?? 1), 0, 1),
     windVolume: clamp(parseNumeric(source.windVolume) ?? (DEFAULT_PREFS.windVolume ?? 1), 0, 1),

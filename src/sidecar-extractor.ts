@@ -2,12 +2,14 @@ import type { LlmMessageDTO } from "lumiverse-spindle-types";
 
 import { formatForecastEntry } from "./forecast-utils";
 import {
+  SOUNDSCAPE_BIOME_OVERRIDES,
   WEATHER_CONDITIONS,
   WEATHER_EXPOSURES,
   WEATHER_PALETTES,
   WEATHER_PHENOMENA,
   WEATHER_SEASONS,
   WEATHER_WIND_DIRECTIONS,
+  getActivePhenomena,
   normalizeWeatherState,
 } from "./shared";
 import { stripWeatherStateTags } from "./tag-utils";
@@ -42,7 +44,7 @@ export interface SidecarTriggerDecisionInput {
 }
 
 const SMART_SCENE_CUE_REGEX =
-  /\b(morning|dawn|sunrise|noon|midday|afternoon|evening|dusk|sunset|night|midnight|tomorrow|yesterday|next day|hours? later|minutes? later|days? later|weeks? later|slept|woke|waking|rain|raining|storm|thunder|lightning|snow|snowing|fog|mist|wind|gale|breeze|hail|cloud|clouds|sunny|clear sky|sunlight|moonlight|moon|eclipse|aurora|blossom|petals|leaves|embers|ash|fireflies|sandstorm|meteor|rainbow|heat|cold|freezing|warm|chilly|outside|outdoors|inside|indoors|porch|balcony|canopy|cave|cavern|dungeon|underground|underwater|diving|submerged|train|carriage|car|ship|cabin|window|stepped out|stepped inside|walked into|arrived|reached|travel|departed|left the)\b/i;
+  /\b(morning|dawn|sunrise|noon|midday|afternoon|evening|dusk|sunset|night|midnight|tomorrow|yesterday|next day|hours? later|minutes? later|days? later|weeks? later|slept|woke|waking|rain|raining|storm|thunder|lightning|snow|snowing|fog|mist|wind|gale|breeze|hail|cloud|clouds|sunny|clear sky|sunlight|moonlight|moon|eclipse|aurora|blossom|petals|leaves|embers|ash|fireflies|sandstorm|meteor|rainbow|heat|cold|freezing|warm|chilly|outside|outdoors|inside|indoors|porch|balcony|canopy|cave|cavern|dungeon|underground|underwater|diving|submerged|train|carriage|car|ship|starship|orbit|space|cabin|window|festival|matsuri|carnival|fireworks|lanterns?|neon|nightclub|arcade|bazaar|market|tavern|pub|cafe|cathedral|temple|ruins|swamp|marsh|confetti|parade|spores|wisps|arcane|nebula|wildfire|monsoon|stepped out|stepped inside|walked into|arrived|reached|travel|departed|left the)\b/i;
 
 /**
  * Decides whether post-turn sidecar extraction should execute for the current turn,
@@ -93,7 +95,8 @@ export function buildSidecarSystemPrompt(): string {
     "- When no previous state exists, establish a plausible initial scene (location, date, time, condition, summary, temperature, intensity, wind, windDirection, palette, season, exposure, phenomenon, forecast) grounded in the narrative.",
     "- Always maintain a 3-day fictional forecast (up to 5 days) with real YYYY-MM-DD dates strictly after the current date, keeping existing future forecast entries unchanged unless the story alters them and rolling past days off when the date advances.",
     "- When the story date advances into a date already listed in the previous forecast, honor that forecasted condition, temperature, and summary unless the narrative explicitly establishes different weather.",
-    "- Track exposure carefully: outdoor (open air), sheltered (porch/canopy/awning/veranda), indoor (inside a building/room), underground (cave/dungeon/cellar/tunnel), underwater (submerged/diving/reef), vehicle (inside a moving train/car/carriage/airship looking through windows).",
+    "- Track exposure carefully: outdoor (open air), sheltered (porch/awning/veranda), canopy (under forest trees/pergola), indoor (inside a building/room), underground (cave/dungeon/cellar/tunnel), underwater (submerged/diving/reef), vehicle (inside a moving train/car/carriage/airship), space (inside a starship/space station viewport).",
+    "- You may stack up to 3 active phenomena in `phenomena` (e.g. [\"sky-lanterns\", \"fireworks\", \"festival-lights\"] or [\"neon-haze\", \"acid-rain\"]), and set `biome` when the venue/district character is clear (e.g. festival, entertainment, market, tavern, cathedral, swamp, industrial, starship, coastal, forest, urban).",
     "",
     "JSON schema (omit unchanged fields if returning a delta, or include all fields):",
     "{",
@@ -109,7 +112,8 @@ export function buildSidecarSystemPrompt(): string {
     `  "palette": "${WEATHER_PALETTES.join(" | ")}",`,
     `  "season": "${WEATHER_SEASONS.join(" | ")}",`,
     `  "exposure": "${WEATHER_EXPOSURES.join(" | ")}",`,
-    `  "phenomenon": "${WEATHER_PHENOMENA.join(" | ")}",`,
+    `  "phenomena": ["up to 3 from: ${WEATHER_PHENOMENA.filter((p) => p !== "none").join(" | ")}"],`,
+    `  "biome": "${SOUNDSCAPE_BIOME_OVERRIDES.join(" | ")}",`,
     '  "forecast": [{ "date": "YYYY-MM-DD", "condition": "rain", "temperature": "60F", "summary": "brief outlook" }]',
     "}",
   ].join("\n");
@@ -131,6 +135,8 @@ function serializePreviousState(state: WeatherState | null): string {
     season: state.season,
     exposure: state.exposure ?? "outdoor",
     phenomenon: state.phenomenon ?? "none",
+    phenomena: getActivePhenomena(state),
+    biome: state.biome ?? "auto",
     forecast: state.forecast.map((entry) => formatForecastEntry(entry)),
   });
 }
