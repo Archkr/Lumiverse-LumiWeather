@@ -21,19 +21,19 @@ function parseHourFromTimeString(timeValue) {
   const normalizedTime = timeValue.trim();
   const time12 = normalizedTime.match(/^(\d{1,2}):(\d{2})(?:\s*:\s*(\d{2}))?\s*([AP]M)$/i);
   if (time12) {
-    let hours2 = Number.parseInt(time12[1], 10);
-    if (hours2 < 1 || hours2 > 12)
+    let hours = Number.parseInt(time12[1], 10);
+    if (hours < 1 || hours > 12)
       return null;
-    const minutes2 = Number.parseInt(time12[2], 10);
-    const seconds2 = time12[3] ? Number.parseInt(time12[3], 10) : 0;
-    if (minutes2 > 59 || seconds2 > 59)
+    const minutes = Number.parseInt(time12[2], 10);
+    const seconds = time12[3] ? Number.parseInt(time12[3], 10) : 0;
+    if (minutes > 59 || seconds > 59)
       return null;
     const meridiem = time12[4].toUpperCase();
-    if (meridiem === "PM" && hours2 < 12)
-      hours2 += 12;
-    if (meridiem === "AM" && hours2 === 12)
-      hours2 = 0;
-    return hours2;
+    if (meridiem === "PM" && hours < 12)
+      hours += 12;
+    if (meridiem === "AM" && hours === 12)
+      hours = 0;
+    return hours;
   }
   const time24 = normalizedTime.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
   if (!time24)
@@ -212,14 +212,14 @@ function resolveSolarArc(dateValue, timeValue, latitude = DEFAULT_LATITUDE) {
   const nightProgress = ((hourDecimal - 18) % 24 + 24) % 24 / 12;
   const moonSkyPos = computeSkyArcPosition(Math.min(1, Math.max(0, nightProgress)), 0.78);
   if (polar === "day" || polar === "night") {
-    const sunSkyPos2 = computeSkyArcPosition(hourFraction, polar === "day" ? 0.32 : 0.05);
+    const sunSkyPos = computeSkyArcPosition(hourFraction, polar === "day" ? 0.32 : 0.05);
     return {
       phase: polar,
       sunAltitude,
       season,
       sunriseHour: null,
       sunsetHour: null,
-      sunSkyPos: sunSkyPos2,
+      sunSkyPos,
       moonSkyPos,
       polar
     };
@@ -295,11 +295,11 @@ var SYNODIC_MONTH_DAYS = 29.530588853;
 var SYNODIC_MONTH_MS = SYNODIC_MONTH_DAYS * DAY_MS;
 var NEW_MOON_EPOCH_MS = Date.UTC(2000, 0, 6, 18, 14, 0);
 var LUNAR_PHASE_LABELS = {
-  new: "New moon",
+  "new": "New moon",
   "waxing-crescent": "Waxing crescent",
   "first-quarter": "First quarter",
   "waxing-gibbous": "Waxing gibbous",
-  full: "Full moon",
+  "full": "Full moon",
   "waning-gibbous": "Waning gibbous",
   "last-quarter": "Last quarter",
   "waning-crescent": "Waning crescent"
@@ -1569,8 +1569,8 @@ function rebuildStoryWeatherState(messages, fallbackUpdatedAt = Date.now()) {
       continue;
     const fromMetadata = extractMessageWeatherMetadata(message);
     if (fromMetadata) {
-      const updatedAt2 = resolveMessageTimestamp(message) ?? (fromMetadata.updatedAt > 0 ? fromMetadata.updatedAt : fallbackUpdatedAt);
-      state = { ...fromMetadata, updatedAt: updatedAt2, source: "story" };
+      const updatedAt = resolveMessageTimestamp(message) ?? (fromMetadata.updatedAt > 0 ? fromMetadata.updatedAt : fallbackUpdatedAt);
+      state = { ...fromMetadata, updatedAt, source: "story" };
       continue;
     }
     if (typeof message.content !== "string")
@@ -2518,7 +2518,7 @@ function latestHistoryTag(messages) {
     const message = messages[i];
     if (message.role !== "assistant" || !message.__isChatHistory)
       continue;
-    const content = typeof message.content === "string" ? message.content : message.content.flatMap((part) => ("text" in part) && typeof part.text === "string" ? [part.text] : []).join(`
+    const content = typeof message.content === "string" ? message.content : message.content.flatMap((part) => "text" in part && typeof part.text === "string" ? [part.text] : []).join(`
 `);
     const tag = extractLastWeatherTag(content);
     if (tag)
@@ -4278,9 +4278,9 @@ spindle.onFrontendMessage(async (raw, userId) => {
             }
           }
           if (history) {
-            const effective2 = await reconcileStoryWeatherState(userId, chatId, false, history);
-            await publishWeatherState(chatId, effective2, undefined, userId);
-            send(userId, effective2 ? { type: "weather_state", chatId, state: effective2 } : { type: "active_chat_state", chatId, state: null });
+            const effective = await reconcileStoryWeatherState(userId, chatId, false, history);
+            await publishWeatherState(chatId, effective, undefined, userId);
+            send(userId, effective ? { type: "weather_state", chatId, state: effective } : { type: "active_chat_state", chatId, state: null });
             return;
           }
           const previousStory = await loadStoryWeatherState(chatId);

@@ -1313,19 +1313,19 @@ function parseHourFromTimeString(timeValue) {
   const normalizedTime = timeValue.trim();
   const time12 = normalizedTime.match(/^(\d{1,2}):(\d{2})(?:\s*:\s*(\d{2}))?\s*([AP]M)$/i);
   if (time12) {
-    let hours2 = Number.parseInt(time12[1], 10);
-    if (hours2 < 1 || hours2 > 12)
+    let hours = Number.parseInt(time12[1], 10);
+    if (hours < 1 || hours > 12)
       return null;
-    const minutes2 = Number.parseInt(time12[2], 10);
-    const seconds2 = time12[3] ? Number.parseInt(time12[3], 10) : 0;
-    if (minutes2 > 59 || seconds2 > 59)
+    const minutes = Number.parseInt(time12[2], 10);
+    const seconds = time12[3] ? Number.parseInt(time12[3], 10) : 0;
+    if (minutes > 59 || seconds > 59)
       return null;
     const meridiem = time12[4].toUpperCase();
-    if (meridiem === "PM" && hours2 < 12)
-      hours2 += 12;
-    if (meridiem === "AM" && hours2 === 12)
-      hours2 = 0;
-    return hours2;
+    if (meridiem === "PM" && hours < 12)
+      hours += 12;
+    if (meridiem === "AM" && hours === 12)
+      hours = 0;
+    return hours;
   }
   const time24 = normalizedTime.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
   if (!time24)
@@ -1493,14 +1493,14 @@ function resolveSolarArc(dateValue, timeValue, latitude = DEFAULT_LATITUDE) {
   const nightProgress = ((hourDecimal - 18) % 24 + 24) % 24 / 12;
   const moonSkyPos = computeSkyArcPosition(Math.min(1, Math.max(0, nightProgress)), 0.78);
   if (polar === "day" || polar === "night") {
-    const sunSkyPos2 = computeSkyArcPosition(hourFraction, polar === "day" ? 0.32 : 0.05);
+    const sunSkyPos = computeSkyArcPosition(hourFraction, polar === "day" ? 0.32 : 0.05);
     return {
       phase: polar,
       sunAltitude,
       season,
       sunriseHour: null,
       sunsetHour: null,
-      sunSkyPos: sunSkyPos2,
+      sunSkyPos,
       moonSkyPos,
       polar
     };
@@ -1584,11 +1584,11 @@ var SYNODIC_MONTH_DAYS = 29.530588853;
 var SYNODIC_MONTH_MS = SYNODIC_MONTH_DAYS * DAY_MS;
 var NEW_MOON_EPOCH_MS = Date.UTC(2000, 0, 6, 18, 14, 0);
 var LUNAR_PHASE_LABELS = {
-  new: "New moon",
+  "new": "New moon",
   "waxing-crescent": "Waxing crescent",
   "first-quarter": "First quarter",
   "waxing-gibbous": "Waxing gibbous",
-  full: "Full moon",
+  "full": "Full moon",
   "waning-gibbous": "Waning gibbous",
   "last-quarter": "Last quarter",
   "waning-crescent": "Waning crescent"
@@ -8616,8 +8616,8 @@ function createNoiseBuffer(ctx, seconds, mode, channels = 2) {
     const data = buffer.getChannelData(channel);
     data.set(scratch.subarray(0, length));
     for (let index = 0;index < fade; index += 1) {
-      const mix2 = index / fade;
-      data[index] = scratch[index] * Math.sin(mix2 * Math.PI * 0.5) + scratch[length + index] * Math.cos(mix2 * Math.PI * 0.5);
+      const mix = index / fade;
+      data[index] = scratch[index] * Math.sin(mix * Math.PI * 0.5) + scratch[length + index] * Math.cos(mix * Math.PI * 0.5);
     }
   }
   return buffer;
@@ -10561,20 +10561,20 @@ class WeatherSoundscape {
     const sample = this.sampleBuffers.get("foghorn");
     if (sample) {
       const rate = rand(0.95, 1.05);
-      const dur2 = sample.duration / rate;
+      const dur = sample.duration / rate;
       const source = ctx.createBufferSource();
       source.buffer = sample;
       source.playbackRate.value = rate;
-      const gain2 = ctx.createGain();
-      gain2.gain.value = rand(0.55, 0.85);
-      const panner2 = this.createPanner(rand(-0.65, 0.65));
-      source.connect(gain2);
-      gain2.connect(panner2.node);
-      panner2.node.connect(g.foghornGain);
+      const gain = ctx.createGain();
+      gain.gain.value = rand(0.55, 0.85);
+      const panner = this.createPanner(rand(-0.65, 0.65));
+      source.connect(gain);
+      gain.connect(panner.node);
+      panner.node.connect(g.foghornGain);
       source.start(t);
-      source.stop(t + dur2 + 0.08);
-      this.disposeOnEnd(source, [gain2, panner2.node]);
-      return dur2 + rand(18, 38);
+      source.stop(t + dur + 0.08);
+      this.disposeOnEnd(source, [gain, panner.node]);
+      return dur + rand(18, 38);
     }
     const dur = rand(2.1, 3.1);
     const fundamental = rand(82, 106);
@@ -19062,9 +19062,9 @@ function syncHudState(hud, prefs, state, expanded, hasActiveChat, worldConfig = 
   hud.root.dataset.phenomenon = phenomenon;
   hud.root.dataset.biome = displayState.biome ?? "auto";
   hud.root.dataset.lunarPhase = lunar.phase;
-  const hasPhenomenon2 = Boolean(state && phenomenon !== "none");
-  hud.phenomenonBadge.hidden = !hasPhenomenon2;
-  if (hasPhenomenon2) {
+  const hasPhenomenon = Boolean(state && phenomenon !== "none");
+  hud.phenomenonBadge.hidden = !hasPhenomenon;
+  if (hasPhenomenon) {
     hud.phenomenonBadge.textContent = formatOptionLabel(phenomenon);
     hud.phenomenonBadge.dataset.phenomenon = phenomenon;
   } else {
@@ -19859,10 +19859,10 @@ function setup(ctx) {
     const target = event.target;
     if (!target || target === document)
       return;
-    const el2 = target;
-    if (typeof el2.scrollTop !== "number" || typeof el2.scrollHeight !== "number")
+    const el = target;
+    if (typeof el.scrollTop !== "number" || typeof el.scrollHeight !== "number")
       return;
-    pendingScrollTarget = el2;
+    pendingScrollTarget = el;
     if (scrollParallaxRafId !== null)
       return;
     scrollParallaxRafId = window.requestAnimationFrame(() => {
