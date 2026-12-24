@@ -1384,7 +1384,7 @@ export function createSettingsUI(
         { value: "auto", label: "Auto (match scene/location)" },
         { value: "none", label: "None (weather only)" },
         { value: "festival", label: "Festival & matsuri" },
-        { value: "entertainment", label: "Entertainment / nightlife district" },
+        { value: "entertainment", label: "Entertainment district (any era)" },
         { value: "market", label: "Marketplace & night market" },
         { value: "tavern", label: "Tavern & sunlit cafe" },
         { value: "cathedral", label: "Cathedral & ancient ruins" },
@@ -2248,6 +2248,11 @@ export function createSettingsUI(
     stage.dataset.palette = state?.palette ?? "day";
     stage.dataset.condition = state?.condition ?? "clear";
     stage.dataset.phenomenon = state?.phenomenon ?? "none";
+    stage.dataset.exposure = state?.exposure ?? "outdoor";
+    stage.dataset.biome = state?.biome ?? "auto";
+    stage.dataset.timePhase = state
+      ? resolveDiurnalState(state.palette, state.date, state.time, worldConfig.latitude).phase
+      : "day";
 
     stageIconWrap.innerHTML = conditionIcon(state?.condition ?? "clear", phase);
     stageTempEl.textContent = displayTemp;

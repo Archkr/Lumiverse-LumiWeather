@@ -264,6 +264,75 @@ html[data-glass] .lws-tabs {
   --stage-glow-b: rgba(147, 197, 253, 0.14);
   --stage-accent: #7dd3fc;
 }
+.lws-stage[data-palette="festival"] {
+  --stage-glow-a: rgba(251, 191, 36, 0.28);
+  --stage-glow-b: rgba(244, 63, 94, 0.2);
+  --stage-accent: #fbbf24;
+}
+.lws-stage[data-palette="festival"][data-time-phase="day"] {
+  --stage-glow-a: rgba(253, 224, 71, 0.26);
+  --stage-glow-b: rgba(251, 146, 60, 0.18);
+  --stage-accent: #f59e0b;
+}
+.lws-stage[data-palette="neon"] {
+  --stage-glow-a: rgba(236, 72, 153, 0.28);
+  --stage-glow-b: rgba(34, 211, 238, 0.22);
+  --stage-accent: #f472b6;
+}
+.lws-stage[data-palette="golden-hour"] {
+  --stage-glow-a: rgba(251, 191, 36, 0.3);
+  --stage-glow-b: rgba(249, 115, 22, 0.2);
+  --stage-accent: #fbbf24;
+}
+.lws-stage[data-palette="twilight"] {
+  --stage-glow-a: rgba(167, 139, 250, 0.26);
+  --stage-glow-b: rgba(232, 121, 249, 0.18);
+  --stage-accent: #c084fc;
+}
+.lws-stage[data-palette="ethereal"] {
+  --stage-glow-a: rgba(45, 212, 191, 0.26);
+  --stage-glow-b: rgba(167, 139, 250, 0.2);
+  --stage-accent: #2dd4bf;
+}
+.lws-stage[data-palette="noir"] {
+  --stage-glow-a: rgba(148, 163, 184, 0.22);
+  --stage-glow-b: rgba(71, 85, 105, 0.18);
+  --stage-accent: #cbd5e1;
+}
+
+/* Spatial Exposure Studio Stage Themes */
+.lws-stage[data-exposure="underwater"] {
+  --stage-glow-a: rgba(34, 211, 238, 0.28);
+  --stage-glow-b: rgba(14, 165, 233, 0.22);
+  --stage-accent: #22d3ee;
+}
+.lws-stage[data-exposure="underwater"][data-time-phase="night"] {
+  --stage-glow-a: rgba(45, 212, 191, 0.28);
+  --stage-glow-b: rgba(59, 130, 246, 0.22);
+  --stage-accent: #2dd4bf;
+}
+.lws-stage[data-exposure="space"] {
+  --stage-glow-a: rgba(129, 140, 248, 0.28);
+  --stage-glow-b: rgba(192, 132, 252, 0.22);
+  --stage-accent: #818cf8;
+}
+.lws-stage[data-exposure="canopy"] {
+  --stage-glow-a: rgba(74, 222, 128, 0.26);
+  --stage-glow-b: rgba(250, 204, 21, 0.16);
+  --stage-accent: #4ade80;
+}
+.lws-stage[data-exposure="canopy"][data-time-phase="night"] {
+  --stage-glow-a: rgba(147, 197, 253, 0.24);
+  --stage-glow-b: rgba(52, 211, 153, 0.16);
+  --stage-accent: #93c5fd;
+}
+.lws-stage[data-exposure="underground"] {
+  --stage-glow-a: rgba(103, 232, 249, 0.18);
+  --stage-glow-b: rgba(100, 116, 139, 0.22);
+  --stage-accent: #94a3b8;
+}
+
+/* Phenomenon Studio Stage Themes (all 30 phenomena) */
 .lws-stage[data-phenomenon="aurora"] {
   --stage-glow-a: rgba(52, 211, 153, 0.26);
   --stage-glow-b: rgba(129, 140, 248, 0.2);
@@ -280,10 +349,124 @@ html[data-glass] .lws-tabs {
   --stage-accent: #f472b6;
 }
 .lws-stage[data-phenomenon="embers"],
-.lws-stage[data-phenomenon="autumn-leaves"] {
-  --stage-glow-a: rgba(249, 115, 22, 0.26);
-  --stage-glow-b: rgba(234, 88, 12, 0.16);
+.lws-stage[data-phenomenon="autumn-leaves"],
+.lws-stage[data-phenomenon="wildfire-haze"] {
+  --stage-glow-a: rgba(249, 115, 22, 0.28);
+  --stage-glow-b: rgba(234, 88, 12, 0.18);
   --stage-accent: #fb923c;
+}
+.lws-stage[data-phenomenon="ashfall"] {
+  --stage-glow-a: rgba(148, 163, 184, 0.24);
+  --stage-glow-b: rgba(100, 116, 139, 0.18);
+  --stage-accent: #cbd5e1;
+}
+.lws-stage[data-phenomenon="fireflies"] {
+  --stage-glow-a: rgba(190, 242, 100, 0.28);
+  --stage-glow-b: rgba(74, 222, 128, 0.18);
+  --stage-accent: #bef264;
+}
+.lws-stage[data-phenomenon="sandstorm"],
+.lws-stage[data-phenomenon="whirlwind"] {
+  --stage-glow-a: rgba(245, 158, 11, 0.26);
+  --stage-glow-b: rgba(180, 83, 9, 0.2);
+  --stage-accent: #f59e0b;
+}
+.lws-stage[data-phenomenon="meteor-shower"] {
+  --stage-glow-a: rgba(96, 165, 250, 0.28);
+  --stage-glow-b: rgba(129, 140, 248, 0.2);
+  --stage-accent: #93c5fd;
+}
+.lws-stage[data-phenomenon="rainbow"] {
+  --stage-glow-a: rgba(52, 211, 153, 0.24);
+  --stage-glow-b: rgba(244, 114, 182, 0.18);
+  --stage-accent: #34d399;
+}
+.lws-stage[data-phenomenon="eclipse"] {
+  --stage-glow-a: rgba(251, 191, 36, 0.28);
+  --stage-glow-b: rgba(30, 27, 75, 0.28);
+  --stage-accent: #fbbf24;
+}
+.lws-stage[data-phenomenon="heat-haze"] {
+  --stage-glow-a: rgba(251, 146, 60, 0.28);
+  --stage-glow-b: rgba(250, 204, 21, 0.2);
+  --stage-accent: #fb923c;
+}
+.lws-stage[data-phenomenon="hail"],
+.lws-stage[data-phenomenon="diamond-dust"] {
+  --stage-glow-a: rgba(186, 230, 253, 0.28);
+  --stage-glow-b: rgba(56, 189, 248, 0.18);
+  --stage-accent: #7dd3fc;
+}
+.lws-stage[data-phenomenon="fireworks"] {
+  --stage-glow-a: rgba(251, 191, 36, 0.3);
+  --stage-glow-b: rgba(244, 63, 94, 0.24);
+  --stage-accent: #fbbf24;
+}
+.lws-stage[data-phenomenon="sky-lanterns"],
+.lws-stage[data-phenomenon="festival-lights"] {
+  --stage-glow-a: rgba(251, 146, 60, 0.3);
+  --stage-glow-b: rgba(244, 63, 94, 0.2);
+  --stage-accent: #fb923c;
+}
+.lws-stage[data-phenomenon="neon-haze"] {
+  --stage-glow-a: rgba(236, 72, 153, 0.3);
+  --stage-glow-b: rgba(34, 211, 238, 0.24);
+  --stage-accent: #ec4899;
+}
+.lws-stage[data-phenomenon="confetti"] {
+  --stage-glow-a: rgba(232, 121, 249, 0.28);
+  --stage-glow-b: rgba(56, 189, 248, 0.22);
+  --stage-accent: #e879f9;
+}
+.lws-stage[data-phenomenon="god-rays"] {
+  --stage-glow-a: rgba(253, 224, 71, 0.28);
+  --stage-glow-b: rgba(251, 191, 36, 0.18);
+  --stage-accent: #fde047;
+}
+.lws-stage[data-phenomenon="god-rays"][data-time-phase="night"] {
+  --stage-glow-a: rgba(147, 197, 253, 0.26);
+  --stage-glow-b: rgba(129, 140, 248, 0.18);
+  --stage-accent: #93c5fd;
+}
+.lws-stage[data-phenomenon="pollen"] {
+  --stage-glow-a: rgba(250, 204, 21, 0.26);
+  --stage-glow-b: rgba(163, 230, 53, 0.18);
+  --stage-accent: #facc15;
+}
+.lws-stage[data-phenomenon="leaf-canopy"] {
+  --stage-glow-a: rgba(74, 222, 128, 0.26);
+  --stage-glow-b: rgba(250, 204, 21, 0.16);
+  --stage-accent: #4ade80;
+}
+.lws-stage[data-phenomenon="monsoon"] {
+  --stage-glow-a: rgba(56, 189, 248, 0.26);
+  --stage-glow-b: rgba(51, 65, 85, 0.26);
+  --stage-accent: #38bdf8;
+}
+.lws-stage[data-phenomenon="will-o-wisps"] {
+  --stage-glow-a: rgba(45, 212, 191, 0.28);
+  --stage-glow-b: rgba(168, 85, 247, 0.22);
+  --stage-accent: #2dd4bf;
+}
+.lws-stage[data-phenomenon="arcane-aether"] {
+  --stage-glow-a: rgba(168, 85, 247, 0.3);
+  --stage-glow-b: rgba(56, 189, 248, 0.22);
+  --stage-accent: #c084fc;
+}
+.lws-stage[data-phenomenon="spores"] {
+  --stage-glow-a: rgba(52, 211, 153, 0.28);
+  --stage-glow-b: rgba(45, 212, 191, 0.2);
+  --stage-accent: #34d399;
+}
+.lws-stage[data-phenomenon="cosmic-nebula"] {
+  --stage-glow-a: rgba(192, 132, 252, 0.3);
+  --stage-glow-b: rgba(34, 211, 238, 0.22);
+  --stage-accent: #c084fc;
+}
+.lws-stage[data-phenomenon="acid-rain"] {
+  --stage-glow-a: rgba(16, 185, 129, 0.28);
+  --stage-glow-b: rgba(34, 211, 238, 0.2);
+  --stage-accent: #34d399;
 }
 
 .lws-stage-bar {

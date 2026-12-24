@@ -1173,6 +1173,7 @@ function syncHudState(
   hud.root.dataset.season = state ? displayState.season : "unknown";
   hud.root.dataset.exposure = exposure;
   hud.root.dataset.phenomenon = phenomenon;
+  hud.root.dataset.biome = displayState.biome ?? "auto";
   hud.root.dataset.lunarPhase = lunar.phase;
 
   const hasPhenomenon = Boolean(state && phenomenon !== "none");

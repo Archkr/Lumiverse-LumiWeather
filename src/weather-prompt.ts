@@ -143,7 +143,7 @@ export function buildSensoryCues(
     else if (phen === "fireworks") sensory.push(isNight ? "vibrant fireworks burst overhead with rolling celebratory booms" : "daylight festival smoke shells and streamers pop overhead");
     else if (phen === "sky-lanterns") sensory.push(isNight ? "warm candlelit paper lanterns drift upward into the night sky" : "colorful festival kites and paper balloons drift overhead");
     else if (phen === "festival-lights") sensory.push(isNight ? "glowing festival lantern garlands warm the bustling plaza" : "colorful bunting and streamers flutter overhead");
-    else if (phen === "neon-haze") sensory.push(isNight ? "neon marquees, sweeping spotlights, and distant club bass pulse through the district" : "bright signs and lively city energy hum across the district");
+    else if (phen === "neon-haze") sensory.push(isNight ? "electric neon signage and sweeping spotlights glow through the night mist" : "bright signs and lively city energy hum across the district");
     else if (phen === "confetti") sensory.push("colorful confetti and ribbons tumble through the celebratory air");
     else if (phen === "god-rays") sensory.push(isNight ? "silver moonbeams pierce through the night mist" : "warm golden sunbeams angle through the clouds");
     else if (phen === "pollen") sensory.push("sunlit pollen and dandelion fluff drift slowly on the breeze");

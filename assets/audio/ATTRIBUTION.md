@@ -21,7 +21,7 @@ All bundled ambient audio clips in this directory are edited, equal-power crossf
 - `train_cabin.mp3` — Seamless stereo muted rail-car cadence & cabin hum bed (CC0 1.0)
 - `thunder_distant.mp3` — Seamless stereo rolling distant storm thunder rumble bed (CC0 1.0)
 - `festival_crowd.mp3` — Seamless stereo distant festival plaza murmur & warm celebration bed (CC0 1.0)
-- `nightlife_pulse.mp3` — Seamless stereo muffled entertainment-district bass pulse & neon wash (CC0 1.0)
+- `nightlife_pulse.mp3` — Seamless stereo era-neutral entertainment-district evening murmur & promenade ambience (CC0 1.0)
 - `tavern_ambience.mp3` — Seamless stereo warm tavern & cafe conversational murmur bed (CC0 1.0)
 - `market_plaza.mp3` — Seamless stereo open-air bazaar & night-market bustle bed (CC0 1.0)
 - `starship_hull.mp3` — Seamless stereo starship warp-core hum & life-support air bed (CC0 1.0)

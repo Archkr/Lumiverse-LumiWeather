@@ -2,10 +2,13 @@ import { describe, expect, test } from "bun:test";
 import { resolveAtmosphereUniformTarget } from "./atmosphere-engine";
 import { bakeParticleAtlasPixels, SPRITE_ATLAS_GRID } from "./atmosphere-atlases";
 import { SPRITE_CELL } from "./atmosphere-shaders";
-import { buildPresetWeatherState, WEATHER_PRESET_CATEGORIES, WEATHER_SCENE_PRESETS } from "./presets";
+import { buildPresetWeatherState, getWeatherScenePreset, WEATHER_PRESET_CATEGORIES, WEATHER_SCENE_PRESETS } from "./presets";
 import { resolveSceneTokens } from "./scene-tokens";
 import {
   DEFAULT_PREFS,
+  WEATHER_EXPOSURES,
+  WEATHER_PALETTES,
+  WEATHER_PHENOMENA,
   getActivePhenomena,
   hasPhenomenon,
   makeDefaultWeatherState,
@@ -17,6 +20,8 @@ import {
 import { parseSidecarExtractionResponse, shouldRunSidecarExtraction } from "./sidecar-extractor";
 import { describeActiveSoundscapeLayers, resolveSoundscapeBiome, resolveSoundscapeProfile } from "./soundscape";
 import { resolveDiurnalState, timeForDiurnalPhase } from "./time-utils";
+import { STUDIO_DRAWER_CSS } from "./ui/studio-styles";
+import { WEATHER_HUD_CSS } from "./ui/styles";
 import { buildWeatherVisualTags } from "./visual-tags";
 import { buildSensoryCues } from "./weather-prompt";
 
@@ -101,14 +106,14 @@ describe("LumiWeather 2.0", () => {
     expect(festNightAudio.festivalCrowdGain).toBeGreaterThan(festDayAudio.festivalCrowdGain);
     expect(festNightAudio.acousticSpace).toBe("alley-plaza");
 
-    // Entertainment district: low daytime pulse -> strong iconic muffled club bass pulse at night
+    // Era-neutral entertainment district: gentle daytime promenade -> rich bustling evening district, zero musical chimes/pads
     const entDay = normalizeWeatherState({
-      location: "Neon Entertainment District",
+      location: "Lantern Entertainment District",
       date: "2026-07-18",
       time: "1:00 PM",
       condition: "clear",
-      palette: "neon",
-      phenomena: ["neon-haze"],
+      palette: "festival",
+      phenomena: ["festival-lights"],
       biome: "entertainment",
       intensity: 0.8,
     });
@@ -117,15 +122,36 @@ describe("LumiWeather 2.0", () => {
     const entNightAudio = resolveSoundscapeProfile(entNight, prefs, true);
     expect(entDayAudio.biome).toBe("entertainment");
     expect(entNightAudio.nightlifePulseGain).toBeGreaterThan(entDayAudio.nightlifePulseGain * 2);
+    expect(entNightAudio.shimmerDroneGain).toBe(0);
+    expect(entNightAudio.windChimeGain).toBe(0);
+    expect(festNightAudio.shimmerDroneGain).toBe(0);
+    expect(festNightAudio.windChimeGain).toBe(0);
 
-    const entNightUniforms = resolveAtmosphereUniformTarget(
-      entNight,
-      resolveSceneTokens(entNight, 0.8),
+    // Preset is era-neutral (no modern neon forced on Entertainment District)
+    const entPreset = getWeatherScenePreset("entertainment-district");
+    expect(entPreset?.state.palette).toBe("festival");
+    expect(entPreset?.state.phenomenon).toBe("festival-lights");
+    expect(resolveSoundscapeBiome("Edo Pleasure Quarter")).toBe("entertainment");
+    expect(resolveSoundscapeBiome("Victorian Theater District")).toBe("entertainment");
+
+    // Cyberpunk neon preset still renders neon-haze shader cleanly
+    const neonCity = normalizeWeatherState({
+      location: "Neon Metropolis",
+      date: "2026-07-18",
+      time: "11:15 PM",
+      condition: "clear",
+      palette: "neon",
+      phenomena: ["neon-haze"],
+      intensity: 0.8,
+    });
+    const neonUniforms = resolveAtmosphereUniformTarget(
+      neonCity,
+      resolveSceneTokens(neonCity, 0.8),
       DEFAULT_PREFS,
       "back",
     );
-    expect(entNightUniforms.neonHaze).toBeGreaterThan(0.5);
-    expect(entNightUniforms.night).toBeGreaterThan(0.8);
+    expect(neonUniforms.neonHaze).toBeGreaterThan(0.5);
+    expect(neonUniforms.night).toBeGreaterThan(0.8);
   });
 
   test("resolves all 8 new 2.0 biomes, 6 spatial acoustic spaces, and new exposures (space & canopy)", () => {
@@ -260,5 +286,23 @@ describe("LumiWeather 2.0", () => {
     expect(nightTags).toContain("fireworks");
     const cues = buildSensoryCues(extracted);
     expect(cues).toContain("fireworks");
+  });
+
+  test("ships dedicated HUD and Studio themes for every phenomenon, mood palette, and exposure", () => {
+    const hudOnlyCss = WEATHER_HUD_CSS.slice(STUDIO_DRAWER_CSS.length);
+    for (const phen of WEATHER_PHENOMENA) {
+      if (phen === "none") continue;
+      expect(hudOnlyCss, `HUD theme missing for phenomenon "${phen}"`).toContain(`[data-phenomenon="${phen}"]`);
+      expect(STUDIO_DRAWER_CSS, `Studio stage theme missing for phenomenon "${phen}"`).toContain(`[data-phenomenon="${phen}"]`);
+    }
+    for (const pal of WEATHER_PALETTES) {
+      expect(STUDIO_DRAWER_CSS, `Studio stage theme missing for palette "${pal}"`).toContain(`[data-palette="${pal}"]`);
+    }
+    for (const exp of ["underwater", "space", "canopy", "underground"] as const) {
+      expect(hudOnlyCss, `HUD theme missing for exposure "${exp}"`).toContain(`[data-exposure="${exp}"]`);
+      expect(STUDIO_DRAWER_CSS, `Studio stage theme missing for exposure "${exp}"`).toContain(`[data-exposure="${exp}"]`);
+    }
+    expect(WEATHER_EXPOSURES).toContain("space");
+    expect(WEATHER_EXPOSURES).toContain("canopy");
   });
 });
