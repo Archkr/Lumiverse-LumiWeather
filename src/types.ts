@@ -2,7 +2,20 @@ export type WeatherCondition = "clear" | "cloudy" | "rain" | "storm" | "snow" | 
 export type WeatherLayerMode = "back" | "front" | "both";
 export type WeatherPerformancePreset = "high" | "balanced" | "performance" | "eco";
 export type WeatherFpsCap = "auto" | 60 | 30 | 20 | 15;
-export type WeatherPalette = "dawn" | "day" | "dusk" | "night" | "storm" | "mist" | "snow";
+export type WeatherPalette =
+  | "dawn"
+  | "day"
+  | "dusk"
+  | "night"
+  | "storm"
+  | "mist"
+  | "snow"
+  | "festival"
+  | "neon"
+  | "golden-hour"
+  | "twilight"
+  | "ethereal"
+  | "noir";
 export type WeatherWindDirection = "none" | "north" | "northeast" | "east" | "southeast" | "south" | "southwest" | "west" | "northwest";
 export type ReducedMotionMode = "system" | "always" | "never";
 export type TemperatureUnit = "fahrenheit" | "celsius";
@@ -13,13 +26,16 @@ export type WeatherTrackingMode = "sidecar" | "tags";
 export type SidecarTriggerMode = "every-turn" | "smart" | "every-n-turns" | "manual-only";
 export type WeatherCalendarMode = "gregorian" | "day-counter" | "fantasy" | "stardate";
 export type WeatherTimeStep = "+15m" | "+1h" | "+6h" | "next-dawn" | "next-day";
+export type WeatherPresetCategory = "weather" | "festivals" | "interiors" | "fantasy" | "scifi";
 export type WeatherExposure =
   | "outdoor"
   | "sheltered"
   | "indoor"
   | "underground"
   | "underwater"
-  | "vehicle";
+  | "vehicle"
+  | "space"
+  | "canopy";
 export type WeatherPhenomenon =
   | "none"
   | "aurora"
@@ -34,7 +50,24 @@ export type WeatherPhenomenon =
   | "eclipse"
   | "blood-moon"
   | "heat-haze"
-  | "hail";
+  | "hail"
+  | "fireworks"
+  | "sky-lanterns"
+  | "festival-lights"
+  | "neon-haze"
+  | "confetti"
+  | "god-rays"
+  | "pollen"
+  | "diamond-dust"
+  | "leaf-canopy"
+  | "monsoon"
+  | "wildfire-haze"
+  | "whirlwind"
+  | "will-o-wisps"
+  | "arcane-aether"
+  | "spores"
+  | "cosmic-nebula"
+  | "acid-rain";
 
 export interface WeatherWorldConfig {
   /** Latitude in degrees [-89, 89]. Negative values represent the Southern Hemisphere. */
@@ -155,8 +188,12 @@ export interface WeatherState {
   seasonOverride?: WeatherSeason | null;
   /** Scene shelter/interior framing; defaults to `"outdoor"` when omitted. */
   exposure?: WeatherExposure;
-  /** Secondary atmospheric phenomenon; defaults to `"none"` when omitted. */
+  /** Primary atmospheric phenomenon; mirrors `phenomena[0] ?? "none"` for legacy compatibility. */
   phenomenon?: WeatherPhenomenon;
+  /** Stacked atmospheric phenomena (up to 3 simultaneous non-"none" effects). */
+  phenomena?: WeatherPhenomenon[];
+  /** Optional story-inferred or manually chosen venue/world biome for soundscape & diurnal tuning. */
+  biome?: SoundscapeBiomeOverride;
   forecast: ForecastEntry[];
   updatedAt: number;
   source: WeatherSourceMode;
@@ -182,7 +219,15 @@ export type SoundscapeSampleKey =
   | "night_meadow"
   | "underwater_current"
   | "train_cabin"
-  | "thunder_distant";
+  | "thunder_distant"
+  | "festival_crowd"
+  | "nightlife_pulse"
+  | "tavern_ambience"
+  | "market_plaza"
+  | "starship_hull"
+  | "swamp_night"
+  | "cathedral_draft"
+  | "industrial_hum";
 
 export type SoundscapeBiomeOverride =
   | "auto"
@@ -194,12 +239,23 @@ export type SoundscapeBiomeOverride =
   | "cozy-interior"
   | "alpine"
   | "desert"
-  | "nautical";
+  | "nautical"
+  | "festival"
+  | "entertainment"
+  | "market"
+  | "tavern"
+  | "cathedral"
+  | "swamp"
+  | "industrial"
+  | "starship";
 export type SoundscapeHearthMode = "auto" | "on" | "off";
 export type SoundscapeMixPreset = "balanced" | "asmr" | "cinematic" | "study";
 export type CustomAmbientTrackRouting = "room" | "exterior";
+export type CustomAmbientTrackSlot = 0 | 1 | 2;
 
 export interface CustomAmbientTrackConfig {
+  /** Mixer slot index (0..2); defaults to 0 for legacy single-track configs. */
+  slot?: CustomAmbientTrackSlot;
   name: string;
   enabled: boolean;
   volume: number;
@@ -237,6 +293,7 @@ export interface WeatherPrefs {
   includeSensoryCues?: boolean;
   indoorWarmthEnabled?: boolean;
   parallaxEnabled?: boolean;
+  interactiveFxEnabled?: boolean;
   soundEnabled?: boolean;
   soundWarmthEnabled?: boolean;
   soundBiomeOverride?: SoundscapeBiomeOverride;
@@ -248,6 +305,8 @@ export interface WeatherPrefs {
   wildlifeEnabled?: boolean;
   airBedEnabled?: boolean;
   phenomenaAudioEnabled?: boolean;
+  microEventsEnabled?: boolean;
+  worldChimesEnabled?: boolean;
   soundVolume?: number;
   rainVolume?: number;
   windVolume?: number;
@@ -278,17 +337,17 @@ export type FrontendToBackend =
   | { type: "apply_forecast_day"; chatId?: string | null; entry: ForecastEntry }
   | { type: "request_almanac"; chatId?: string | null }
   | { type: "clear_location_memory"; chatId?: string | null; location?: string }
-  | { type: "upload_custom_track"; chatId?: string | null; name: string; base64: string; routing?: CustomAmbientTrackRouting }
-  | { type: "update_custom_track"; chatId?: string | null; enabled?: boolean; volume?: number; routing?: CustomAmbientTrackRouting }
-  | { type: "clear_custom_track"; chatId?: string | null }
-  | { type: "load_custom_track"; chatId?: string | null };
+  | { type: "upload_custom_track"; chatId?: string | null; slot?: CustomAmbientTrackSlot; name: string; base64: string; routing?: CustomAmbientTrackRouting }
+  | { type: "update_custom_track"; chatId?: string | null; slot?: CustomAmbientTrackSlot; enabled?: boolean; volume?: number; routing?: CustomAmbientTrackRouting }
+  | { type: "clear_custom_track"; chatId?: string | null; slot?: CustomAmbientTrackSlot }
+  | { type: "load_custom_track"; chatId?: string | null; slot?: CustomAmbientTrackSlot };
 
 export type BackendToFrontend =
   | { type: "prefs"; prefs: WeatherPrefs }
   | { type: "connections"; profiles: ConnectionProfileSummary[] }
   | { type: "audio_sample"; key: SoundscapeSampleKey; base64: string | null }
-  | { type: "custom_track_config"; chatId: string | null; track: CustomAmbientTrackConfig | null }
-  | { type: "custom_track_audio"; chatId: string | null; name: string; base64: string | null }
+  | { type: "custom_track_config"; chatId: string | null; track: CustomAmbientTrackConfig | null; tracks?: (CustomAmbientTrackConfig | null)[] }
+  | { type: "custom_track_audio"; chatId: string | null; slot?: CustomAmbientTrackSlot; name: string; base64: string | null }
   | { type: "extraction_status"; chatId: string | null; status: "idle" | "running" | "error"; detail?: string }
   | {
       type: "migration_result";

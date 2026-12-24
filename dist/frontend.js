@@ -60,7 +60,19 @@ var SPRITE_CELL = {
   AUTUMN_LEAF: 16,
   METEOR: 17,
   HAIL: 18,
-  BUBBLE: 19
+  BUBBLE: 19,
+  LANTERN: 20,
+  CONFETTI: 21,
+  FIREWORK_SPARK: 22,
+  BOKEH_ORB: 23,
+  WISP: 24,
+  SPORE: 25,
+  AETHER_RUNE: 26,
+  POLLEN: 27,
+  DIAMOND_GLINT: 28,
+  KITE_BALLOON: 29,
+  PLANKTON: 30,
+  LEAF_SHADOW: 31
 };
 var ATMOSPHERE_VERTEX_SHADER = `
   attribute vec2 a_pos;
@@ -110,11 +122,23 @@ var ATMOSPHERE_FRAGMENT_SHADER = `
   uniform float u_isIndoor;
   uniform float u_isUnderwater;
   uniform float u_isVehicle;
+  uniform float u_isSpace;
+  uniform float u_isCanopy;
   uniform float u_indoorWarmth;
   uniform float u_rainbowOpacity;
   uniform float u_eclipseStrength;
   uniform float u_bloodMoon;
   uniform float u_heatHaze;
+  uniform float u_daylight;
+  uniform float u_twilight;
+  uniform float u_night;
+  uniform float u_neonHaze;
+  uniform float u_cosmicNebula;
+  uniform float u_wildfireHaze;
+  uniform float u_frostGlass;
+  uniform float u_fireworkFlash;
+  uniform vec2 u_fireworkPos;
+  uniform vec3 u_fireworkColor;
   uniform float u_lightningFlash;
   uniform float u_lightningX;
   uniform float u_backdropDarken;
@@ -225,11 +249,12 @@ var ATMOSPHERE_FRAGMENT_SHADER = `
       composePremul(outRgb, outA, moonScatter, mAlpha, 0.65);
     }
 
-    // 3. Multi-curtain geomagnetic Aurora Borealis (emerald -> cyan -> violet -> rose)
+    // 3. Multi-curtain geomagnetic Aurora Borealis (night curtains / daylight nacreous shimmer)
     if (u_auroraOpacity > 0.004 && uv.y < 0.78) {
       float yFade = smoothstep(0.01, 0.18, uv.y) * smoothstep(0.78, 0.34, uv.y);
       float auroraAspect = max(aspect, 0.92);
       float xCentered = (uv.x - 0.5) * auroraAspect;
+      float dayPearl = smoothstep(0.45, 0.9, u_daylight);
 
       for (int c = 0; c < 2; c++) {
         float cf = float(c);
@@ -253,11 +278,32 @@ var ATMOSPHERE_FRAGMENT_SHADER = `
           vec3 aCol = mix(emerald, cyan, smoothstep(0.18, 0.52, altT));
           aCol = mix(aCol, violet, smoothstep(0.48, 0.92, altT));
           aCol = mix(aCol, rose, smoothstep(0.22, 0.0, altT) * 0.42);
+          // Daytime polar twilight shifts toward delicate iridescent nacreous pearl
+          vec3 pearlCol = mix(vec3(0.92, 0.96, 1.0), mix(vec3(0.98, 0.82, 0.92), vec3(0.74, 0.95, 0.98), altT), 0.55);
+          aCol = mix(aCol, pearlCol, dayPearl * 0.72);
 
-          float aAlpha = intensity * u_auroraOpacity * (cf == 0.0 ? 0.78 : 0.55);
+          float aAlpha = intensity * u_auroraOpacity * (cf == 0.0 ? 0.78 : 0.55) * mix(1.0, 0.62, dayPearl);
           composePremul(outRgb, outA, aCol, aAlpha, 0.72);
         }
       }
+    }
+
+    // 3b. Deep-space Cosmic Nebula bands (cosmic-nebula phenomenon & space exposure)
+    if (u_cosmicNebula > 0.01) {
+      vec2 np = vec2((uv.x - 0.5) * aspect, uv.y - 0.44) + u_parallax * 0.01;
+      float diag = (np.x * 0.62 + np.y * 0.78);
+      float bandEnv = exp(-diag * diag * 3.8);
+      vec2 warp = sampleNoise2(np * 1.45 + vec2(u_time * 0.018, -u_time * 0.012));
+      float nebA = fbm3(np * 2.1 + warp * 1.15);
+      float nebB = fbm3(np * 3.4 - warp * 0.85 + vec2(4.2, 2.7));
+      float wisps = smoothstep(0.26, 0.84, nebA * 0.68 + nebB * 0.44) * (0.35 + 0.65 * bandEnv);
+      vec3 deepIndigo = vec3(0.18, 0.14, 0.48);
+      vec3 nebulaMagenta = vec3(0.78, 0.24, 0.68);
+      vec3 nebulaTeal = vec3(0.16, 0.78, 0.88);
+      vec3 nebCol = mix(deepIndigo, nebulaMagenta, smoothstep(0.32, 0.72, nebA));
+      nebCol = mix(nebCol, nebulaTeal, smoothstep(0.42, 0.82, nebB) * 0.65);
+      float nebAlpha = clamp(wisps * u_cosmicNebula * 0.58, 0.0, 0.66);
+      composePremul(outRgb, outA, nebCol, nebAlpha, 0.62);
     }
 
     // 4. Dual-lobe dynamic solar arc corona glow (+ total solar eclipse occultation & diamond-ring corona)
@@ -292,9 +338,11 @@ var ATMOSPHERE_FRAGMENT_SHADER = `
       }
     }
 
-    // 5. Dynamic polar-fanning crepuscular god-rays (tracking solar arc position)
+    // 5. Dynamic polar-fanning crepuscular god-rays (warm sunbeams by day / silver moonbeams by night)
     if (u_beamOpacity > 0.003 && uv.y < 0.92) {
-      vec2 sunOrigin = vec2(u_sunPos.x, min(u_sunPos.y - 0.12, 0.06)) + u_parallax * 0.009;
+      float nightBeam = smoothstep(0.35, 0.8, u_night);
+      vec2 raySource = mix(u_sunPos, u_moonPos, nightBeam);
+      vec2 sunOrigin = vec2(raySource.x, min(raySource.y - 0.12, 0.06)) + u_parallax * 0.009;
       vec2 rel = vec2((uv.x - sunOrigin.x) * aspect, uv.y - sunOrigin.y);
       float dist = length(rel);
       float angle = atan(rel.x, max(0.02, rel.y));
@@ -308,13 +356,16 @@ var ATMOSPHERE_FRAGMENT_SHADER = `
 
       float distFade = smoothstep(0.02, 0.28, dist) * smoothstep(1.38, 0.25, dist);
       float beamVal = corridor * (0.28 + 0.72 * shafts) * distFade;
-      vec3 beamTint = mix(u_beamColor.rgb, vec3(1.0, 0.97, 0.90), 0.25);
+      vec3 dayTint = mix(u_beamColor.rgb, vec3(1.0, 0.96, 0.86), 0.28);
+      vec3 moonTint = mix(vec3(0.68, 0.80, 0.98), vec3(0.88, 0.93, 1.0), 0.35);
+      vec3 beamTint = mix(dayTint, moonTint, nightBeam * 0.85);
       float bAlpha = clamp(beamVal * u_beamOpacity * (0.45 + u_beamColor.a * 0.85), 0.0, 0.72);
       composePremul(outRgb, outA, beamTint, bAlpha, 0.74);
     }
 
-    // 5b. Prismatic Rainbow Arc (primary + faint secondary bow)
+    // 5b. Prismatic Rainbow Arc (solar rainbow by day / ethereal pale-silver moonbow at night)
     if (u_rainbowOpacity > 0.01 && uv.y < 0.85) {
+      float moonbowMix = smoothstep(0.45, 0.85, u_night);
       vec2 bowCenter = vec2(0.56, 0.96) + u_parallax * 0.008;
       vec2 bp = vec2((uv.x - bowCenter.x) * aspect, uv.y - bowCenter.y);
       float br = length(bp);
@@ -322,29 +373,77 @@ var ATMOSPHERE_FRAGMENT_SHADER = `
       if (abs(primaryBand) < 1.35) {
         float env = exp(-primaryBand * primaryBand * 2.2) * smoothstep(0.84, 0.42, uv.y);
         float t = clamp(primaryBand * 0.5 + 0.5, 0.0, 1.0);
-        // Smooth spectral gradient: violet -> blue -> cyan -> green -> yellow -> orange -> red
         vec3 prism = 0.54 + 0.46 * cos(6.28318 * (vec3(0.0, 0.33, 0.67) + (1.0 - t) * 0.78));
-        composePremul(outRgb, outA, prism, clamp(env * u_rainbowOpacity * 0.34, 0.0, 0.38), 0.65);
+        vec3 lunarSilver = mix(vec3(0.76, 0.84, 0.96), prism, 0.18);
+        vec3 bowCol = mix(prism, lunarSilver, moonbowMix);
+        float bowScale = mix(0.34, 0.24 * (0.45 + 0.55 * u_moonIllumination), moonbowMix);
+        composePremul(outRgb, outA, bowCol, clamp(env * u_rainbowOpacity * bowScale, 0.0, 0.38), 0.65);
       }
       float secondaryBand = (br - 0.84) / 0.065;
-      if (abs(secondaryBand) < 1.25) {
+      if (abs(secondaryBand) < 1.25 && moonbowMix < 0.75) {
         float env2 = exp(-secondaryBand * secondaryBand * 2.4) * smoothstep(0.76, 0.35, uv.y);
         float t2 = clamp(1.0 - (secondaryBand * 0.5 + 0.5), 0.0, 1.0);
         vec3 prism2 = 0.54 + 0.46 * cos(6.28318 * (vec3(0.0, 0.33, 0.67) + (1.0 - t2) * 0.78));
-        composePremul(outRgb, outA, prism2, clamp(env2 * u_rainbowOpacity * 0.14, 0.0, 0.16), 0.65);
+        composePremul(outRgb, outA, prism2, clamp(env2 * u_rainbowOpacity * (1.0 - moonbowMix) * 0.14, 0.0, 0.16), 0.65);
       }
     }
 
-    // 5c. Underwater shimmering caustic light bands & depth rays
+    // 5c. Underwater shimmering caustic light bands (turquoise day / abyssal bioluminescent night)
     if (u_isUnderwater > 0.5) {
       vec2 cp = vec2((uv.x - 0.5) * aspect * 2.4, uv.y * 1.8);
       vec2 caust1 = sampleNoise2(cp * 1.8 + vec2(u_time * 0.14, -u_time * 0.11));
       vec2 caust2 = sampleNoise2(cp * 2.9 - vec2(u_time * 0.10, u_time * 0.15) + caust1 * 0.85);
       float ridge = pow(max(0.0001, 1.0 - abs(caust2.x - 0.5) * 2.0), 3.2);
       float surfaceFade = smoothstep(0.92, 0.04, uv.y);
-      float causticAlpha = clamp(ridge * surfaceFade * 0.34, 0.0, 0.42);
-      vec3 causticCol = mix(vec3(0.18, 0.76, 0.88), vec3(0.68, 0.97, 1.0), ridge);
-      composePremul(outRgb, outA, causticCol, causticAlpha, 0.72);
+      float abyssNight = smoothstep(0.35, 0.85, u_night);
+      float causticAlpha = clamp(ridge * surfaceFade * mix(0.34, 0.14, abyssNight), 0.0, 0.42);
+      vec3 dayCaustic = mix(vec3(0.18, 0.76, 0.88), vec3(0.68, 0.97, 1.0), ridge);
+      vec3 nightCaustic = mix(vec3(0.08, 0.38, 0.62), vec3(0.24, 0.88, 0.86), ridge);
+      composePremul(outRgb, outA, mix(dayCaustic, nightCaustic, abyssNight), causticAlpha, 0.72);
+    }
+
+    // 5d. Neon Haze & Sweeping Entertainment-District Spotlights (diurnal: vibrant night / subtle day)
+    if (u_neonHaze > 0.01) {
+      float nightWeight = clamp(0.22 + 0.78 * max(u_night, u_twilight * 0.72), 0.22, 1.0);
+      float neonAmp = u_neonHaze * nightWeight;
+      // Two counter-sweeping volumetric concert/club spotlights rising from lower horizon
+      for (int s = 0; s < 2; s++) {
+        float sf = float(s);
+        vec2 origin = vec2(sf == 0.0 ? 0.22 : 0.78, 1.06);
+        vec2 rel = vec2((uv.x - origin.x) * aspect, origin.y - uv.y);
+        float ang = atan(rel.x, max(0.05, rel.y));
+        float sweep = (sf == 0.0 ? 0.28 : -0.28) + sin(u_time * (0.42 + sf * 0.15) + sf * 2.1) * 0.42;
+        float cone = exp(-sq((ang - sweep) * 7.8));
+        float beamDist = smoothstep(0.0, 0.25, rel.y) * smoothstep(1.35, 0.15, length(rel));
+        vec3 spotCol = sf == 0.0 ? vec3(0.16, 0.92, 1.0) : vec3(1.0, 0.22, 0.76);
+        composePremul(outRgb, outA, spotCol, clamp(cone * beamDist * neonAmp * 0.34, 0.0, 0.36), 0.78);
+      }
+      // Lower wet-pavement neon glow & pulsing city reflection along horizon
+      float lowBand = smoothstep(0.56, 1.0, uv.y);
+      float pulse = 0.82 + 0.18 * sin(u_time * 1.9 + uv.x * 5.0);
+      vec3 leftNeon = vec3(1.0, 0.20, 0.68);
+      vec3 rightNeon = vec3(0.14, 0.88, 1.0);
+      vec3 neonWash = mix(leftNeon, rightNeon, smoothstep(0.18, 0.82, uv.x + sin(u_time * 0.35) * 0.12));
+      composePremul(outRgb, outA, neonWash, clamp(lowBand * neonAmp * pulse * 0.26, 0.0, 0.30), 0.68);
+    }
+
+    // 5e. Wildfire Smoke Haze & Smoldering Horizon Glow
+    if (u_wildfireHaze > 0.01) {
+      float smolderBand = smoothstep(0.42, 1.0, uv.y);
+      float flicker = 0.84 + 0.16 * sin(u_time * 2.4 + uv.x * 4.5);
+      vec3 daySmoke = vec3(0.84, 0.46, 0.18);
+      vec3 nightEmber = vec3(0.95, 0.30, 0.10);
+      vec3 fireCol = mix(daySmoke, nightEmber, smoothstep(0.3, 0.85, u_night));
+      composePremul(outRgb, outA, fireCol, clamp(smolderBand * u_wildfireHaze * flicker * 0.34, 0.0, 0.38), 0.56);
+    }
+
+    // 5f. Canopy Overhead Komorebi Shading Vignette (forest canopy / pergola exposure)
+    if (u_isCanopy > 0.5) {
+      float topCanopy = smoothstep(0.42, 0.0, uv.y);
+      float dap = sampleNoise2(vec2(uv.x * 4.2 + sin(u_time * 0.35) * 0.18, uv.y * 3.4)).x;
+      float shade = topCanopy * smoothstep(0.32, 0.78, dap) * 0.28;
+      vec3 leafShade = mix(vec3(0.06, 0.16, 0.08), vec3(0.03, 0.07, 0.09), u_night);
+      composePremul(outRgb, outA, leafShade, shade, 0.0);
     }
 
     // 6. Horizon Mie scattering & twilight glow gradient
@@ -416,13 +515,22 @@ var ATMOSPHERE_FRAGMENT_SHADER = `
       composePremul(outRgb, outA, baseMist, fAlpha, 0.08);
     }
 
-    // 8. Indoor windowpane glass reflection sheen, moving vehicle cabin sheen & warm interior hearth glow
-    if (u_isIndoor > 0.5 || u_isVehicle > 0.5) {
+    // 8. Indoor windowpane glass reflection sheen, moving vehicle cabin sheen, reactive frost glass & warm interior hearth glow
+    if (u_isIndoor > 0.5 || u_isVehicle > 0.5 || u_isSpace > 0.5) {
       float edgeDist = length((uv - 0.5) * vec2(1.0, 1.0));
-      float edgeVignette = smoothstep(0.38, 0.78, edgeDist) * (u_isVehicle > 0.5 ? 0.11 : 0.085);
+      float edgeVignette = smoothstep(0.38, 0.78, edgeDist) * (u_isSpace > 0.5 ? 0.15 : u_isVehicle > 0.5 ? 0.11 : 0.085);
       float sheenSweep = u_isVehicle > 0.5 ? fract(u_time * 0.22) * 0.95 : 0.58;
       float diagSheen = exp(-sq((uv.x * 0.75 + uv.y * 0.65 - sheenSweep) * 5.5)) * 0.045;
-      composePremul(outRgb, outA, vec3(0.68, 0.80, 0.94), edgeVignette + diagSheen, 0.45);
+      vec3 glassTint = u_isSpace > 0.5 ? vec3(0.38, 0.54, 0.84) : vec3(0.68, 0.80, 0.94);
+      composePremul(outRgb, outA, glassTint, edgeVignette + diagSheen, 0.45);
+    }
+    if (u_frostGlass > 0.01) {
+      float edgeDist = length((uv - 0.5) * vec2(1.18, 1.12));
+      vec2 fNoise = sampleNoise2(uv * vec2(10.0 * aspect, 10.0));
+      float crystal = smoothstep(0.46, 0.86, edgeDist + (fNoise.x - 0.5) * 0.24);
+      float frostAlpha = clamp(crystal * u_frostGlass * 0.42, 0.0, 0.46);
+      vec3 frostCol = mix(vec3(0.76, 0.89, 1.0), vec3(0.95, 0.98, 1.0), fNoise.y);
+      composePremul(outRgb, outA, frostCol, frostAlpha, 0.35);
     }
     if (u_indoorWarmth > 0.01) {
       float hearthPulse = 0.86 + 0.14 * sin(u_time * 2.9) * cos(u_time * 1.7 + 0.8);
@@ -436,7 +544,7 @@ var ATMOSPHERE_FRAGMENT_SHADER = `
       composePremul(outRgb, outA, heatTint, clamp(heatBand * 0.18, 0.0, 0.22), 0.55);
     }
 
-    // 9. Multi-zone lightning atmospheric flash & upper cloud-deck glow
+    // 9. Multi-zone lightning atmospheric flash & colored firework sky-bloom illumination
     if (u_lightningFlash > 0.005) {
       vec2 lPos = vec2(u_lightningX, 0.16);
       float lDist = length(vec2((uv.x - lPos.x) * aspect, uv.y - lPos.y));
@@ -445,6 +553,12 @@ var ATMOSPHERE_FRAGMENT_SHADER = `
       float flashAmt = clamp((coreGlow + sheetGlow) * u_lightningFlash, 0.0, 0.88);
       vec3 boltSkyTint = mix(vec3(0.76, 0.86, 1.0), vec3(0.96, 0.98, 1.0), exp(-lDist * 5.0));
       composePremul(outRgb, outA, boltSkyTint, flashAmt, 0.78);
+    }
+    if (u_fireworkFlash > 0.005) {
+      float fDist = length(vec2((uv.x - u_fireworkPos.x) * aspect, uv.y - u_fireworkPos.y));
+      float fGlow = exp(-fDist * 3.4) * 0.62 + exp(-fDist * 1.6) * 0.22;
+      float fAmt = clamp(fGlow * u_fireworkFlash, 0.0, 0.68);
+      composePremul(outRgb, outA, mix(u_fireworkColor, vec3(1.0, 0.98, 0.94), exp(-fDist * 7.0) * 0.45), fAmt, 0.78);
     }
 
     if (u_fogQuality > 0.25) {
@@ -1199,19 +1313,19 @@ function parseHourFromTimeString(timeValue) {
   const normalizedTime = timeValue.trim();
   const time12 = normalizedTime.match(/^(\d{1,2}):(\d{2})(?:\s*:\s*(\d{2}))?\s*([AP]M)$/i);
   if (time12) {
-    let hours2 = Number.parseInt(time12[1], 10);
-    if (hours2 < 1 || hours2 > 12)
+    let hours = Number.parseInt(time12[1], 10);
+    if (hours < 1 || hours > 12)
       return null;
-    const minutes2 = Number.parseInt(time12[2], 10);
-    const seconds2 = time12[3] ? Number.parseInt(time12[3], 10) : 0;
-    if (minutes2 > 59 || seconds2 > 59)
+    const minutes = Number.parseInt(time12[2], 10);
+    const seconds = time12[3] ? Number.parseInt(time12[3], 10) : 0;
+    if (minutes > 59 || seconds > 59)
       return null;
     const meridiem = time12[4].toUpperCase();
-    if (meridiem === "PM" && hours2 < 12)
-      hours2 += 12;
-    if (meridiem === "AM" && hours2 === 12)
-      hours2 = 0;
-    return hours2;
+    if (meridiem === "PM" && hours < 12)
+      hours += 12;
+    if (meridiem === "AM" && hours === 12)
+      hours = 0;
+    return hours;
   }
   const time24 = normalizedTime.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
   if (!time24)
@@ -1379,14 +1493,14 @@ function resolveSolarArc(dateValue, timeValue, latitude = DEFAULT_LATITUDE) {
   const nightProgress = ((hourDecimal - 18) % 24 + 24) % 24 / 12;
   const moonSkyPos = computeSkyArcPosition(Math.min(1, Math.max(0, nightProgress)), 0.78);
   if (polar === "day" || polar === "night") {
-    const sunSkyPos2 = computeSkyArcPosition(hourFraction, polar === "day" ? 0.32 : 0.05);
+    const sunSkyPos = computeSkyArcPosition(hourFraction, polar === "day" ? 0.32 : 0.05);
     return {
       phase: polar,
       sunAltitude,
       season,
       sunriseHour: null,
       sunsetHour: null,
-      sunSkyPos: sunSkyPos2,
+      sunSkyPos,
       moonSkyPos,
       polar
     };
@@ -1470,11 +1584,11 @@ var SYNODIC_MONTH_DAYS = 29.530588853;
 var SYNODIC_MONTH_MS = SYNODIC_MONTH_DAYS * DAY_MS;
 var NEW_MOON_EPOCH_MS = Date.UTC(2000, 0, 6, 18, 14, 0);
 var LUNAR_PHASE_LABELS = {
-  new: "New moon",
+  "new": "New moon",
   "waxing-crescent": "Waxing crescent",
   "first-quarter": "First quarter",
   "waxing-gibbous": "Waxing gibbous",
-  full: "Full moon",
+  "full": "Full moon",
   "waning-gibbous": "Waning gibbous",
   "last-quarter": "Last quarter",
   "waning-crescent": "Waning crescent"
@@ -1496,6 +1610,115 @@ function lunarPhaseFromFraction(cycleFraction) {
   if (normalized < 0.8125)
     return "last-quarter";
   return "waning-crescent";
+}
+var PHASE_DEFAULT_HOURS = {
+  dawn: 6.25,
+  day: 13,
+  dusk: 19.25,
+  night: 22.5
+};
+function resolveDiurnalState(palette, dateValue, timeValue, latitude = DEFAULT_LATITUDE) {
+  const arc = resolveSolarArc(dateValue, timeValue, latitude);
+  const parsedTs = parseStoryDateTime(dateValue, timeValue);
+  let hourDecimal;
+  if (parsedTs !== null) {
+    const d = new Date(parsedTs);
+    hourDecimal = d.getUTCHours() + d.getUTCMinutes() / 60 + d.getUTCSeconds() / 3600;
+  } else {
+    const coarseHour = parseHourFromTimeString(timeValue);
+    hourDecimal = coarseHour !== null ? coarseHour + 0.25 : PHASE_DEFAULT_HOURS[isTimePhasePalette(palette) ? palette : "day"];
+  }
+  let phase;
+  if (isTimePhasePalette(palette)) {
+    phase = palette;
+  } else if (palette === "golden-hour") {
+    phase = hourDecimal < 12 ? "dawn" : "dusk";
+  } else if (palette === "twilight") {
+    phase = hourDecimal < 12 ? "dawn" : "dusk";
+  } else if (parsedTs !== null) {
+    phase = arc.phase;
+  } else {
+    phase = phaseFromHour(parseHourFromTimeString(timeValue));
+  }
+  let daylight = 0;
+  let twilight = 0;
+  let night = 0;
+  if (isTimePhasePalette(palette)) {
+    if (phase === "day") {
+      daylight = 1;
+      twilight = 0;
+      night = 0;
+    } else if (phase === "night") {
+      daylight = 0;
+      twilight = 0;
+      night = 1;
+    } else {
+      daylight = 0.42;
+      twilight = 1;
+      night = 0.35;
+    }
+  } else if (arc.polar === "day") {
+    daylight = 0.92;
+    twilight = 0.22;
+    night = 0;
+  } else if (arc.polar === "night") {
+    daylight = 0;
+    twilight = 0.1;
+    night = 1;
+  } else {
+    const sunrise = arc.sunriseHour ?? 6;
+    const sunset = arc.sunsetHour ?? 18;
+    const smooth = (edge0, edge1, x) => {
+      const t = Math.min(1, Math.max(0, (x - edge0) / Math.max(0.0001, edge1 - edge0)));
+      return t * t * (3 - 2 * t);
+    };
+    const riseBlend = smooth(sunrise - 1.1, sunrise + 1.2, hourDecimal);
+    const setBlend = 1 - smooth(sunset - 1.2, sunset + 1.1, hourDecimal);
+    daylight = Number(Math.min(1, Math.max(0, riseBlend * setBlend)).toFixed(3));
+    const dawnGlow = Math.exp(-Math.pow((hourDecimal - sunrise) / 1.15, 2));
+    const duskGlow = Math.exp(-Math.pow((hourDecimal - sunset) / 1.15, 2));
+    twilight = Number(Math.min(1, Math.max(dawnGlow, duskGlow)).toFixed(3));
+    night = Number(Math.min(1, Math.max(0, 1 - daylight - twilight * 0.42)).toFixed(3));
+    if (palette === "golden-hour" || palette === "twilight") {
+      twilight = Math.max(twilight, 0.88);
+      daylight = palette === "golden-hour" ? Math.max(daylight, 0.55) : Math.min(daylight, 0.35);
+      night = palette === "twilight" ? Math.max(night, 0.45) : Math.min(night, 0.25);
+    }
+  }
+  const isLateNight = hourDecimal >= 0 && hourDecimal < 5 && phase === "night";
+  return {
+    phase,
+    daylight,
+    twilight,
+    night,
+    hour: Number(hourDecimal.toFixed(2)),
+    isLateNight
+  };
+}
+function timeForDiurnalPhase(phase, dateValue, latitude = DEFAULT_LATITUDE) {
+  const arc = resolveSolarArc(dateValue, "12:00 PM", latitude);
+  let targetHour;
+  switch (phase) {
+    case "dawn":
+      targetHour = arc.sunriseHour !== null ? arc.sunriseHour + 0.15 : 6.25;
+      break;
+    case "day":
+      targetHour = 13.5;
+      break;
+    case "dusk":
+      targetHour = arc.sunsetHour !== null ? arc.sunsetHour - 0.15 : 19.25;
+      break;
+    case "night":
+    default:
+      targetHour = arc.sunsetHour !== null ? Math.min(23.25, Math.max(21.25, arc.sunsetHour + 2.5)) : 22.25;
+      break;
+  }
+  const totalMinutes = (Math.round(targetHour * 60) % 1440 + 1440) % 1440;
+  const h24 = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  const suffix = h24 >= 12 ? "PM" : "AM";
+  const h12 = h24 % 12 || 12;
+  return `${h12}:${pad2(mins)} ${suffix}`;
 }
 function resolveLunarPhase(dateValue, timeValue = "12:00 PM", cycleDays = SYNODIC_MONTH_DAYS, phaseOffsetDays = 0) {
   const safeCycleDays = Number.isFinite(cycleDays) && cycleDays >= 2 ? cycleDays : SYNODIC_MONTH_DAYS;
@@ -1624,13 +1847,32 @@ function formatForecastEntry(entry) {
 }
 // src/shared.ts
 var WEATHER_TAG_NAME = "weather-state";
+var MAX_STACKED_PHENOMENA = 3;
+var WEATHER_CONDITIONS = ["clear", "cloudy", "rain", "storm", "snow", "fog"];
+var WEATHER_PALETTES = [
+  "dawn",
+  "day",
+  "dusk",
+  "night",
+  "storm",
+  "mist",
+  "snow",
+  "festival",
+  "neon",
+  "golden-hour",
+  "twilight",
+  "ethereal",
+  "noir"
+];
 var WEATHER_EXPOSURES = [
   "outdoor",
   "sheltered",
   "indoor",
   "underground",
   "underwater",
-  "vehicle"
+  "vehicle",
+  "space",
+  "canopy"
 ];
 var WEATHER_PHENOMENA = [
   "none",
@@ -1646,7 +1888,24 @@ var WEATHER_PHENOMENA = [
   "eclipse",
   "blood-moon",
   "heat-haze",
-  "hail"
+  "hail",
+  "fireworks",
+  "sky-lanterns",
+  "festival-lights",
+  "neon-haze",
+  "confetti",
+  "god-rays",
+  "pollen",
+  "diamond-dust",
+  "leaf-canopy",
+  "monsoon",
+  "wildfire-haze",
+  "whirlwind",
+  "will-o-wisps",
+  "arcane-aether",
+  "spores",
+  "cosmic-nebula",
+  "acid-rain"
 ];
 var WEATHER_WIND_DIRECTIONS = [
   "none",
@@ -1660,6 +1919,26 @@ var WEATHER_WIND_DIRECTIONS = [
   "northwest"
 ];
 var WEATHER_SEASONS = ["spring", "summer", "autumn", "winter"];
+var SOUNDSCAPE_BIOME_OVERRIDES = [
+  "auto",
+  "none",
+  "coastal",
+  "forest",
+  "water",
+  "urban",
+  "cozy-interior",
+  "alpine",
+  "desert",
+  "nautical",
+  "festival",
+  "entertainment",
+  "market",
+  "tavern",
+  "cathedral",
+  "swamp",
+  "industrial",
+  "starship"
+];
 var DEFAULT_PREFS = {
   effectsEnabled: true,
   lightningFlashEnabled: true,
@@ -1682,6 +1961,7 @@ var DEFAULT_PREFS = {
   includeSensoryCues: true,
   indoorWarmthEnabled: true,
   parallaxEnabled: true,
+  interactiveFxEnabled: true,
   soundEnabled: false,
   soundWarmthEnabled: true,
   soundBiomeOverride: "auto",
@@ -1693,6 +1973,8 @@ var DEFAULT_PREFS = {
   wildlifeEnabled: true,
   airBedEnabled: true,
   phenomenaAudioEnabled: true,
+  microEventsEnabled: true,
+  worldChimesEnabled: true,
   soundVolume: 0.45,
   rainVolume: 1,
   windVolume: 1,
@@ -1701,6 +1983,33 @@ var DEFAULT_PREFS = {
 };
 function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
+}
+function getActivePhenomena(state) {
+  if (!state)
+    return [];
+  if (Array.isArray(state.phenomena) && state.phenomena.length > 0) {
+    const out = [];
+    for (const item of state.phenomena) {
+      if (item && item !== "none" && !out.includes(item)) {
+        out.push(item);
+        if (out.length >= MAX_STACKED_PHENOMENA)
+          break;
+      }
+    }
+    if (out.length > 0)
+      return out;
+  }
+  if (state.phenomenon && state.phenomenon !== "none") {
+    return [state.phenomenon];
+  }
+  return [];
+}
+function hasPhenomenon(state, target) {
+  if (!state)
+    return false;
+  if (target === "none")
+    return getActivePhenomena(state).length === 0;
+  return getActivePhenomena(state).includes(target);
 }
 function makeDefaultWeatherState(now = Date.now()) {
   const date = new Date(now);
@@ -1721,6 +2030,8 @@ function makeDefaultWeatherState(now = Date.now()) {
     seasonOverride: null,
     exposure: "outdoor",
     phenomenon: "none",
+    phenomena: [],
+    biome: "auto",
     forecast: [],
     updatedAt: now,
     source: "story"
@@ -2099,6 +2410,201 @@ function evalSpriteCell(cell, uvX, uvY, out) {
       out.a = alpha;
       return;
     }
+    case SPRITE_CELL.LANTERN: {
+      const bx = px / 0.66;
+      const by = (py + 0.04) / 0.84;
+      const taper = 1 - smoothstep(0.15, 0.95, py) * 0.34;
+      const bodyDist = Math.hypot(bx / Math.max(0.42, taper), by);
+      const body = smoothstep(1.02, 0.84, bodyDist);
+      const flameDx = px * 2.2;
+      const flameDy = (py - 0.14) * 1.9;
+      const innerCore = Math.exp(-(flameDx * flameDx + flameDy * flameDy) * 3.8);
+      const halo = Math.exp(-r2 * 3.2) * 0.42;
+      const rib = 0.88 + 0.12 * Math.cos(px * 12);
+      const alpha = clamp(Math.max(body * 0.94, halo), 0, 1);
+      if (alpha <= 0.004)
+        return;
+      out.r = clamp(innerCore * 0.95 + (1 - Math.abs(px)) * 0.25 * rib, 0, 1);
+      out.g = 0.5 + clamp(innerCore * 0.72, 0, 1) * 0.5;
+      out.b = clamp(0.68 + innerCore * 0.24, 0, 0.92);
+      out.a = alpha;
+      return;
+    }
+    case SPRITE_CELL.CONFETTI: {
+      const rectX = smoothstep(0.76, 0.64, Math.abs(px));
+      const rectY = smoothstep(0.46, 0.34, Math.abs(py));
+      const shape = rectX * rectY;
+      if (shape <= 0.004)
+        return;
+      const sheen = Math.exp(-Math.pow((px + py * 0.6) * 2.8, 2)) * 0.72;
+      out.r = clamp(0.55 + px * 0.35 + sheen * 0.3, 0, 1);
+      out.g = 0.5 + sheen * 0.42;
+      out.b = 0.18;
+      out.a = shape;
+      return;
+    }
+    case SPRITE_CELL.FIREWORK_SPARK: {
+      const headX = (uvX - 0.84) * 7.8;
+      const headY = py * 2.8;
+      const head = Math.exp(-(headX * headX + headY * headY) * 2.2);
+      const tailLat = Math.exp(-(py * py) / Math.max(0.005, (0.16 + 0.36 * uvX) * (0.16 + 0.36 * uvX) * 0.32));
+      const tailLon = smoothstep(0, 0.72, uvX) * Math.pow(Math.max(0.0001, uvX), 1.35) * smoothstep(1, 0.82, uvX);
+      const alpha = clamp(head + tailLat * tailLon * 0.95, 0, 1);
+      if (alpha <= 0.004)
+        return;
+      out.r = clamp(0.35 + uvX * 0.45 + head * 0.5, 0, 1);
+      out.g = 0.5 + clamp(head * 0.92, 0, 1) * 0.5;
+      out.b = 0.88;
+      out.a = alpha;
+      return;
+    }
+    case SPRITE_CELL.BOKEH_ORB: {
+      if (r2 >= 1)
+        return;
+      const r = Math.sqrt(r2);
+      const disc = smoothstep(0.95, 0.78, r);
+      const ring = Math.exp(-Math.pow((r - 0.76) * 9.5, 2)) * 0.42;
+      const inner = (0.48 + 0.22 * (1 - r)) * disc;
+      const alpha = clamp(inner + ring * disc, 0, 1);
+      if (alpha <= 0.004)
+        return;
+      out.r = clamp(0.55 + ring * 0.65, 0, 1);
+      out.g = 0.5 + ring * 0.35;
+      out.b = 0.78;
+      out.a = alpha;
+      return;
+    }
+    case SPRITE_CELL.WISP: {
+      if (r2 >= 1)
+        return;
+      const r = Math.sqrt(r2);
+      const core = Math.exp(-r2 * 12);
+      const halo = Math.exp(-r * 2.8) * 0.68 * smoothstep(1, 0.72, r);
+      const ring = Math.exp(-Math.pow((r - 0.48) * 8, 2)) * 0.34;
+      const alpha = clamp(core + halo + ring, 0, 1);
+      if (alpha <= 0.004)
+        return;
+      out.r = clamp(core * 1.1 + ring * 0.5, 0, 1);
+      out.g = 0.5 + core * 0.42;
+      out.b = 0.84;
+      out.a = alpha;
+      return;
+    }
+    case SPRITE_CELL.SPORE: {
+      if (r2 >= 1)
+        return;
+      const r = Math.sqrt(r2);
+      const angle = Math.atan2(py, px);
+      const fuzz = 0.84 + 0.16 * Math.sin(angle * 7) * Math.cos(r * 6);
+      const body = smoothstep(0.86, 0.12, r / fuzz);
+      const core = Math.exp(-r2 * 16);
+      const alpha = clamp(body * 0.72 + core * 0.55, 0, 1);
+      if (alpha <= 0.004)
+        return;
+      out.r = clamp(core * 0.8 + body * 0.4, 0, 1);
+      out.g = 0.5 + core * 0.32;
+      out.b = 0.72;
+      out.a = alpha;
+      return;
+    }
+    case SPRITE_CELL.AETHER_RUNE: {
+      const diamond = Math.abs(px) * 1.15 + Math.abs(py) * 0.85;
+      const body = smoothstep(0.74, 0.52, diamond);
+      const innerCut = Math.exp(-Math.pow((diamond - 0.36) * 14, 2)) * 0.65;
+      const glow = Math.exp(-r2 * 5.2) * 0.46;
+      const alpha = clamp(Math.max(body * 0.88, glow), 0, 1);
+      if (alpha <= 0.004)
+        return;
+      out.r = clamp(0.45 + innerCut * 0.7 + (1 - diamond) * 0.35, 0, 1);
+      out.g = 0.5 + innerCut * 0.48;
+      out.b = 0.82;
+      out.a = alpha;
+      return;
+    }
+    case SPRITE_CELL.POLLEN: {
+      if (r2 >= 1)
+        return;
+      const r = Math.sqrt(r2);
+      const angle = Math.atan2(py, px);
+      const tuft = Math.pow(0.5 + 0.5 * Math.cos(angle * 10), 3) * smoothstep(0.92, 0.25, r) * 0.48;
+      const seed = Math.exp(-r2 * 18);
+      const halo = Math.exp(-r * 3.4) * 0.44 * smoothstep(1, 0.76, r);
+      const alpha = clamp(seed + tuft + halo, 0, 1);
+      if (alpha <= 0.004)
+        return;
+      out.r = clamp(seed * 0.9 + halo * 0.5, 0, 1);
+      out.g = 0.5 + seed * 0.35;
+      out.b = 0.62;
+      out.a = alpha;
+      return;
+    }
+    case SPRITE_CELL.DIAMOND_GLINT: {
+      if (r2 >= 1)
+        return;
+      const r = Math.sqrt(r2);
+      const core = Math.exp(-r2 * 36);
+      const s1 = Math.exp(-Math.abs(px) * 22) * Math.exp(-Math.abs(py) * 2.8);
+      const rx1 = px * 0.5 - py * 0.866;
+      const ry1 = px * 0.866 + py * 0.5;
+      const s2 = Math.exp(-Math.abs(rx1) * 22) * Math.exp(-Math.abs(ry1) * 2.8);
+      const rx2 = px * 0.5 + py * 0.866;
+      const ry2 = -px * 0.866 + py * 0.5;
+      const s3 = Math.exp(-Math.abs(rx2) * 22) * Math.exp(-Math.abs(ry2) * 2.8);
+      const alpha = clamp((core + (s1 + s2 + s3) * 0.58) * smoothstep(1, 0.76, r), 0, 1);
+      if (alpha <= 0.004)
+        return;
+      out.r = clamp(core + (s1 + s2 + s3) * 0.38, 0, 1);
+      out.g = 0.5 + core * 0.5;
+      out.b = 0.88;
+      out.a = alpha;
+      return;
+    }
+    case SPRITE_CELL.KITE_BALLOON: {
+      const bx = px / 0.72;
+      const by = (py + 0.14) / 0.74;
+      const dome = smoothstep(1, 0.84, Math.hypot(bx, by));
+      const tail = smoothstep(0.08, 0.02, Math.abs(px - Math.sin(py * 10) * 0.08)) * smoothstep(0.45, 0.62, py) * smoothstep(0.98, 0.82, py);
+      const alpha = clamp(Math.max(dome, tail * 0.75), 0, 1);
+      if (alpha <= 0.004)
+        return;
+      const spec = Math.exp(-((px + 0.24) * (px + 0.24) + (py + 0.34) * (py + 0.34)) * 14);
+      out.r = clamp(0.55 + (1 - Math.abs(px)) * 0.32 + spec * 0.3, 0, 1);
+      out.g = 0.5 + spec * 0.44;
+      out.b = 0.14;
+      out.a = alpha;
+      return;
+    }
+    case SPRITE_CELL.PLANKTON: {
+      if (r2 >= 1)
+        return;
+      const r = Math.sqrt(r2);
+      const core = Math.exp(-r2 * 22);
+      const aura = Math.exp(-r * 3.8) * 0.62 * smoothstep(1, 0.75, r);
+      const alpha = clamp(core + aura, 0, 1);
+      if (alpha <= 0.004)
+        return;
+      out.r = clamp(core * 1.15 + aura * 0.4, 0, 1);
+      out.g = 0.5 + core * 0.45;
+      out.b = 0.86;
+      out.a = alpha;
+      return;
+    }
+    case SPRITE_CELL.LEAF_SHADOW: {
+      if (r2 >= 1)
+        return;
+      const lx = px * 0.95;
+      const ly = py * 1.15;
+      const leaf = smoothstep(0.92, 0.28, Math.hypot(lx * 1.35, ly));
+      const softHalo = smoothstep(0.98, 0.4, Math.sqrt(r2)) * 0.45;
+      const alpha = clamp(Math.max(leaf * 0.82, softHalo), 0, 1);
+      if (alpha <= 0.004)
+        return;
+      out.r = clamp(0.45 + (1 - Math.abs(ly)) * 0.45, 0, 1);
+      out.g = 0.5;
+      out.b = 0.42;
+      out.a = alpha;
+      return;
+    }
   }
 }
 function bakeParticleAtlasPixels(size = SPRITE_ATLAS_SIZE) {
@@ -2322,8 +2828,8 @@ function formatWorldDate(dateValue, config = DEFAULT_WORLD_CONFIG, fallbackAncho
     }
   }
 }
-var VALID_CONDITIONS = new Set(["clear", "cloudy", "rain", "storm", "snow", "fog"]);
-var VALID_PALETTES = new Set(["dawn", "day", "dusk", "night", "storm", "mist", "snow"]);
+var VALID_CONDITIONS = new Set(WEATHER_CONDITIONS);
+var VALID_PALETTES = new Set(WEATHER_PALETTES);
 
 // src/atmosphere-engine.ts
 var CLOUD_SOURCES = [cloud_1_default, cloud_2_default, cloud_3_default, cloud_4_default, cloud_5_default, cloud_6_default];
@@ -2406,21 +2912,35 @@ function resolveCloudLightingPalette(palette, condition, bgStart, bgEnd, glow, c
     underGlow = isNightRain ? [0.16, 0.24, 0.36, 1] : [0.34, 0.44, 0.56, 1];
     shadowTint = isNightRain ? [0.06, 0.1, 0.18, 1] : [0.15, 0.22, 0.32, 1];
     underGlowStrength = 0.08;
-  } else if (palette === "dawn" && !isStorm) {
+  } else if ((palette === "dawn" || palette === "golden-hour") && !isStorm) {
     core = mixRgb(cloudCore, [0.84, 0.78, 0.86, 1], 0.35, cloudCore[3]);
     edge = mixRgb(cloudEdge, [1, 0.88, 0.74, 1], 0.48, cloudEdge[3]);
     rimLight = [1, 0.87, 0.7, 1];
     underGlow = [0.98, 0.68, 0.48, 1];
     shadowTint = [0.22, 0.26, 0.44, 1];
     underGlowStrength = 0.46;
-  } else if (palette === "dusk" && !isStorm) {
+  } else if ((palette === "dusk" || palette === "twilight" || palette === "festival") && !isStorm) {
     core = mixRgb(cloudCore, [0.68, 0.6, 0.76, 1], 0.42, cloudCore[3]);
     edge = mixRgb(cloudEdge, [1, 0.76, 0.62, 1], 0.46, cloudEdge[3]);
-    rimLight = [1, 0.78, 0.6, 1];
-    underGlow = [0.96, 0.56, 0.42, 1];
+    rimLight = palette === "festival" ? [1, 0.78, 0.44, 1] : [1, 0.78, 0.6, 1];
+    underGlow = palette === "festival" ? [0.98, 0.56, 0.28, 1] : [0.96, 0.56, 0.42, 1];
     shadowTint = [0.18, 0.15, 0.34, 1];
     underGlowStrength = 0.52;
-  } else if (palette === "night" || isStorm) {
+  } else if (palette === "neon" && !isStorm) {
+    core = [0.22, 0.2, 0.38, cloudCore[3]];
+    edge = [0.58, 0.36, 0.74, cloudEdge[3]];
+    rimLight = [0.32, 0.88, 1, 1];
+    underGlow = [0.96, 0.28, 0.74, 1];
+    shadowTint = [0.06, 0.05, 0.16, 1];
+    underGlowStrength = 0.54;
+  } else if (palette === "ethereal" && !isStorm) {
+    core = mixRgb(cloudCore, [0.66, 0.82, 0.92, 1], 0.42, cloudCore[3]);
+    edge = [0.84, 0.96, 1, cloudEdge[3]];
+    rimLight = [0.68, 0.96, 0.92, 1];
+    underGlow = [0.74, 0.62, 0.98, 1];
+    shadowTint = [0.16, 0.22, 0.38, 1];
+    underGlowStrength = 0.42;
+  } else if (palette === "night" || palette === "noir" || isStorm) {
     core = isStorm ? [0.22, 0.29, 0.38, cloudCore[3]] : mixRgb([0.2, 0.28, 0.42, 1], cloudCore, 0.28, cloudCore[3]);
     edge = isStorm ? [0.46, 0.56, 0.68, cloudEdge[3]] : [0.58, 0.7, 0.88, cloudEdge[3]];
     rimLight = isStorm ? [0.62, 0.76, 0.94, 1] : [0.74, 0.85, 1, 1];
@@ -2532,14 +3052,16 @@ function resolveAtmosphereUniformTarget(state, tokens, prefs, kind, backdropBoos
   const lunar = resolveLunarPhase(state.date, state.time, worldConfig.lunarCycleDays);
   const secondLunar = worldConfig.secondMoonEnabled ? resolveLunarPhase(state.date, state.time, worldConfig.secondMoonCycleDays, 4.2) : null;
   const exposure = state.exposure ?? "outdoor";
-  const phenomenon = state.phenomenon ?? "none";
+  const activePhenomena = getActivePhenomena(state);
+  const has = (p) => hasPhenomenon(state, p);
+  const diurnal = resolveDiurnalState(state.palette, state.date, state.time, worldConfig.latitude);
   const isFront = kind === "front";
   const isBoth = prefs.layerMode === "both";
   const preset = prefs.performancePreset ?? "balanced";
   const perf = resolveAtmospherePerformanceProfile(preset);
   const windSpeed = resolveWindSpeedScalar(state.wind);
   const windDirSign = rainVector.driftDirection === 0 ? 0.35 : rainVector.driftDirection;
-  const windVelocityX = windSpeed * windDirSign * (exposure === "indoor" ? 0.35 : exposure === "underground" || exposure === "underwater" ? 0.15 : exposure === "vehicle" ? 1.65 : 1);
+  const windVelocityX = windSpeed * windDirSign * (exposure === "indoor" ? 0.35 : exposure === "underground" || exposure === "underwater" || exposure === "space" ? 0.15 : exposure === "vehicle" ? 1.65 : 1);
   const renderAtmosphereShader = !isFront || !isBoth;
   const bgStart = parseCssColorToRgba(tokens.bgStart);
   const bgMid = parseCssColorToRgba(tokens.bgMid);
@@ -2609,12 +3131,19 @@ function resolveAtmosphereUniformTarget(state, tokens, prefs, kind, backdropBoos
   }
   const boostedCloudOpacity = tokens.cloudOpacity >= 0.05 ? clamp(tokens.cloudOpacity + 0.14 * bgLift, 0, 1.15) : tokens.cloudOpacity;
   const particleBoost = 1 + 0.22 * safeBackdropBoost;
-  const isCozyIndoorScene = exposure === "indoor" && prefs.indoorWarmthEnabled !== false && (state.palette === "night" || state.palette === "dusk" || state.condition === "rain" || state.condition === "storm" || state.condition === "snow");
+  const isCozyIndoorScene = exposure === "indoor" && prefs.indoorWarmthEnabled !== false && (diurnal.night >= 0.45 || diurnal.twilight >= 0.5 || state.palette === "night" || state.palette === "dusk" || state.palette === "festival" || state.condition === "rain" || state.condition === "storm" || state.condition === "snow");
   const isOpenSky = exposure !== "underground" && exposure !== "underwater";
-  const rainbowStrength = isOpenSky && !isFront && phenomenon === "rainbow" ? clamp(0.65 + effectiveIntensity * 0.35, 0.45, 1) : 0;
-  const eclipseStrength = isOpenSky && !isFront && phenomenon === "eclipse" ? 1 : 0;
-  const bloodMoon = isOpenSky && phenomenon === "blood-moon" ? 1 : 0;
-  const heatHaze = isOpenSky && !isFront && phenomenon === "heat-haze" ? clamp(0.45 + effectiveIntensity * 0.55, 0.35, 1) : 0;
+  const rainbowStrength = isOpenSky && !isFront && has("rainbow") ? clamp(0.65 + effectiveIntensity * 0.35, 0.45, 1) : 0;
+  const eclipseStrength = isOpenSky && !isFront && has("eclipse") ? 1 : 0;
+  const bloodMoon = isOpenSky && has("blood-moon") ? 1 : 0;
+  const heatHaze = isOpenSky && !isFront && has("heat-haze") ? clamp(0.45 + effectiveIntensity * 0.55, 0.35, 1) : 0;
+  const neonHaze = !isFront && (has("neon-haze") || state.palette === "neon") ? clamp((has("neon-haze") ? 0.62 : 0.34) + effectiveIntensity * 0.36, 0.28, 1) : 0;
+  const cosmicNebula = !isFront && (has("cosmic-nebula") || exposure === "space") ? clamp((has("cosmic-nebula") ? 0.72 : 0.56) + effectiveIntensity * 0.25, 0.4, 1) : 0;
+  const wildfireHaze = !isFront && has("wildfire-haze") ? clamp(0.54 + effectiveIntensity * 0.42, 0.4, 1) : 0;
+  const tempMatch = state.temperature.trim().match(/^(-?\d+(?:\.\d+)?)\s*\u00b0?\s*([FC])/i);
+  const tempF = tempMatch ? tempMatch[2].toUpperCase() === "C" ? Number.parseFloat(tempMatch[1]) * 1.8 + 32 : Number.parseFloat(tempMatch[1]) : 65;
+  const isFreezingTemp = Number.isFinite(tempF) && tempF <= 34;
+  const frostGlass = !isFront && (exposure === "indoor" || exposure === "vehicle") && (state.condition === "snow" || has("diamond-dust") || isFreezingTemp) ? clamp(0.48 + effectiveIntensity * 0.45, 0.36, 1) : 0;
   return {
     bgStart,
     bgMid,
@@ -2661,16 +3190,25 @@ function resolveAtmosphereUniformTarget(state, tokens, prefs, kind, backdropBoos
     windAngleDeg: rainVector.angle,
     rainDensity: rainProfile.density,
     rainSpeedScale: rainProfile.speedScale,
-    isSandstorm: phenomenon === "sandstorm" ? 1 : 0,
+    isSandstorm: has("sandstorm") ? 1 : 0,
     isIndoor: exposure === "indoor" ? 1 : 0,
     isUnderground: exposure === "underground" ? 1 : 0,
     isUnderwater: exposure === "underwater" ? 1 : 0,
     isVehicle: exposure === "vehicle" ? 1 : 0,
-    indoorWarmth: isFront && isBoth ? 0 : isCozyIndoorScene ? 1 : 0,
+    isSpace: exposure === "space" ? 1 : 0,
+    isCanopy: exposure === "canopy" ? 1 : 0,
+    indoorWarmth: isFront && isBoth ? 0 : isCozyIndoorScene ? diurnal.night >= 0.35 || diurnal.twilight >= 0.5 ? 1 : 0.72 : 0,
     rainbowOpacity: isFront && isBoth ? 0 : rainbowStrength,
     eclipseStrength: isFront && isBoth ? 0 : eclipseStrength,
     bloodMoon,
     heatHaze: isFront && isBoth ? 0 : heatHaze,
+    daylight: diurnal.daylight,
+    twilight: diurnal.twilight,
+    night: diurnal.night,
+    neonHaze: isFront && isBoth ? 0 : neonHaze,
+    cosmicNebula: isFront && isBoth ? 0 : cosmicNebula,
+    wildfireHaze: isFront && isBoth ? 0 : wildfireHaze,
+    frostGlass: isFront && isBoth ? 0 : frostGlass,
     backdropBoost: safeBackdropBoost,
     backdropDarken: isFront && isBoth ? 0 : clamp(backdropDarken, 0, 0.72),
     renderAtmosphereShader
@@ -2743,11 +3281,20 @@ function createMutableUniformScratch() {
     isUnderground: 0,
     isUnderwater: 0,
     isVehicle: 0,
+    isSpace: 0,
+    isCanopy: 0,
     indoorWarmth: 0,
     rainbowOpacity: 0,
     eclipseStrength: 0,
     bloodMoon: 0,
     heatHaze: 0,
+    daylight: 1,
+    twilight: 0,
+    night: 0,
+    neonHaze: 0,
+    cosmicNebula: 0,
+    wildfireHaze: 0,
+    frostGlass: 0,
     backdropBoost: 0,
     backdropDarken: 0,
     renderAtmosphereShader: false
@@ -2805,11 +3352,20 @@ function cloneUniforms(src) {
   dst.isUnderground = src.isUnderground;
   dst.isUnderwater = src.isUnderwater;
   dst.isVehicle = src.isVehicle;
+  dst.isSpace = src.isSpace;
+  dst.isCanopy = src.isCanopy;
   dst.indoorWarmth = src.indoorWarmth;
   dst.rainbowOpacity = src.rainbowOpacity;
   dst.eclipseStrength = src.eclipseStrength;
   dst.bloodMoon = src.bloodMoon;
   dst.heatHaze = src.heatHaze;
+  dst.daylight = src.daylight;
+  dst.twilight = src.twilight;
+  dst.night = src.night;
+  dst.neonHaze = src.neonHaze;
+  dst.cosmicNebula = src.cosmicNebula;
+  dst.wildfireHaze = src.wildfireHaze;
+  dst.frostGlass = src.frostGlass;
   dst.backdropBoost = src.backdropBoost;
   dst.backdropDarken = src.backdropDarken;
   dst.renderAtmosphereShader = src.renderAtmosphereShader;
@@ -2871,11 +3427,20 @@ function interpolateUniformsInto(dst, from, to, t) {
   dst.isUnderground = lerp(from.isUnderground, to.isUnderground, ease);
   dst.isUnderwater = lerp(from.isUnderwater, to.isUnderwater, ease);
   dst.isVehicle = lerp(from.isVehicle, to.isVehicle, ease);
+  dst.isSpace = lerp(from.isSpace, to.isSpace, ease);
+  dst.isCanopy = lerp(from.isCanopy, to.isCanopy, ease);
   dst.indoorWarmth = lerp(from.indoorWarmth, to.indoorWarmth, ease);
   dst.rainbowOpacity = lerp(from.rainbowOpacity, to.rainbowOpacity, ease);
   dst.eclipseStrength = lerp(from.eclipseStrength, to.eclipseStrength, ease);
   dst.bloodMoon = lerp(from.bloodMoon, to.bloodMoon, ease);
   dst.heatHaze = lerp(from.heatHaze, to.heatHaze, ease);
+  dst.daylight = lerp(from.daylight, to.daylight, ease);
+  dst.twilight = lerp(from.twilight, to.twilight, ease);
+  dst.night = lerp(from.night, to.night, ease);
+  dst.neonHaze = lerp(from.neonHaze, to.neonHaze, ease);
+  dst.cosmicNebula = lerp(from.cosmicNebula, to.cosmicNebula, ease);
+  dst.wildfireHaze = lerp(from.wildfireHaze, to.wildfireHaze, ease);
+  dst.frostGlass = lerp(from.frostGlass, to.frostGlass, ease);
   dst.backdropBoost = lerp(from.backdropBoost, to.backdropBoost, ease);
   dst.backdropDarken = lerp(from.backdropDarken, to.backdropDarken, ease);
   dst.renderAtmosphereShader = to.renderAtmosphereShader;
@@ -3048,7 +3613,15 @@ function isAtmosphereTimeAnimated(u) {
     return true;
   if (u.isUnderwater > 0.5)
     return true;
+  if (u.isCanopy > 0.5)
+    return true;
   if (u.heatHaze > 0.01)
+    return true;
+  if (u.neonHaze > 0.01)
+    return true;
+  if (u.cosmicNebula > 0.01)
+    return true;
+  if (u.wildfireHaze > 0.01)
     return true;
   if (u.indoorWarmth > 0.01)
     return true;
@@ -3058,20 +3631,24 @@ function isAtmosphereTimeAnimated(u) {
     return true;
   return false;
 }
+function hasParticlePhenomena(state) {
+  return getActivePhenomena(state).some((p) => !SHADER_ONLY_PHENOMENA.has(p));
+}
 function hasFastLayerMotion(u, state) {
-  const phenomenon = state.phenomenon ?? "none";
   const exposure = state.exposure ?? "outdoor";
-  if (u.rainOpacity > 0.01 && u.rainDensity > 0.01 && u.isUnderground < 0.5 && u.isUnderwater < 0.5)
+  if (u.rainOpacity > 0.01 && u.rainDensity > 0.01 && u.isUnderground < 0.5 && u.isUnderwater < 0.5 && u.isSpace < 0.5)
     return true;
-  if (u.snowOpacity > 0.01 && u.isUnderground < 0.5 && u.isUnderwater < 0.5)
+  if (u.snowOpacity > 0.01 && u.isUnderground < 0.5 && u.isUnderwater < 0.5 && u.isSpace < 0.5)
     return true;
-  if (exposure === "underwater")
+  if (exposure === "underwater" || exposure === "canopy" || exposure === "space")
     return true;
-  if (u.phenomenonOpacity > 0.01 && !SHADER_ONLY_PHENOMENA.has(phenomenon))
+  if (u.phenomenonOpacity > 0.01 && hasParticlePhenomena(state))
     return true;
   if (u.windowDropletOpacity > 0.01 && (exposure === "indoor" || exposure === "vehicle"))
     return true;
-  if (exposure !== "underground" && exposure !== "indoor" && exposure !== "vehicle" && (state.condition === "storm" || phenomenon === "sandstorm" || Math.abs(u.windVelocityX) >= 0.95)) {
+  if (exposure === "vehicle" && u.night > 0.35)
+    return true;
+  if (exposure !== "underground" && exposure !== "indoor" && exposure !== "vehicle" && (state.condition === "storm" || hasPhenomenon(state, "sandstorm") || Math.abs(u.windVelocityX) >= 0.95)) {
     return true;
   }
   return false;
@@ -3089,26 +3666,28 @@ function hasAtmosphereLayerContent(u, state, lightningActive) {
     return true;
   if (lightningActive)
     return true;
-  if (u.cloudOpacity > 0.005 && u.isUnderground < 0.5 && u.isUnderwater < 0.5)
+  if (u.cloudOpacity > 0.005 && u.isUnderground < 0.5 && u.isUnderwater < 0.5 && u.isSpace < 0.5)
     return true;
   if (u.starOpacity > 0.005 || u.moonlightOpacity > 0.005)
     return true;
-  if (u.rainOpacity > 0.01 && u.rainDensity > 0.01 && u.isUnderground < 0.5 && u.isUnderwater < 0.5)
+  if (u.rainOpacity > 0.01 && u.rainDensity > 0.01 && u.isUnderground < 0.5 && u.isUnderwater < 0.5 && u.isSpace < 0.5)
     return true;
-  if (u.snowOpacity > 0.01 && u.isUnderground < 0.5 && u.isUnderwater < 0.5)
+  if (u.snowOpacity > 0.01 && u.isUnderground < 0.5 && u.isUnderwater < 0.5 && u.isSpace < 0.5)
     return true;
-  const phenomenon = state.phenomenon ?? "none";
+  const activePhenomena = getActivePhenomena(state);
   const exposure = state.exposure ?? "outdoor";
-  if (exposure === "underwater")
+  if (exposure === "underwater" || exposure === "canopy" || exposure === "space")
     return true;
-  if (u.moteOpacity > 0.008 && phenomenon === "none")
+  if (exposure === "vehicle" && u.night > 0.35)
     return true;
-  if (u.phenomenonOpacity > 0.01 && !SHADER_ONLY_PHENOMENA.has(phenomenon))
+  if (u.moteOpacity > 0.008 && activePhenomena.length === 0)
+    return true;
+  if (u.phenomenonOpacity > 0.01 && hasParticlePhenomena(state))
     return true;
   if (u.windowDropletOpacity > 0.01 && (exposure === "indoor" || exposure === "vehicle"))
     return true;
   const condition = state.condition;
-  if (exposure !== "underground" && exposure !== "indoor" && exposure !== "vehicle" && (condition === "storm" || phenomenon === "sandstorm" || Math.abs(u.windVelocityX) >= 0.95)) {
+  if (exposure !== "underground" && exposure !== "indoor" && exposure !== "vehicle" && (condition === "storm" || hasPhenomenon(state, "sandstorm") || Math.abs(u.windVelocityX) >= 0.95)) {
     return true;
   }
   return false;
@@ -3607,6 +4186,17 @@ class AtmosphereEngine {
   targetParallaxY = 0;
   parallaxX = 0;
   parallaxY = 0;
+  pointerNormX = 0.5;
+  pointerNormY = 0.5;
+  pointerActive = false;
+  fireworkNextLaunchAt = 0;
+  fireworkFlash = 0;
+  fireworkFlashX = 0.5;
+  fireworkFlashY = 0.25;
+  fireworkFlashColor = [1, 0.82, 0.38];
+  bolideLastTriggeredSlot = -1;
+  fireworkShells = [];
+  fireworkSparks = [];
   constructor(root, kind) {
     this.root = root;
     this.kind = kind;
@@ -3688,6 +4278,85 @@ class AtmosphereEngine {
       return;
     this.targetParallaxX = clamp(Number.isFinite(x) ? x : 0, -1, 1);
     this.targetParallaxY = clamp(Number.isFinite(y) ? y : 0, -1, 1);
+  }
+  setPointerNormalized(x01, y01, active = true) {
+    if (this.destroyed)
+      return;
+    this.pointerNormX = clamp(Number.isFinite(x01) ? x01 : 0.5, 0, 1);
+    this.pointerNormY = clamp(Number.isFinite(y01) ? y01 : 0.5, 0, 1);
+    this.pointerActive = active;
+  }
+  triggerFirework(normX, normY) {
+    if (this.destroyed || !this.visible)
+      return;
+    const x = clamp(Number.isFinite(normX) ? normX : 0.16 + Math.random() * 0.68, 0.08, 0.92);
+    const targetY = clamp(Number.isFinite(normY) ? normY : 0.14 + Math.random() * 0.28, 0.08, 0.52);
+    this.launchFireworkShell(x, targetY, (this.currentUniforms?.daylight ?? 0) > 0.68);
+    this.dirty = true;
+    this.atmoFboDirty = true;
+    this.syncLoopState();
+  }
+  launchFireworkShell(x, targetY, daytime) {
+    const palettes = [
+      [[1, 0.84, 0.36], [1, 0.48, 0.16]],
+      [[1, 0.28, 0.48], [1, 0.72, 0.82]],
+      [[0.22, 0.92, 1], [0.46, 0.58, 1]],
+      [[0.36, 1, 0.64], [0.82, 1, 0.44]],
+      [[0.78, 0.42, 1], [1, 0.52, 0.86]],
+      [[1, 0.62, 0.22], [1, 0.94, 0.68]]
+    ];
+    const picked = palettes[Math.floor(Math.random() * palettes.length)] ?? palettes[0];
+    const styles = ["chrysanthemum", "willow", "crackle"];
+    const style = styles[Math.floor(Math.random() * styles.length)] ?? "chrysanthemum";
+    if (this.fireworkShells.length >= 6)
+      this.fireworkShells.shift();
+    this.fireworkShells.push({
+      x,
+      y: 0.98,
+      vx: (Math.random() - 0.5) * 0.06,
+      vy: -(0.78 + Math.random() * 0.28),
+      targetY,
+      style,
+      rgb: picked[0],
+      secondaryRgb: picked[1],
+      daytime
+    });
+  }
+  detonateFireworkShell(shell) {
+    const count = shell.style === "willow" ? 26 : shell.style === "crackle" ? 30 : 24;
+    const baseSpeed = shell.style === "willow" ? 0.22 : 0.28;
+    for (let i = 0;i < count; i += 1) {
+      const ang = i / count * Math.PI * 2 + (Math.random() - 0.5) * 0.22;
+      const ring = i % 3 === 0 ? 0.58 : 0.92 + Math.random() * 0.34;
+      const spd = baseSpeed * ring;
+      if (this.fireworkSparks.length >= 220)
+        this.fireworkSparks.shift();
+      this.fireworkSparks.push({
+        x: shell.x,
+        y: shell.y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd * 1.12 - (shell.style === "willow" ? 0.03 : 0.01),
+        age: 0,
+        life: shell.style === "willow" ? 1.55 + Math.random() * 0.45 : 1.05 + Math.random() * 0.38,
+        sizePx: shell.daytime ? 4.2 + Math.random() * 2.4 : 3.4 + Math.random() * 2.2,
+        drag: shell.style === "willow" ? 0.94 : 0.92,
+        gravity: shell.style === "willow" ? 0.28 : 0.19,
+        twinkle: shell.style === "crackle" || i % 4 === 0,
+        rgb: i % 3 === 0 ? shell.secondaryRgb : shell.rgb,
+        secondaryRgb: shell.secondaryRgb
+      });
+    }
+    if (!shell.daytime) {
+      this.fireworkFlash = 0.85;
+      this.fireworkFlashX = shell.x;
+      this.fireworkFlashY = shell.y;
+      this.fireworkFlashColor = [...shell.rgb];
+      this.atmoFboDirty = true;
+    }
+    if (this.kind === "back" || this.prefs?.layerMode !== "both") {
+      const dist = clamp(0.25 + (1 - shell.y) * 0.55, 0.15, 0.9);
+      fireworkBurstListener?.(shell.x, dist, shell.style);
+    }
   }
   applyBackdropBoostFromProbe(nextBoost, nowMs) {
     if (this.destroyed || !this.visible || !this.state || !this.tokens || !this.prefs)
@@ -4159,11 +4828,23 @@ class AtmosphereEngine {
         "u_isIndoor",
         "u_isUnderwater",
         "u_isVehicle",
+        "u_isSpace",
+        "u_isCanopy",
         "u_indoorWarmth",
         "u_rainbowOpacity",
         "u_eclipseStrength",
         "u_bloodMoon",
         "u_heatHaze",
+        "u_daylight",
+        "u_twilight",
+        "u_night",
+        "u_neonHaze",
+        "u_cosmicNebula",
+        "u_wildfireHaze",
+        "u_frostGlass",
+        "u_fireworkFlash",
+        "u_fireworkPos",
+        "u_fireworkColor",
         "u_lightningFlash",
         "u_lightningX",
         "u_backdropDarken",
@@ -4941,6 +5622,9 @@ class AtmosphereEngine {
     gl.uniform1f(loc.u_time ?? null, this.elapsedSeconds);
     gl.uniform1f(loc.u_lightningFlash ?? null, lightningFlicker * (0.45 + u.flashOpacity));
     gl.uniform1f(loc.u_lightningX ?? null, this.lightningX);
+    gl.uniform1f(loc.u_fireworkFlash ?? null, this.fireworkFlash);
+    gl.uniform2f(loc.u_fireworkPos ?? null, this.fireworkFlashX, this.fireworkFlashY);
+    gl.uniform3f(loc.u_fireworkColor ?? null, this.fireworkFlashColor[0], this.fireworkFlashColor[1], this.fireworkFlashColor[2]);
     gl.uniform2f(loc.u_moonPos ?? null, moonX, moonY);
     gl.uniform2f(loc.u_sunPos ?? null, u.sunPosX, u.sunPosY);
     gl.uniform2f(loc.u_parallax ?? null, this.parallaxX, this.parallaxY);
@@ -4968,11 +5652,20 @@ class AtmosphereEngine {
       gl.uniform1f(loc.u_isIndoor ?? null, u.isIndoor);
       gl.uniform1f(loc.u_isUnderwater ?? null, u.isUnderwater);
       gl.uniform1f(loc.u_isVehicle ?? null, u.isVehicle);
+      gl.uniform1f(loc.u_isSpace ?? null, u.isSpace);
+      gl.uniform1f(loc.u_isCanopy ?? null, u.isCanopy);
       gl.uniform1f(loc.u_indoorWarmth ?? null, u.indoorWarmth);
       gl.uniform1f(loc.u_rainbowOpacity ?? null, u.rainbowOpacity);
       gl.uniform1f(loc.u_eclipseStrength ?? null, u.eclipseStrength);
       gl.uniform1f(loc.u_bloodMoon ?? null, u.bloodMoon);
       gl.uniform1f(loc.u_heatHaze ?? null, u.heatHaze);
+      gl.uniform1f(loc.u_daylight ?? null, u.daylight);
+      gl.uniform1f(loc.u_twilight ?? null, u.twilight);
+      gl.uniform1f(loc.u_night ?? null, u.night);
+      gl.uniform1f(loc.u_neonHaze ?? null, u.neonHaze);
+      gl.uniform1f(loc.u_cosmicNebula ?? null, u.cosmicNebula);
+      gl.uniform1f(loc.u_wildfireHaze ?? null, u.wildfireHaze);
+      gl.uniform1f(loc.u_frostGlass ?? null, u.frostGlass);
       gl.uniform1f(loc.u_backdropDarken ?? null, u.backdropDarken);
       this.atmoPaletteDirty = false;
     }
@@ -5278,10 +5971,15 @@ class AtmosphereEngine {
     if (!this.state)
       return;
     const condition = this.state.condition;
-    const phenomenon = this.state.phenomenon ?? "none";
+    const activePhenomena = getActivePhenomena(this.state);
+    const phenomenon = activePhenomena[0] ?? "none";
     const exposure = this.state.exposure ?? "outdoor";
     const isBackInBoth = this.kind === "back" && this.prefs?.layerMode === "both";
     const particleBudgetScale = perf.particleScale * (isBackInBoth ? perf.backParticleScaleInBoth : 1);
+    if (this.fireworkFlash > 0.002 && dt > 0) {
+      this.fireworkFlash = Math.max(0, this.fireworkFlash - dt * 2.4);
+      this.atmoFboDirty = true;
+    }
     this.spriteInstanceCount = 0;
     this.dynamicInstanceCount = 0;
     const windMag = Math.abs(u.windVelocityX);
@@ -5418,12 +6116,62 @@ class AtmosphereEngine {
           b.x = (b.x % 1 + 1) % 1;
         }
         const rPx = (3.5 + b.sizePx % 7) * fxProfile.particleSizeScale;
-        const alpha = clamp(0.28 + b.opacity * 0.48, 0.16, 0.76);
+        const alpha = clamp((0.28 + b.opacity * 0.48) * (1 - u.night * 0.25), 0.14, 0.76);
         this.pushSpriteInstance(b.x + pxOff, b.y + pyOff, rPx, rPx, 0, SPRITE_CELL.BUBBLE, 0, 0, 0.74, 0.97, 1, alpha, 0.24, 0.78, 0.92);
       }
+      if (u.night > 0.22 || u.twilight > 0.45) {
+        const bioStrength = clamp(Math.max(u.night, u.twilight * 0.55), 0, 1);
+        const bioCount = scaledPoolCount(28, fxProfile.particleCountScale * particleBudgetScale, 8);
+        for (let k = 0;k < bioCount; k += 1) {
+          const idx = (k * 2 + 1) % this.phenomenonParticles.length;
+          const p = this.phenomenonParticles[idx];
+          const px = ((p.x + Math.sin(this.elapsedSeconds * 0.45 + p.phase) * 0.03) % 1 + 1) % 1;
+          const py = ((p.y + Math.cos(this.elapsedSeconds * 0.38 + p.phase * 1.4) * 0.025) % 1 + 1) % 1;
+          const pulse = 0.4 + 0.6 * Math.sin(this.elapsedSeconds * 2.4 + p.phase * 2.1);
+          const alpha = clamp(bioStrength * pulse * 0.85, 0, 0.9);
+          if (alpha < 0.03)
+            continue;
+          const rPx = (2.6 + p.sizePx % 4.2) * fxProfile.particleSizeScale;
+          const isTeal = k % 3 !== 0;
+          this.pushSpriteInstance(px + pxOff, py + pyOff, rPx, rPx, 0, SPRITE_CELL.PLANKTON, 0, 0, isTeal ? 0.24 : 0.48, isTeal ? 0.98 : 0.72, 1, alpha, 0.08, 0.62, 0.96);
+        }
+      }
     }
-    if (particleBudgetScale > 0 && u.phenomenonOpacity > 0.01 && !SHADER_ONLY_PHENOMENA.has(phenomenon)) {
-      this.emitPhenomena(u, phenomenon, clientW, clientH, dt, fxProfile, particleBudgetScale);
+    if (particleBudgetScale > 0 && exposure === "vehicle" && (u.night > 0.25 || u.twilight > 0.4)) {
+      const lampStrength = clamp(Math.max(u.night, u.twilight * 0.65), 0, 1);
+      const lampCount = scaledPoolCount(14, fxProfile.particleCountScale * particleBudgetScale, 5);
+      for (let k = 0;k < lampCount; k += 1) {
+        const speed = 0.55 + k % 5 * 0.22;
+        const lx = 1.12 - (this.elapsedSeconds * speed + k * 0.31) % 1.28;
+        const ly = 0.14 + k * 0.19 % 0.64;
+        const isWarm = k % 4 !== 0;
+        const rPx = (16 + k % 5 * 9) * fxProfile.particleSizeScale;
+        const alpha = clamp(lampStrength * (0.16 + k % 3 * 0.08), 0, 0.36);
+        this.pushSpriteInstance(lx, ly, rPx * 1.85, rPx * 0.82, -0.06, SPRITE_CELL.BOKEH_ORB, 4, 0, isWarm ? 1 : 0.82, isWarm ? 0.76 : 0.92, isWarm ? 0.38 : 1, alpha, isWarm ? 0.96 : 0.52, isWarm ? 0.48 : 0.74, isWarm ? 0.16 : 1);
+      }
+    }
+    if (particleBudgetScale > 0 && exposure === "canopy") {
+      const dappleCount = scaledPoolCount(18, fxProfile.particleCountScale * particleBudgetScale, 6);
+      const isNight = u.night > 0.45;
+      for (let k = 0;k < dappleCount; k += 1) {
+        const p = this.phenomenonParticles[sampledPoolIndex(k, dappleCount, this.phenomenonParticles.length)];
+        const swayX = Math.sin(this.elapsedSeconds * 0.65 + p.phase) * 0.024;
+        const swayY = Math.cos(this.elapsedSeconds * 0.48 + p.phase * 1.2) * 0.016;
+        const pulse = 0.55 + 0.45 * Math.sin(this.elapsedSeconds * 1.1 + p.phase);
+        const rPx = (18 + k % 5 * 10) * fxProfile.particleSizeScale;
+        const alpha = clamp(pulse * (isNight ? 0.18 : 0.26), 0.04, 0.32);
+        this.pushSpriteInstance((p.x + swayX + 1) % 1, clamp(p.y * 0.72 + swayY, 0.04, 0.78), rPx, rPx * 0.76, Math.sin(this.elapsedSeconds * 0.4 + p.phase) * 0.4, SPRITE_CELL.LEAF_SHADOW, 0, 0, isNight ? 0.72 : 1, isNight ? 0.86 : 0.95, isNight ? 1 : 0.68, alpha, isNight ? 0.42 : 0.88, isNight ? 0.64 : 0.78, isNight ? 0.92 : 0.36);
+      }
+    }
+    const particlePhenomena = activePhenomena.filter((p) => !SHADER_ONLY_PHENOMENA.has(p));
+    if (particleBudgetScale > 0 && u.phenomenonOpacity > 0.01 && particlePhenomena.length > 0) {
+      const stackScale = particlePhenomena.length > 1 ? 1 / Math.sqrt(particlePhenomena.length) : 1;
+      for (let i = 0;i < particlePhenomena.length; i += 1) {
+        this.emitPhenomena(u, particlePhenomena[i], clientW, clientH, dt, fxProfile, particleBudgetScale * stackScale, i);
+      }
+    }
+    if (particleBudgetScale > 0 && (this.fireworkShells.length > 0 || this.fireworkSparks.length > 0 || activePhenomena.includes("fireworks"))) {
+      this.emitFireworks(u, clientW, clientH, dt, fxProfile, activePhenomena.includes("fireworks"));
     }
     if (u.windowDropletOpacity > 0.01 && (exposure === "indoor" || exposure === "vehicle")) {
       this.emitWindowpane(u, clientH, dt, fxProfile, exposure === "vehicle", perf.particleScale);
@@ -5444,34 +6192,207 @@ class AtmosphereEngine {
       this.flushSprites(gl, glInst, clientW, clientH, frontMaskFlag, u.backdropBoost);
     }
   }
-  emitPhenomena(u, phenomenon, clientW, clientH, dt, fxProfile, densityScale) {
-    const activeCount = scaledPoolCount(this.phenomenonParticles.length, fxProfile.particleCountScale * densityScale, 8);
+  emitFireworks(u, clientW, clientH, dt, fxProfile, autoSpawn) {
+    const isDaytime = u.daylight > 0.68;
+    const ownsSpawning = this.kind === "back" || this.prefs?.layerMode !== "both";
+    if (autoSpawn && ownsSpawning && !this.reducedMotion && dt > 0) {
+      if (this.elapsedSeconds >= this.fireworkNextLaunchAt) {
+        const x = 0.14 + Math.random() * 0.72;
+        const targetY = 0.12 + Math.random() * 0.28;
+        this.launchFireworkShell(x, targetY, isDaytime);
+        const cadence = isDaytime ? 2.6 : 1.55;
+        this.fireworkNextLaunchAt = this.elapsedSeconds + cadence * (0.65 + Math.random() * 0.85);
+      }
+    }
+    for (let i = this.fireworkShells.length - 1;i >= 0; i -= 1) {
+      const shell = this.fireworkShells[i];
+      if (dt > 0) {
+        shell.x += shell.vx * dt;
+        shell.y += shell.vy * dt;
+        shell.vy += 0.42 * dt;
+      }
+      if (shell.y <= shell.targetY || shell.vy >= -0.05) {
+        this.fireworkShells.splice(i, 1);
+        this.detonateFireworkShell(shell);
+        continue;
+      }
+      const angle = Math.atan2(shell.vy * clientH, shell.vx * clientW);
+      const lenPx = (shell.daytime ? 26 : 34) * fxProfile.particleSizeScale;
+      this.pushSpriteInstance(shell.x, shell.y, lenPx * 0.5, 3.2 * fxProfile.particleSizeScale, angle, SPRITE_CELL.FIREWORK_SPARK, 0, 0, shell.daytime ? 0.94 : 1, shell.daytime ? 0.94 : 0.92, shell.daytime ? 0.96 : 0.74, shell.daytime ? 0.65 : 0.92, shell.rgb[0], shell.rgb[1], shell.rgb[2]);
+    }
+    for (let i = this.fireworkSparks.length - 1;i >= 0; i -= 1) {
+      const sp = this.fireworkSparks[i];
+      if (dt > 0) {
+        sp.age += dt;
+        const damping = Math.pow(sp.drag, dt * 60);
+        sp.vx *= damping;
+        sp.vy = sp.vy * damping + sp.gravity * dt;
+        sp.x += sp.vx * dt;
+        sp.y += sp.vy * dt;
+      }
+      if (sp.age >= sp.life) {
+        this.fireworkSparks.splice(i, 1);
+        continue;
+      }
+      const prog = sp.age / sp.life;
+      const fade = Math.pow(1 - prog, 1.45);
+      const twinkle = sp.twinkle ? 0.55 + 0.45 * Math.sin(this.elapsedSeconds * 28 + i * 1.9) : 1;
+      const alpha = clamp(fade * twinkle * (isDaytime ? 0.72 : 0.98), 0, 1);
+      if (alpha < 0.02)
+        continue;
+      const angle = Math.atan2(sp.vy * clientH, sp.vx * clientW);
+      const speedLen = clamp(Math.hypot(sp.vx, sp.vy) * 95, 6, 36) * fxProfile.particleSizeScale;
+      const rPx = sp.sizePx * fxProfile.particleSizeScale * (1 - prog * 0.35);
+      const cell = isDaytime ? SPRITE_CELL.CONFETTI : SPRITE_CELL.FIREWORK_SPARK;
+      this.pushSpriteInstance(sp.x + this.parallaxX * 0.01, sp.y + this.parallaxY * 0.008, isDaytime ? rPx * 1.5 : speedLen * 0.5, isDaytime ? rPx * 0.95 : rPx * 0.75, angle, cell, 0, 0, sp.rgb[0], sp.rgb[1], sp.rgb[2], alpha, sp.secondaryRgb[0], sp.secondaryRgb[1], sp.secondaryRgb[2]);
+    }
+  }
+  applyCursorEddy(p, dt) {
+    if (!this.pointerActive || this.prefs?.interactiveFxEnabled === false || dt <= 0)
+      return;
+    const dx = p.x - this.pointerNormX;
+    const dy = p.y - this.pointerNormY;
+    const distSq = dx * dx + dy * dy;
+    const radius = 0.14;
+    if (distSq > 0.00008 && distSq < radius * radius) {
+      const dist = Math.sqrt(distSq);
+      const force = (1 - dist / radius) * 0.24 * dt;
+      p.x += (dx / dist * 0.55 - dy / dist * 0.85) * force;
+      p.y += (dy / dist * 0.55 + dx / dist * 0.85) * force;
+    }
+  }
+  emitPhenomena(u, phenomenon, clientW, clientH, dt, fxProfile, densityScale, stackIndex = 0) {
+    if (phenomenon === "fireworks")
+      return;
+    const poolLen = this.phenomenonParticles.length;
+    const activeCount = scaledPoolCount(poolLen, fxProfile.particleCountScale * densityScale, 8);
+    const poolOffset = stackIndex * 19 % Math.max(1, poolLen);
+    const isNight = u.night > 0.5;
+    const isDay = u.daylight > 0.62;
+    const isDusk = u.twilight > 0.45;
     for (let k = 0;k < activeCount; k += 1) {
-      const p = this.phenomenonParticles[sampledPoolIndex(k, activeCount, this.phenomenonParticles.length)];
+      const rawIdx = (sampledPoolIndex(k, activeCount, poolLen) + poolOffset) % poolLen;
+      const p = this.phenomenonParticles[rawIdx];
       let vx = 0;
       let vy = 0;
-      if (phenomenon === "embers") {
+      if (phenomenon === "embers" || phenomenon === "wildfire-haze") {
         vx = u.windVelocityX * 0.038 + Math.sin(this.elapsedSeconds * 2.4 + p.phase) * 0.035;
-        vy = -(p.speedY * 1.55 + 0.03);
+        vy = -(p.speedY * (phenomenon === "wildfire-haze" ? 1.15 : 1.55) + 0.03);
         if (dt > 0) {
           p.x += vx * dt;
           p.y += vy * dt;
+          this.applyCursorEddy(p, dt);
           if (p.y < -0.05) {
             p.y = 1.05;
             p.x = Math.random();
           }
         }
-      } else if (phenomenon === "fireflies") {
-        vx = Math.cos(this.elapsedSeconds * 0.75 + p.phase) * 0.02;
-        vy = Math.sin(this.elapsedSeconds * 0.92 + p.phase * 1.3) * 0.016;
+      } else if (phenomenon === "sky-lanterns") {
+        vx = u.windVelocityX * 0.018 + Math.sin(this.elapsedSeconds * 0.72 + p.phase) * 0.016;
+        vy = -(0.024 + p.speedY * 0.48);
         if (dt > 0) {
           p.x += vx * dt;
-          p.y = clamp(p.y + vy * dt, 0.22, 0.95);
+          p.y += vy * dt;
+          this.applyCursorEddy(p, dt * 0.6);
+          if (p.y < -0.08) {
+            p.y = 1.08;
+            p.x = 0.06 + Math.random() * 0.88;
+          }
         }
-      } else if (phenomenon === "sandstorm") {
+      } else if (phenomenon === "festival-lights") {
+        const stringRow = k % 3;
+        const tSpan = (k + 0.5) / Math.max(1, activeCount);
+        const catenarySag = Math.sin(tSpan * Math.PI) * (0.06 + stringRow * 0.025);
+        const baseX = tSpan;
+        const baseY = 0.06 + stringRow * 0.095 + catenarySag;
+        const sway = Math.sin(this.elapsedSeconds * 1.1 + p.phase) * 0.008;
+        const pulse = 0.74 + 0.26 * Math.sin(this.elapsedSeconds * 2.3 + p.phase * 1.7);
+        const rPx = (isDay ? 6.5 + k % 4 * 2.2 : 10.5 + k % 5 * 4.2) * fxProfile.particleSizeScale;
+        const colorIdx = k % 4;
+        const cA = colorIdx === 0 ? [1, 0.84, 0.42] : colorIdx === 1 ? [1, 0.44, 0.28] : colorIdx === 2 ? [1, 0.94, 0.66] : [1, 0.58, 0.74];
+        const alpha = clamp(u.phenomenonOpacity * pulse * (isDay ? 0.46 : isDusk ? 0.78 : 0.9), 0.08, 0.92);
+        this.pushSpriteInstance(baseX + sway + this.parallaxX * 0.014, baseY + this.parallaxY * 0.01, rPx, rPx, 0, isDay ? SPRITE_CELL.CONFETTI : SPRITE_CELL.BOKEH_ORB, 0, 0, cA[0], cA[1], cA[2], alpha, cA[0] * 0.88, cA[1] * 0.52, cA[2] * 0.35);
+        continue;
+      } else if (phenomenon === "neon-haze") {
+        vx = u.windVelocityX * 0.015 + Math.sin(this.elapsedSeconds * 0.6 + p.phase) * 0.012;
+        vy = -0.008 + Math.cos(this.elapsedSeconds * 0.55 + p.phase) * 0.008;
+        if (dt > 0) {
+          p.x += vx * dt;
+          p.y = ((p.y + vy * dt) % 1 + 1) % 1;
+        }
+        const nightBoost = clamp(0.28 + 0.72 * Math.max(u.night, u.twilight * 0.7), 0.28, 1);
+        const pulse = 0.6 + 0.4 * Math.sin(this.elapsedSeconds * 2.6 + p.phase * 2);
+        const alpha = clamp(u.phenomenonOpacity * nightBoost * pulse * 0.52, 0.04, 0.62);
+        const rPx = (9 + k % 6 * 5.5) * fxProfile.particleSizeScale;
+        const tone = k % 3;
+        const rA = tone === 0 ? 1 : tone === 1 ? 0.16 : 0.72;
+        const gA = tone === 0 ? 0.24 : tone === 1 ? 0.92 : 0.36;
+        const bA = tone === 0 ? 0.76 : tone === 1 ? 1 : 1;
+        this.pushSpriteInstance((p.x % 1 + 1) % 1, p.y, rPx, rPx, 0, SPRITE_CELL.BOKEH_ORB, 0, 0, rA, gA, bA, alpha, rA * 0.7, gA * 0.7, bA * 0.9);
+        continue;
+      } else if (phenomenon === "confetti") {
+        vx = u.windVelocityX * 0.052 + Math.sin(this.elapsedSeconds * 2.2 + p.phase) * 0.055;
+        vy = p.speedY * 0.78 + 0.032;
+        if (dt > 0) {
+          p.x += vx * dt;
+          p.y += vy * dt;
+          this.applyCursorEddy(p, dt);
+          if (p.y > 1.06) {
+            p.y = -0.06;
+            p.x = Math.random();
+          }
+        }
+      } else if (phenomenon === "fireflies" || phenomenon === "will-o-wisps" || phenomenon === "spores" || phenomenon === "pollen") {
+        const speedMul = phenomenon === "pollen" ? 0.55 : phenomenon === "will-o-wisps" ? 0.7 : 1;
+        vx = (phenomenon === "pollen" ? u.windVelocityX * 0.028 : 0) + Math.cos(this.elapsedSeconds * 0.75 * speedMul + p.phase) * 0.022;
+        vy = (phenomenon === "spores" ? -0.012 : 0) + Math.sin(this.elapsedSeconds * 0.92 * speedMul + p.phase * 1.3) * 0.016;
+        if (dt > 0) {
+          p.x += vx * dt;
+          p.y = clamp(p.y + vy * dt, 0.14, 0.96);
+          this.applyCursorEddy(p, dt);
+        }
+      } else if (phenomenon === "arcane-aether") {
+        vx = Math.sin(this.elapsedSeconds * 1.1 + p.phase) * 0.018;
+        vy = -(0.022 + p.speedY * 0.45);
+        if (dt > 0) {
+          p.x += vx * dt;
+          p.y += vy * dt;
+          this.applyCursorEddy(p, dt);
+          if (p.y < -0.06) {
+            p.y = 1.06;
+            p.x = Math.random();
+          }
+        }
+      } else if (phenomenon === "diamond-dust" || phenomenon === "god-rays" || phenomenon === "cosmic-nebula") {
+        vx = u.windVelocityX * 0.014 + Math.sin(this.elapsedSeconds * 0.8 + p.phase) * 0.01;
+        vy = phenomenon === "diamond-dust" ? 0.015 + p.speedY * 0.25 : -0.008 + Math.cos(this.elapsedSeconds * 0.5 + p.phase) * 0.008;
+        if (dt > 0) {
+          p.x += vx * dt;
+          p.y = ((p.y + vy * dt) % 1 + 1) % 1;
+          this.applyCursorEddy(p, dt * 0.5);
+        }
+      } else if (phenomenon === "leaf-canopy") {
+        const swayX = Math.sin(this.elapsedSeconds * 0.72 + p.phase) * 0.028;
+        const swayY = Math.cos(this.elapsedSeconds * 0.54 + p.phase * 1.3) * 0.018;
+        const pulse = 0.52 + 0.48 * Math.sin(this.elapsedSeconds * 1.2 + p.phase);
+        const rPx = (16 + k % 5 * 9) * fxProfile.particleSizeScale;
+        const alpha = clamp(u.phenomenonOpacity * pulse * (isNight ? 0.24 : 0.34), 0.04, 0.42);
+        this.pushSpriteInstance((p.x + swayX + 1) % 1, clamp(p.y * 0.78 + swayY, 0.04, 0.82), rPx, rPx * 0.78, Math.sin(this.elapsedSeconds * 0.45 + p.phase) * 0.45, SPRITE_CELL.LEAF_SHADOW, 0, 0, isNight ? 0.74 : 1, isNight ? 0.86 : 0.96, isNight ? 1 : 0.72, alpha, isNight ? 0.36 : 0.42, isNight ? 0.58 : 0.78, isNight ? 0.88 : 0.32);
+        continue;
+      } else if (phenomenon === "whirlwind") {
+        const cx = 0.5 + Math.sin(this.elapsedSeconds * 0.32) * 0.26;
+        const orbitAngle = this.elapsedSeconds * (2.6 + k % 5 * 0.45) + p.phase * 3.1;
+        const radius = 0.08 + k * 0.019 % 0.32;
+        const wx = clamp(cx + Math.cos(orbitAngle) * radius, 0.02, 0.98);
+        const wy = clamp(0.18 + (p.y + this.elapsedSeconds * 0.14) % 0.78, 0.06, 0.96);
+        const rPx = p.sizePx * (k % 2 === 0 ? 1.1 : 3.2) * fxProfile.particleSizeScale;
+        const alpha = clamp(u.phenomenonOpacity * p.opacity * 0.84, 0.08, 0.88);
+        this.pushSpriteInstance(wx, wy, rPx, k % 2 === 0 ? rPx * 0.7 : rPx * 0.22, orbitAngle + Math.PI * 0.5, k % 2 === 0 ? SPRITE_CELL.AUTUMN_LEAF : SPRITE_CELL.SAND_STREAK, 0, 0, isNight ? 0.68 : 0.92, isNight ? 0.66 : 0.78, isNight ? 0.64 : 0.56, alpha, 0.54, 0.44, 0.32);
+        continue;
+      } else if (phenomenon === "sandstorm" || phenomenon === "monsoon" || phenomenon === "acid-rain") {
         const sign = u.windVelocityX >= 0 ? 1 : -1;
-        vx = (0.62 + p.speedX * 4.5) * sign;
-        vy = Math.sin(this.elapsedSeconds * 3.1 + p.phase) * 0.025;
+        vx = (phenomenon === "monsoon" ? 0.78 : phenomenon === "acid-rain" ? 0.18 : 0.62 + p.speedX * 4.5) * sign;
+        vy = phenomenon === "acid-rain" ? 0.68 + p.speedY * 3.2 : phenomenon === "monsoon" ? 0.45 + p.speedY * 2.2 : Math.sin(this.elapsedSeconds * 3.1 + p.phase) * 0.025;
         if (dt > 0) {
           p.x += vx * dt;
           p.y = ((p.y + vy * dt) % 1 + 1) % 1;
@@ -5482,6 +6403,7 @@ class AtmosphereEngine {
         if (dt > 0) {
           p.x += vx * dt;
           p.y += vy * dt;
+          this.applyCursorEddy(p, dt);
           if (p.y > 1.08) {
             p.y = -0.08;
             p.x = Math.random();
@@ -5502,9 +6424,17 @@ class AtmosphereEngine {
         const cx = startX + dirX * prog + this.parallaxX * 0.008;
         const cy = startY + dirY * prog + this.parallaxY * 0.006;
         const angle = Math.atan2(dirY * clientH, dirX * clientW);
-        const lenPx = (52 + k % 4 * 20) * fxProfile.particleSizeScale;
-        const alpha = clamp(u.phenomenonOpacity * env * 1.1, 0, 0.98);
-        this.pushSpriteInstance(cx, cy, lenPx * 0.5, 3.4 * fxProfile.particleSizeScale, angle, SPRITE_CELL.METEOR, 0, 0, 0.95, 0.97, 1, alpha, 0.62, 0.84, 1);
+        const isBolide = k === 0;
+        if (isBolide && prog < 0.12 && this.kind === "back") {
+          const cycleSlot = Math.floor((this.elapsedSeconds + p.phase * 1.7) / slotPeriod);
+          if (cycleSlot !== this.bolideLastTriggeredSlot) {
+            this.bolideLastTriggeredSlot = cycleSlot;
+            bolideStreakListener?.(cx);
+          }
+        }
+        const lenPx = ((isBolide ? 92 : 52) + k % 4 * 20) * fxProfile.particleSizeScale;
+        const alpha = clamp(u.phenomenonOpacity * env * (isDay ? 0.56 : 1.12), 0, 0.98);
+        this.pushSpriteInstance(cx, cy, lenPx * 0.5, (isBolide ? 4.8 : 3.4) * fxProfile.particleSizeScale, angle, SPRITE_CELL.METEOR, 0, 0, isDay ? 0.96 : 0.95, isDay ? 0.92 : 0.97, isDay ? 0.84 : 1, alpha, isDay ? 0.84 : 0.62, isDay ? 0.76 : 0.84, isDay ? 0.68 : 1);
         continue;
       } else if (phenomenon === "hail") {
         vx = u.windVelocityX * 0.14;
@@ -5523,6 +6453,7 @@ class AtmosphereEngine {
         if (dt > 0) {
           p.x += vx * dt;
           p.y += vy * dt;
+          this.applyCursorEddy(p, dt);
           if (p.y > 1.06) {
             p.y = -0.06;
             p.x = Math.random();
@@ -5535,39 +6466,112 @@ class AtmosphereEngine {
         const pitchScale = 0.36 + 0.64 * Math.abs(Math.cos(spin * 0.85));
         const alpha = clamp(u.phenomenonOpacity * p.opacity, 0.05, 0.95);
         const rPx = p.sizePx * 0.92 * fxProfile.particleSizeScale;
-        this.pushSpriteInstance(p.x, p.y, rPx, rPx * pitchScale, spin * 0.65, SPRITE_CELL.BLOSSOM, 0, 0, 1, 0.77, 0.87, alpha, 0.98, 0.52, 0.73);
-      } else if (phenomenon === "embers") {
+        const rA = isNight ? 0.84 : isDusk ? 1 : 1;
+        const gA = isNight ? 0.84 : isDusk ? 0.74 : 0.77;
+        const bA = isNight ? 0.96 : isDusk ? 0.74 : 0.87;
+        this.pushSpriteInstance(p.x, p.y, rPx, rPx * pitchScale, spin * 0.65, SPRITE_CELL.BLOSSOM, 0, 0, rA, gA, bA, alpha, isNight ? 0.56 : 0.98, isNight ? 0.62 : 0.52, isNight ? 0.84 : 0.73);
+      } else if (phenomenon === "sky-lanterns") {
+        const wobble = Math.sin(this.elapsedSeconds * 1.4 + p.phase) * 0.14;
+        const flicker = 0.84 + 0.16 * Math.sin(this.elapsedSeconds * 5.2 + p.phase * 2.3);
+        const rPx = (isDay ? 10.5 + p.sizePx % 7 : 9.5 + p.sizePx % 8) * fxProfile.particleSizeScale;
+        const alpha = clamp(u.phenomenonOpacity * p.opacity * (isDay ? 0.82 : flicker * 1.08), 0.12, 0.96);
+        if (isDay) {
+          const tone = k % 4;
+          const rA = tone === 0 ? 0.98 : tone === 1 ? 0.28 : tone === 2 ? 0.98 : 0.92;
+          const gA = tone === 0 ? 0.36 : tone === 1 ? 0.78 : tone === 2 ? 0.76 : 0.42;
+          const bA = tone === 0 ? 0.34 : tone === 1 ? 0.96 : tone === 2 ? 0.22 : 0.86;
+          this.pushSpriteInstance(p.x + this.parallaxX * 0.016, p.y + this.parallaxY * 0.012, rPx, rPx * 1.28, wobble, SPRITE_CELL.KITE_BALLOON, 0, 0, rA, gA, bA, alpha, rA * 0.65, gA * 0.65, bA * 0.65);
+        } else {
+          this.pushSpriteInstance(p.x + this.parallaxX * 0.016, p.y + this.parallaxY * 0.012, rPx, rPx * 1.32, wobble, SPRITE_CELL.LANTERN, 0, 0, 1, 0.84, 0.46, alpha, 0.96, 0.42, 0.14);
+        }
+      } else if (phenomenon === "confetti") {
+        const spin = this.elapsedSeconds * p.spinSpeed * 1.9 + p.phase;
+        const flip = 0.25 + 0.75 * Math.abs(Math.cos(spin));
+        const rPx = (5.2 + p.sizePx % 5.5) * fxProfile.particleSizeScale;
+        const alpha = clamp(u.phenomenonOpacity * p.opacity * (isNight ? 0.86 : 0.96), 0.14, 0.96);
+        const tone = k % 5;
+        const cols = [
+          [1, 0.28, 0.48],
+          [1, 0.84, 0.22],
+          [0.24, 0.88, 1],
+          [0.42, 0.96, 0.56],
+          [0.84, 0.46, 1]
+        ];
+        const c = cols[tone];
+        this.pushSpriteInstance(p.x + this.parallaxX * 0.018, p.y + this.parallaxY * 0.014, rPx, rPx * flip, spin * 0.85, SPRITE_CELL.CONFETTI, 0, 0, c[0], c[1], c[2], alpha, c[0] * 0.62, c[1] * 0.62, c[2] * 0.62);
+      } else if (phenomenon === "embers" || phenomenon === "wildfire-haze") {
         const flicker = 0.65 + 0.35 * Math.sin(this.elapsedSeconds * 8.5 + p.phase);
-        const alpha = clamp(u.phenomenonOpacity * p.opacity * flicker * 1.18, 0.05, 0.98);
+        const alpha = clamp(u.phenomenonOpacity * p.opacity * flicker * (isDay ? 0.74 : 1.18), 0.05, 0.98);
         const angle = Math.atan2(vy * clientH, vx * clientW) - Math.PI * 0.5;
         const rPx = p.sizePx * 0.82 * fxProfile.particleSizeScale;
-        this.pushSpriteInstance(p.x, p.y, rPx * 0.85, rPx * 1.45, angle, SPRITE_CELL.EMBER, 0, 0, 1, 0.5, 0.16, alpha, 0.92, 0.18, 0.05);
+        this.pushSpriteInstance(p.x, p.y, rPx * 0.85, rPx * 1.45, angle, isDay && phenomenon === "wildfire-haze" ? SPRITE_CELL.ASH : SPRITE_CELL.EMBER, 0, 0, isDay ? 0.62 : 1, isDay ? 0.38 : 0.5, isDay ? 0.24 : 0.16, alpha, isDay ? 0.28 : 0.92, isDay ? 0.22 : 0.18, isDay ? 0.18 : 0.05);
       } else if (phenomenon === "fireflies") {
-        const pulse = Math.pow(0.5 + 0.5 * Math.sin(this.elapsedSeconds * 2.15 + p.phase), 2.3);
-        const alpha = clamp(u.phenomenonOpacity * pulse * 1.15, 0, 0.98);
+        const pulse = isDay ? 0.58 + 0.42 * Math.sin(this.elapsedSeconds * 3.4 + p.phase) : Math.pow(0.5 + 0.5 * Math.sin(this.elapsedSeconds * 2.15 + p.phase), 2.3);
+        const alpha = clamp(u.phenomenonOpacity * pulse * (isDay ? 0.76 : 1.15), 0, 0.98);
         if (alpha < 0.02)
           continue;
-        const rPx = p.sizePx * 1.35 * fxProfile.particleSizeScale;
-        this.pushSpriteInstance(p.x, p.y, rPx, rPx, 0, SPRITE_CELL.FIREFLY, 0, 0, 0.76, 1, 0.34, alpha, 0.34, 0.86, 0.28);
+        const rPx = p.sizePx * (isDay ? 0.95 : 1.35) * fxProfile.particleSizeScale;
+        this.pushSpriteInstance(p.x, p.y, rPx, rPx, isDay ? Math.sin(this.elapsedSeconds * 4 + p.phase) * 0.4 : 0, isDay ? SPRITE_CELL.POLLEN : SPRITE_CELL.FIREFLY, 0, 0, isDay ? 1 : 0.76, isDay ? 0.92 : 1, isDay ? 0.52 : 0.34, alpha, isDay ? 0.96 : 0.34, isDay ? 0.74 : 0.86, isDay ? 0.32 : 0.28);
+      } else if (phenomenon === "will-o-wisps") {
+        const pulse = 0.45 + 0.55 * Math.sin(this.elapsedSeconds * 1.6 + p.phase);
+        const alpha = clamp(u.phenomenonOpacity * pulse * (isDay ? 0.38 : 0.96), 0.04, 0.96);
+        const rPx = p.sizePx * (isDay ? 0.9 : 1.65) * fxProfile.particleSizeScale;
+        const isViolet = k % 3 === 0;
+        this.pushSpriteInstance(p.x, p.y, rPx, rPx, 0, SPRITE_CELL.WISP, 0, 0, isViolet ? 0.74 : 0.28, isViolet ? 0.52 : 0.96, 1, alpha, isViolet ? 0.46 : 0.12, isViolet ? 0.24 : 0.68, 0.92);
+      } else if (phenomenon === "spores") {
+        const pulse = 0.52 + 0.48 * Math.sin(this.elapsedSeconds * 1.8 + p.phase);
+        const alpha = clamp(u.phenomenonOpacity * pulse * (isDay ? 0.56 : 0.92), 0.05, 0.92);
+        const rPx = p.sizePx * 0.95 * fxProfile.particleSizeScale;
+        this.pushSpriteInstance(p.x, p.y, rPx, rPx, this.elapsedSeconds * 0.5 + p.phase, SPRITE_CELL.SPORE, 0, 0, isDay ? 0.94 : 0.38, isDay ? 0.92 : 0.98, isDay ? 0.76 : 0.78, alpha, isDay ? 0.72 : 0.14, isDay ? 0.68 : 0.74, isDay ? 0.48 : 0.62);
+      } else if (phenomenon === "pollen") {
+        const shimmer = 0.65 + 0.35 * Math.sin(this.elapsedSeconds * 2 + p.phase);
+        const alpha = clamp(u.phenomenonOpacity * shimmer * (isNight ? 0.42 : 0.86), 0.06, 0.88);
+        const rPx = p.sizePx * 0.88 * fxProfile.particleSizeScale;
+        this.pushSpriteInstance(p.x, p.y, rPx, rPx, this.elapsedSeconds * 0.7 + p.phase, SPRITE_CELL.POLLEN, 0, 0, isNight ? 0.82 : 1, isNight ? 0.88 : 0.95, isNight ? 0.96 : 0.66, alpha, isNight ? 0.62 : 0.96, isNight ? 0.72 : 0.82, isNight ? 0.86 : 0.38);
+      } else if (phenomenon === "arcane-aether") {
+        const pulse = 0.55 + 0.45 * Math.sin(this.elapsedSeconds * 2.5 + p.phase);
+        const alpha = clamp(u.phenomenonOpacity * pulse * (isDay ? 0.62 : 0.96), 0.06, 0.96);
+        const rPx = p.sizePx * 1.15 * fxProfile.particleSizeScale;
+        const isCyan = k % 2 === 0;
+        this.pushSpriteInstance(p.x, p.y, rPx, rPx * 1.25, Math.sin(this.elapsedSeconds * 0.9 + p.phase) * 0.35, SPRITE_CELL.AETHER_RUNE, 0, 0, isCyan ? 0.46 : 0.82, isCyan ? 0.96 : 0.62, 1, alpha, isCyan ? 0.22 : 0.54, isCyan ? 0.68 : 0.34, 0.98);
+      } else if (phenomenon === "diamond-dust") {
+        const glint = Math.pow(0.5 + 0.5 * Math.sin(this.elapsedSeconds * 5.8 + p.phase * 3.1), 4);
+        const alpha = clamp(u.phenomenonOpacity * (0.18 + glint * 0.92), 0.04, 0.98);
+        const rPx = (4.2 + p.sizePx % 5.8 * (0.7 + glint * 0.6)) * fxProfile.particleSizeScale;
+        const prism = k % 3;
+        const rA = isDay ? prism === 0 ? 1 : prism === 1 ? 0.76 : 0.94 : 0.86;
+        const gA = isDay ? prism === 0 ? 0.86 : prism === 1 ? 0.98 : 0.84 : 0.94;
+        const bA = isDay ? prism === 0 ? 0.96 : prism === 1 ? 1 : 1 : 1;
+        this.pushSpriteInstance(p.x, p.y, rPx, rPx, this.elapsedSeconds * 0.6 + p.phase, SPRITE_CELL.DIAMOND_GLINT, 0, 0, rA, gA, bA, alpha, 0.66, 0.84, 1);
+      } else if (phenomenon === "god-rays" || phenomenon === "cosmic-nebula") {
+        const pulse = 0.45 + 0.55 * Math.sin(this.elapsedSeconds * 1.4 + p.phase);
+        const alpha = clamp(u.phenomenonOpacity * pulse * 0.58, 0.04, 0.68);
+        const rPx = (3.4 + p.sizePx % 4.5) * fxProfile.particleSizeScale;
+        const isSpaceNeb = phenomenon === "cosmic-nebula";
+        this.pushSpriteInstance(p.x, p.y, rPx, rPx, 0, isSpaceNeb ? SPRITE_CELL.STAR_SPIKE : SPRITE_CELL.MOTE, 0, 0, isSpaceNeb ? 0.86 : isNight ? 0.78 : 1, isSpaceNeb ? 0.76 : isNight ? 0.88 : 0.96, isSpaceNeb ? 1 : isNight ? 1 : 0.76, alpha, isSpaceNeb ? 0.48 : 0.92, isSpaceNeb ? 0.36 : 0.84, 1);
       } else if (phenomenon === "ashfall") {
         const alpha = clamp(u.phenomenonOpacity * p.opacity * 0.88, 0.04, 0.86);
         const rPx = p.sizePx * 0.68 * fxProfile.particleSizeScale;
-        this.pushSpriteInstance(p.x, p.y, rPx, rPx * (0.55 + 0.45 * Math.abs(Math.sin(this.elapsedSeconds * 1.4 + p.phase))), this.elapsedSeconds * 0.8 + p.phase, SPRITE_CELL.ASH, 0, 0, 0.84, 0.87, 0.92, alpha, 0.44, 0.47, 0.53);
-      } else if (phenomenon === "sandstorm") {
-        const alpha = clamp(u.phenomenonOpacity * p.opacity * 0.55, 0.03, 0.62);
-        this.pushSpriteInstance(p.x + this.parallaxX * 0.016, p.y + this.parallaxY * 0.012, p.sizePx * 5.2 * fxProfile.streakWidthScale, p.sizePx * 0.42 * fxProfile.particleSizeScale, 0.04, SPRITE_CELL.SAND_STREAK, 0, 0, 0.95, 0.79, 0.55, alpha, 0.78, 0.56, 0.33);
+        this.pushSpriteInstance(p.x, p.y, rPx, rPx * (0.55 + 0.45 * Math.abs(Math.sin(this.elapsedSeconds * 1.4 + p.phase))), this.elapsedSeconds * 0.8 + p.phase, SPRITE_CELL.ASH, 0, 0, isNight ? 0.68 : 0.84, isNight ? 0.68 : 0.87, isNight ? 0.74 : 0.92, alpha, 0.44, 0.47, 0.53);
+      } else if (phenomenon === "sandstorm" || phenomenon === "monsoon" || phenomenon === "acid-rain") {
+        const isAcid = phenomenon === "acid-rain";
+        const isMonsoon = phenomenon === "monsoon";
+        const alpha = clamp(u.phenomenonOpacity * p.opacity * (isAcid ? 0.78 : 0.55), 0.04, 0.82);
+        const angle = isAcid ? Math.atan2(vy * clientH, vx * clientW) - Math.PI * 0.5 : isMonsoon ? 0.36 : 0.04;
+        this.pushSpriteInstance(p.x + this.parallaxX * 0.016, p.y + this.parallaxY * 0.012, isAcid ? 2.4 * fxProfile.particleSizeScale : p.sizePx * 5.2 * fxProfile.streakWidthScale, isAcid ? 18 * fxProfile.particleSizeScale : p.sizePx * 0.42 * fxProfile.particleSizeScale, angle, isAcid ? SPRITE_CELL.RAIN : SPRITE_CELL.SAND_STREAK, 0, 0, isAcid ? 0.34 : isMonsoon ? 0.78 : isNight ? 0.62 : 0.95, isAcid ? 1 : isMonsoon ? 0.88 : isNight ? 0.48 : 0.79, isAcid ? 0.76 : isMonsoon ? 0.96 : isNight ? 0.34 : 0.55, alpha, isAcid ? 0.14 : isMonsoon ? 0.48 : 0.78, isAcid ? 0.78 : isMonsoon ? 0.64 : 0.56, isAcid ? 0.94 : isMonsoon ? 0.82 : 0.33);
       } else if (phenomenon === "autumn-leaves") {
         const spin = this.elapsedSeconds * p.spinSpeed * 1.15 + p.phase;
         const pitchScale = 0.34 + 0.66 * Math.abs(Math.cos(spin * 0.78));
         const alpha = clamp(u.phenomenonOpacity * p.opacity * 0.96, 0.06, 0.95);
         const rPx = p.sizePx * 1.18 * fxProfile.particleSizeScale;
         const tone = k % 3;
-        const rA = tone === 0 ? 0.92 : tone === 1 ? 0.98 : 0.98;
-        const gA = tone === 0 ? 0.24 : tone === 1 ? 0.46 : 0.72;
-        const bA = tone === 0 ? 0.14 : tone === 1 ? 0.12 : 0.18;
-        const rB = tone === 0 ? 0.58 : tone === 1 ? 0.74 : 0.82;
-        const gB = tone === 0 ? 0.12 : tone === 1 ? 0.22 : 0.4;
-        const bB = tone === 0 ? 0.08 : tone === 1 ? 0.08 : 0.1;
+        const nightDim = isNight ? 0.68 : 1;
+        const rA = (tone === 0 ? 0.92 : tone === 1 ? 0.98 : 0.98) * nightDim;
+        const gA = (tone === 0 ? 0.24 : tone === 1 ? 0.46 : 0.72) * nightDim;
+        const bA = (tone === 0 ? 0.14 : tone === 1 ? 0.12 : 0.18) * (isNight ? 1.25 : 1);
+        const rB = (tone === 0 ? 0.58 : tone === 1 ? 0.74 : 0.82) * nightDim;
+        const gB = (tone === 0 ? 0.12 : tone === 1 ? 0.22 : 0.4) * nightDim;
+        const bB = (tone === 0 ? 0.08 : tone === 1 ? 0.08 : 0.1) * (isNight ? 1.2 : 1);
         this.pushSpriteInstance(p.x + this.parallaxX * 0.018, p.y + this.parallaxY * 0.014, rPx, rPx * pitchScale, spin * 0.75, SPRITE_CELL.AUTUMN_LEAF, 0, 0, rA, gA, bA, alpha, rB, gB, bB);
       } else if (phenomenon === "hail") {
         const alpha = clamp(u.phenomenonOpacity * p.opacity * 1.05, 0.14, 0.96);
@@ -5638,6 +6642,25 @@ class AtmosphereEngine {
   }
 }
 var engines = new WeakMap;
+var fireworkBurstListener = null;
+var bolideStreakListener = null;
+function setAtmosphereFireworkListener(listener) {
+  fireworkBurstListener = listener;
+}
+function setAtmosphereBolideListener(listener) {
+  bolideStreakListener = listener;
+}
+function triggerAtmosphereFirework(normX, normY) {
+  for (const engine of activeEngines) {
+    engine.triggerFirework(normX, normY);
+    break;
+  }
+}
+function setAtmospherePointer(x01, y01, active = true) {
+  for (const engine of activeEngines) {
+    engine.setPointerNormalized(x01, y01, active);
+  }
+}
 function updateAtmosphereEngine(root, kind, options) {
   let engine = engines.get(root);
   if (!options.visible) {
@@ -5675,9 +6698,17 @@ function destroyAtmosphereEngine(root) {
 }
 
 // src/presets.ts
+var WEATHER_PRESET_CATEGORIES = [
+  { id: "festivals", label: "Festivals & Districts" },
+  { id: "weather", label: "Weather" },
+  { id: "interiors", label: "Cozy Interiors" },
+  { id: "fantasy", label: "Fantasy & Arcane" },
+  { id: "scifi", label: "Sci-Fi & Cyberpunk" }
+];
 var WEATHER_SCENE_PRESETS = [
   {
     id: "clear-day",
+    category: "weather",
     label: "Clear day",
     shortLabel: "Day",
     description: "Bright open skies with a soft daylight bloom.",
@@ -5693,6 +6724,7 @@ var WEATHER_SCENE_PRESETS = [
   },
   {
     id: "overcast",
+    category: "weather",
     label: "Overcast",
     shortLabel: "Overcast",
     description: "Muted daylight under a heavy cloud ceiling.",
@@ -5708,6 +6740,7 @@ var WEATHER_SCENE_PRESETS = [
   },
   {
     id: "rain",
+    category: "weather",
     label: "Rain",
     shortLabel: "Rain",
     description: "Steady angled rain with a low mist at the base of the scene.",
@@ -5723,6 +6756,7 @@ var WEATHER_SCENE_PRESETS = [
   },
   {
     id: "storm",
+    category: "weather",
     label: "Storm",
     shortLabel: "Storm",
     description: "Dark thunderheads, hard rain, and intermittent flashes.",
@@ -5738,6 +6772,7 @@ var WEATHER_SCENE_PRESETS = [
   },
   {
     id: "snow",
+    category: "weather",
     label: "Snow",
     shortLabel: "Snow",
     description: "Layered snowfall with a cold, luminous atmosphere.",
@@ -5753,6 +6788,7 @@ var WEATHER_SCENE_PRESETS = [
   },
   {
     id: "fog",
+    category: "weather",
     label: "Fog",
     shortLabel: "Fog",
     description: "Low fog pooling through the lower scene.",
@@ -5768,6 +6804,7 @@ var WEATHER_SCENE_PRESETS = [
   },
   {
     id: "clear-night",
+    category: "weather",
     label: "Clear night",
     shortLabel: "Night",
     description: "Clean night air with a cool moonlit palette.",
@@ -5782,75 +6819,8 @@ var WEATHER_SCENE_PRESETS = [
     }
   },
   {
-    id: "aurora-night",
-    label: "Aurora night",
-    shortLabel: "Aurora",
-    description: "Polar ribbons dancing across a crisp starlit sky.",
-    state: {
-      time: "11:12 PM",
-      condition: "clear",
-      summary: "Aurora ribbons overhead",
-      temperature: "26F",
-      wind: "still polar air",
-      palette: "night",
-      intensity: 0.72,
-      exposure: "outdoor",
-      phenomenon: "aurora"
-    }
-  },
-  {
-    id: "cozy-indoors",
-    label: "Indoor rain",
-    shortLabel: "Indoors",
-    description: "Warm interior shelter with rain streaking down the windowpane.",
-    state: {
-      time: "9:24 PM",
-      condition: "rain",
-      summary: "Rain against the windowpane",
-      temperature: "59F",
-      wind: "muffled gusts",
-      palette: "night",
-      intensity: 0.76,
-      exposure: "indoor",
-      phenomenon: "none"
-    }
-  },
-  {
-    id: "sakura-breeze",
-    label: "Blossom drift",
-    shortLabel: "Blossoms",
-    description: "Spring petals riding a warm afternoon breeze.",
-    state: {
-      time: "3:40 PM",
-      condition: "clear",
-      summary: "Petals drifting on the breeze",
-      temperature: "69F",
-      wind: "breezy",
-      palette: "day",
-      intensity: 0.62,
-      exposure: "outdoor",
-      phenomenon: "blossoms"
-    }
-  },
-  {
-    id: "ember-dusk",
-    label: "Ember dusk",
-    shortLabel: "Embers",
-    description: "Glowing cinders rising into a dramatic twilight sky.",
-    state: {
-      time: "7:35 PM",
-      condition: "cloudy",
-      summary: "Cinders rising through dusk",
-      temperature: "66F",
-      wind: "warm updraft",
-      palette: "dusk",
-      intensity: 0.78,
-      exposure: "outdoor",
-      phenomenon: "embers"
-    }
-  },
-  {
     id: "autumn-leaves",
+    category: "weather",
     label: "Autumn drift",
     shortLabel: "Autumn",
     description: "Crisp crimson and gold maple leaves tumbling in an afternoon breeze.",
@@ -5868,6 +6838,7 @@ var WEATHER_SCENE_PRESETS = [
   },
   {
     id: "meteor-night",
+    category: "weather",
     label: "Meteor shower",
     shortLabel: "Meteors",
     description: "Shooting stars streaking brightly across a clear midnight sky.",
@@ -5884,7 +6855,353 @@ var WEATHER_SCENE_PRESETS = [
     }
   },
   {
+    id: "underwater-reef",
+    category: "weather",
+    label: "Underwater",
+    shortLabel: "Underwater",
+    description: "Sunlit turquoise caustics by day; deep bioluminescent plankton at night.",
+    state: {
+      time: "12:30 PM",
+      condition: "clear",
+      summary: "Sunlit underwater currents",
+      temperature: "64F",
+      wind: "gentle current",
+      palette: "day",
+      intensity: 0.66,
+      exposure: "underwater",
+      phenomenon: "none"
+    }
+  },
+  {
+    id: "diamond-winter",
+    category: "weather",
+    label: "Diamond dust",
+    shortLabel: "Ice Glint",
+    description: "Freezing air filled with sparkling prismatic ice crystals.",
+    state: {
+      time: "8:10 AM",
+      condition: "clear",
+      summary: "Sparkling diamond dust in crisp winter air",
+      temperature: "14F",
+      wind: "still",
+      palette: "snow",
+      intensity: 0.74,
+      exposure: "outdoor",
+      phenomenon: "diamond-dust",
+      phenomena: ["diamond-dust", "god-rays"],
+      biome: "alpine"
+    }
+  },
+  {
+    id: "wildfire-dusk",
+    category: "weather",
+    label: "Wildfire haze",
+    shortLabel: "Wildfire",
+    description: "Heavy amber smoke veil, smoldering horizon glow, and drifting cinders.",
+    state: {
+      time: "7:20 PM",
+      condition: "fog",
+      summary: "Amber wildfire smoke drifting overhead",
+      temperature: "84F",
+      wind: "warm dry gusts",
+      palette: "dusk",
+      intensity: 0.82,
+      exposure: "outdoor",
+      phenomenon: "wildfire-haze",
+      phenomena: ["wildfire-haze", "embers"]
+    }
+  },
+  {
+    id: "lantern-festival",
+    category: "festivals",
+    label: "Lantern festival",
+    shortLabel: "Lanterns",
+    description: "Candlelit paper lanterns rising at night (or painted festival balloons by day) with warm garlands.",
+    state: {
+      time: "8:45 PM",
+      condition: "clear",
+      summary: "Paper lanterns rising above the festival plaza",
+      temperature: "66F",
+      wind: "light evening breeze",
+      palette: "festival",
+      intensity: 0.82,
+      exposure: "outdoor",
+      phenomenon: "sky-lanterns",
+      phenomena: ["sky-lanterns", "festival-lights"],
+      biome: "festival"
+    }
+  },
+  {
+    id: "fireworks-finale",
+    category: "festivals",
+    label: "Fireworks finale",
+    shortLabel: "Fireworks",
+    description: "Synchronized starburst fireworks illuminating the sky with stereo booms and warm festival lights.",
+    state: {
+      time: "9:30 PM",
+      condition: "clear",
+      summary: "Fireworks blooming across the festival sky",
+      temperature: "68F",
+      wind: "light breeze",
+      palette: "festival",
+      intensity: 0.88,
+      exposure: "outdoor",
+      phenomenon: "fireworks",
+      phenomena: ["fireworks", "festival-lights"],
+      biome: "festival"
+    }
+  },
+  {
+    id: "summer-matsuri",
+    category: "festivals",
+    label: "Summer matsuri",
+    shortLabel: "Matsuri",
+    description: "Festive string-light garlands, drifting lanterns, and distant fireworks over a lively night fair.",
+    state: {
+      time: "8:15 PM",
+      condition: "clear",
+      summary: "Warm lantern garlands over the summer matsuri",
+      temperature: "74F",
+      wind: "warm evening breeze",
+      palette: "festival",
+      intensity: 0.78,
+      exposure: "outdoor",
+      phenomenon: "festival-lights",
+      phenomena: ["festival-lights", "sky-lanterns", "fireworks"],
+      biome: "festival"
+    }
+  },
+  {
+    id: "entertainment-district",
+    category: "festivals",
+    label: "Entertainment district",
+    shortLabel: "Ent. Dist.",
+    description: "Era-neutral lively quarter: warm lamplight & lantern bokeh at dusk/night, breezy bustling promenade by day.",
+    state: {
+      time: "9:40 PM",
+      condition: "clear",
+      summary: "Warm lanterns and lively chatter along the entertainment district",
+      temperature: "64F",
+      wind: "light evening breeze",
+      palette: "festival",
+      intensity: 0.78,
+      exposure: "outdoor",
+      phenomenon: "festival-lights",
+      phenomena: ["festival-lights"],
+      biome: "entertainment"
+    }
+  },
+  {
+    id: "rainy-entertainment-district",
+    category: "festivals",
+    label: "Rainy lantern quarter",
+    shortLabel: "Rain Quarter",
+    description: "Warm hanging lanterns glowing through evening rain over wet cobblestones in a bustling district.",
+    state: {
+      time: "10:15 PM",
+      condition: "rain",
+      summary: "Lantern glow shimmering on rain-slicked district streets",
+      temperature: "58F",
+      wind: "steady breeze",
+      palette: "festival",
+      intensity: 0.8,
+      exposure: "outdoor",
+      phenomenon: "festival-lights",
+      phenomena: ["festival-lights"],
+      biome: "entertainment"
+    }
+  },
+  {
+    id: "carnival-parade",
+    category: "festivals",
+    label: "Carnival parade",
+    shortLabel: "Parade",
+    description: "Tumbling sunlit confetti, drifting festival balloons, and festive plaza buzz.",
+    state: {
+      time: "2:30 PM",
+      condition: "clear",
+      summary: "Confetti and streamers swirling over the daytime parade",
+      temperature: "75F",
+      wind: "breezy",
+      palette: "festival",
+      intensity: 0.76,
+      exposure: "outdoor",
+      phenomenon: "confetti",
+      phenomena: ["confetti", "sky-lanterns"],
+      biome: "festival"
+    }
+  },
+  {
+    id: "night-market",
+    category: "festivals",
+    label: "Night market",
+    shortLabel: "Market",
+    description: "Warm lantern-lit stalls, bustling bazaar chatter, and rising steam/bokeh glow.",
+    state: {
+      time: "7:50 PM",
+      condition: "clear",
+      summary: "Lantern garlands glowing over the bustling night market",
+      temperature: "67F",
+      wind: "light breeze",
+      palette: "festival",
+      intensity: 0.72,
+      exposure: "sheltered",
+      phenomenon: "festival-lights",
+      phenomena: ["festival-lights"],
+      biome: "market"
+    }
+  },
+  {
+    id: "cozy-indoors",
+    category: "interiors",
+    label: "Indoor rain",
+    shortLabel: "Indoors",
+    description: "Warm interior shelter with rain streaking down the windowpane.",
+    state: {
+      time: "9:24 PM",
+      condition: "rain",
+      summary: "Rain against the windowpane",
+      temperature: "59F",
+      wind: "muffled gusts",
+      palette: "night",
+      intensity: 0.76,
+      exposure: "indoor",
+      phenomenon: "none"
+    }
+  },
+  {
+    id: "evening-tavern",
+    category: "interiors",
+    label: "Evening tavern",
+    shortLabel: "Tavern",
+    description: "Crackling hearth, warm indoor chatter, and muffled rain tapping the tavern glass.",
+    state: {
+      time: "9:05 PM",
+      condition: "rain",
+      summary: "Warm tavern hearth while rain taps the panes",
+      temperature: "52F",
+      wind: "muffled gusts",
+      palette: "night",
+      intensity: 0.68,
+      exposure: "indoor",
+      phenomenon: "none",
+      biome: "tavern"
+    }
+  },
+  {
+    id: "morning-cafe",
+    category: "interiors",
+    label: "Sunlit cafe",
+    shortLabel: "Cafe",
+    description: "Golden morning sunbeams, floating window dust motes, and gentle daytime cafe murmur.",
+    state: {
+      time: "9:15 AM",
+      condition: "clear",
+      summary: "Morning sunlight streaming across the quiet cafe",
+      temperature: "68F",
+      wind: "light breeze",
+      palette: "golden-hour",
+      intensity: 0.56,
+      exposure: "indoor",
+      phenomenon: "god-rays",
+      phenomena: ["god-rays"],
+      biome: "tavern"
+    }
+  },
+  {
+    id: "frosted-cabin",
+    category: "interiors",
+    label: "Frosted cabin",
+    shortLabel: "Frost Cabin",
+    description: "Crystalline frost edging the windowpanes while snow falls outside a warm hearth.",
+    state: {
+      time: "8:30 PM",
+      condition: "snow",
+      summary: "Frost rimming the cabin windows beside a crackling hearth",
+      temperature: "22F",
+      wind: "cold mountain wind",
+      palette: "night",
+      intensity: 0.78,
+      exposure: "indoor",
+      phenomenon: "none",
+      biome: "cozy-interior"
+    }
+  },
+  {
+    id: "rainy-train",
+    category: "interiors",
+    label: "Rainy train",
+    shortLabel: "Vehicle",
+    description: "Rain and passing night-time streetlamp bokeh streaking horizontally across a moving cabin window.",
+    state: {
+      time: "6:40 PM",
+      condition: "rain",
+      summary: "Rain streaking past the cabin window",
+      temperature: "55F",
+      wind: "rushing crosswind",
+      palette: "dusk",
+      intensity: 0.78,
+      exposure: "vehicle",
+      phenomenon: "none"
+    }
+  },
+  {
+    id: "aurora-night",
+    category: "fantasy",
+    label: "Aurora night",
+    shortLabel: "Aurora",
+    description: "Polar ribbons dancing across a crisp starlit sky (shifts to nacreous pearl in polar day).",
+    state: {
+      time: "11:12 PM",
+      condition: "clear",
+      summary: "Aurora ribbons overhead",
+      temperature: "26F",
+      wind: "still polar air",
+      palette: "night",
+      intensity: 0.72,
+      exposure: "outdoor",
+      phenomenon: "aurora"
+    }
+  },
+  {
+    id: "sakura-breeze",
+    category: "fantasy",
+    label: "Blossom drift",
+    shortLabel: "Blossoms",
+    description: "Spring petals riding a warm afternoon breeze.",
+    state: {
+      time: "3:40 PM",
+      condition: "clear",
+      summary: "Petals drifting on the breeze",
+      temperature: "69F",
+      wind: "breezy",
+      palette: "day",
+      intensity: 0.62,
+      exposure: "outdoor",
+      phenomenon: "blossoms"
+    }
+  },
+  {
+    id: "ember-dusk",
+    category: "fantasy",
+    label: "Ember dusk",
+    shortLabel: "Embers",
+    description: "Glowing cinders rising into a dramatic twilight sky.",
+    state: {
+      time: "7:35 PM",
+      condition: "cloudy",
+      summary: "Cinders rising through dusk",
+      temperature: "66F",
+      wind: "warm updraft",
+      palette: "dusk",
+      intensity: 0.78,
+      exposure: "outdoor",
+      phenomenon: "embers"
+    }
+  },
+  {
     id: "blood-moon",
+    category: "fantasy",
     label: "Blood moon",
     shortLabel: "Blood Moon",
     description: "An eerie crimson lunar eclipse bathing the night in scarlet mist.",
@@ -5901,62 +7218,224 @@ var WEATHER_SCENE_PRESETS = [
     }
   },
   {
-    id: "underwater-reef",
-    label: "Underwater",
-    shortLabel: "Underwater",
-    description: "Shimmering ocean caustics and rising air bubbles beneath the surface.",
+    id: "arcane-sanctum",
+    category: "fantasy",
+    label: "Arcane aether",
+    shortLabel: "Arcane",
+    description: "Luminous rising runic motes and ethereal prismatic light inside an echoing sanctum.",
     state: {
-      time: "12:30 PM",
+      time: "10:20 PM",
       condition: "clear",
-      summary: "Sunlit underwater currents",
-      temperature: "64F",
-      wind: "gentle current",
-      palette: "day",
-      intensity: 0.66,
-      exposure: "underwater",
-      phenomenon: "none"
+      summary: "Arcane aether motes rising through ethereal twilight",
+      temperature: "58F",
+      wind: "still",
+      palette: "ethereal",
+      intensity: 0.78,
+      exposure: "outdoor",
+      phenomenon: "arcane-aether",
+      phenomena: ["arcane-aether", "god-rays"],
+      biome: "cathedral"
     }
   },
   {
-    id: "rainy-train",
-    label: "Rainy train",
-    shortLabel: "Vehicle",
-    description: "Rain streaking horizontally across a moving cabin window at dusk.",
+    id: "enchanted-spores",
+    category: "fantasy",
+    label: "Glowing spores",
+    shortLabel: "Spores",
+    description: "Bioluminescent fungal spores drifting through an enchanted woodland canopy.",
     state: {
-      time: "6:40 PM",
-      condition: "rain",
-      summary: "Rain streaking past the cabin window",
-      temperature: "55F",
-      wind: "rushing crosswind",
-      palette: "dusk",
+      time: "9:40 PM",
+      condition: "fog",
+      summary: "Bioluminescent spores floating beneath the canopy",
+      temperature: "60F",
+      wind: "still",
+      palette: "ethereal",
+      intensity: 0.76,
+      exposure: "canopy",
+      phenomenon: "spores",
+      phenomena: ["spores", "fireflies"],
+      biome: "forest"
+    }
+  },
+  {
+    id: "will-o-wisp-marsh",
+    category: "fantasy",
+    label: "Will-o'-wisp marsh",
+    shortLabel: "Wisps",
+    description: "Spectral teal and violet wisps drifting over misty nocturnal wetlands.",
+    state: {
+      time: "11:05 PM",
+      condition: "fog",
+      summary: "Ghostly wisps hovering above the misty marsh",
+      temperature: "57F",
+      wind: "still",
+      palette: "twilight",
       intensity: 0.78,
-      exposure: "vehicle",
-      phenomenon: "none"
+      exposure: "outdoor",
+      phenomenon: "will-o-wisps",
+      phenomena: ["will-o-wisps"],
+      biome: "swamp"
+    }
+  },
+  {
+    id: "sunlit-canopy",
+    category: "fantasy",
+    label: "Sunlit canopy",
+    shortLabel: "Canopy",
+    description: "Dappled komorebi sunlight shafts, swaying leaf bokeh, and drifting golden pollen.",
+    state: {
+      time: "2:15 PM",
+      condition: "clear",
+      summary: "Dappled sunlight filtering through the forest canopy",
+      temperature: "73F",
+      wind: "gentle breeze",
+      palette: "golden-hour",
+      intensity: 0.68,
+      exposure: "canopy",
+      phenomenon: "leaf-canopy",
+      phenomena: ["leaf-canopy", "pollen", "god-rays"],
+      biome: "forest"
+    }
+  },
+  {
+    id: "orbital-starship",
+    category: "scifi",
+    label: "Orbital starship",
+    shortLabel: "Starship",
+    description: "Starfield parallax and deep nebula through the viewport over a soothing warp-core hull hum.",
+    state: {
+      time: "11:00 PM",
+      condition: "clear",
+      summary: "Deep space and nebula drifting past the starship viewport",
+      temperature: "68F",
+      wind: "still",
+      palette: "night",
+      intensity: 0.76,
+      exposure: "space",
+      phenomenon: "cosmic-nebula",
+      phenomena: ["cosmic-nebula"],
+      biome: "starship"
+    }
+  },
+  {
+    id: "cosmic-nebula",
+    category: "scifi",
+    label: "Cosmic nebula",
+    shortLabel: "Nebula",
+    description: "Open alien sky painted with glowing magenta-teal nebula bands and shooting stars.",
+    state: {
+      time: "10:45 PM",
+      condition: "clear",
+      summary: "Luminous cosmic nebula stretching across the night sky",
+      temperature: "52F",
+      wind: "light night wind",
+      palette: "twilight",
+      intensity: 0.84,
+      exposure: "outdoor",
+      phenomenon: "cosmic-nebula",
+      phenomena: ["cosmic-nebula", "meteor-shower"]
+    }
+  },
+  {
+    id: "neon-district",
+    category: "scifi",
+    label: "Neon cityscape",
+    shortLabel: "Neon City",
+    description: "Sweeping spotlights and electric magenta-cyan neon haze over a bustling futuristic metropolis.",
+    state: {
+      time: "10:40 PM",
+      condition: "clear",
+      summary: "Neon spotlights and electric haze over the night city",
+      temperature: "64F",
+      wind: "light city drift",
+      palette: "neon",
+      intensity: 0.82,
+      exposure: "outdoor",
+      phenomenon: "neon-haze",
+      phenomena: ["neon-haze"],
+      biome: "urban"
+    }
+  },
+  {
+    id: "rainy-neon-alley",
+    category: "scifi",
+    label: "Rainy neon street",
+    shortLabel: "Neon Rain",
+    description: "Steady rain reflecting cyan & magenta neon haze across slick urban pavement.",
+    state: {
+      time: "11:15 PM",
+      condition: "rain",
+      summary: "Rain shimmering in magenta and cyan neon glow",
+      temperature: "58F",
+      wind: "steady breeze",
+      palette: "neon",
+      intensity: 0.84,
+      exposure: "outdoor",
+      phenomenon: "neon-haze",
+      phenomena: ["neon-haze"],
+      biome: "urban"
+    }
+  },
+  {
+    id: "acid-rain-city",
+    category: "scifi",
+    label: "Cyberpunk drizzle",
+    shortLabel: "Cyber Rain",
+    description: "Iridescent emerald-cyan acid drizzle, neon haze, and brooding industrial hum.",
+    state: {
+      time: "11:30 PM",
+      condition: "rain",
+      summary: "Iridescent acid drizzle falling through neon industrial smog",
+      temperature: "61F",
+      wind: "steady gusts",
+      palette: "neon",
+      intensity: 0.84,
+      exposure: "outdoor",
+      phenomenon: "acid-rain",
+      phenomena: ["acid-rain", "neon-haze"],
+      biome: "industrial"
     }
   }
 ];
 function getWeatherScenePreset(presetId) {
   return WEATHER_SCENE_PRESETS.find((preset) => preset.id === presetId) ?? null;
 }
-function buildPresetWeatherState(presetId, currentState) {
+function buildPresetWeatherState(presetId, currentState, diurnalOverride, latitude) {
   const preset = getWeatherScenePreset(presetId);
   if (!preset)
     return null;
   const baseState = currentState ?? makeDefaultWeatherState();
   const fallbackDate = isRealCalendarDate(baseState.date) ? baseState.date : formatDate(new Date);
+  const resolvedPhenomena = preset.state.phenomena ?? (preset.state.phenomenon && preset.state.phenomenon !== "none" ? [preset.state.phenomenon] : []);
+  let time = preset.state.time;
+  let palette = preset.state.palette;
+  if (diurnalOverride) {
+    time = timeForDiurnalPhase(diurnalOverride, fallbackDate, latitude);
+    if (isTimePhasePalette(palette)) {
+      palette = diurnalOverride;
+    }
+  }
   return {
     location: baseState.location,
     date: fallbackDate,
     exposure: preset.state.exposure ?? "outdoor",
-    phenomenon: preset.state.phenomenon ?? "none",
+    phenomenon: resolvedPhenomena[0] ?? "none",
+    phenomena: resolvedPhenomena,
+    biome: preset.state.biome ?? "auto",
     ...preset.state,
+    time,
+    palette,
     source: "manual"
   };
 }
 function matchWeatherScenePreset(state) {
   if (!state)
     return null;
-  const match = WEATHER_SCENE_PRESETS.find((preset) => preset.state.condition === state.condition && preset.state.palette === state.palette && preset.state.time === state.time && preset.state.summary === state.summary && preset.state.temperature === state.temperature && preset.state.wind === state.wind && (preset.state.exposure ?? "outdoor") === (state.exposure ?? "outdoor") && (preset.state.phenomenon ?? "none") === (state.phenomenon ?? "none") && Math.abs(preset.state.intensity - state.intensity) < 0.001);
+  const statePhenomena = getActivePhenomena(state);
+  const match = WEATHER_SCENE_PRESETS.find((preset) => {
+    const presetPhenomena = preset.state.phenomena ?? (preset.state.phenomenon && preset.state.phenomenon !== "none" ? [preset.state.phenomenon] : []);
+    return preset.state.condition === state.condition && preset.state.palette === state.palette && preset.state.time === state.time && preset.state.summary === state.summary && preset.state.temperature === state.temperature && preset.state.wind === state.wind && (preset.state.exposure ?? "outdoor") === (state.exposure ?? "outdoor") && presetPhenomena.join(",") === statePhenomena.join(",") && Math.abs(preset.state.intensity - state.intensity) < 0.001;
+  });
   return match?.id ?? null;
 }
 
@@ -5992,6 +7471,8 @@ function clampMobileHudPosition(position, viewport, padding = 12) {
 // src/scene-tokens.ts
 function resolveSceneTokens(state, intensity) {
   const baseIntensity = clamp(Number.isFinite(intensity) ? intensity : 0, 0, 1.5);
+  const diurnal = resolveDiurnalState(state.palette, state.date, state.time);
+  const isDarkPhase = diurnal.night >= 0.55 || state.palette === "night" || state.palette === "noir";
   const paletteMap = {
     dawn: {
       start: "#20385f",
@@ -6048,16 +7529,85 @@ function resolveSceneTokens(state, intensity) {
       glow: "rgba(255, 252, 244, 0.66)",
       beam: "rgba(242, 245, 255, 0.32)",
       horizon: "rgba(229, 238, 248, 0.4)"
+    },
+    festival: diurnal.daylight > 0.62 ? {
+      start: "#385b96",
+      mid: "#7c94bf",
+      end: "#f5c58c",
+      glow: "rgba(255, 220, 148, 0.82)",
+      beam: "rgba(255, 224, 168, 0.48)",
+      horizon: "rgba(248, 184, 114, 0.42)"
+    } : {
+      start: "#120a24",
+      mid: "#2b163b",
+      end: "#6b2b34",
+      glow: "rgba(255, 174, 86, 0.78)",
+      beam: "rgba(255, 196, 118, 0.32)",
+      horizon: "rgba(242, 122, 64, 0.46)"
+    },
+    neon: diurnal.daylight > 0.68 ? {
+      start: "#2f4e74",
+      mid: "#5d7ba6",
+      end: "#c6d4ea",
+      glow: "rgba(182, 234, 255, 0.56)",
+      beam: "rgba(218, 236, 255, 0.34)",
+      horizon: "rgba(164, 206, 238, 0.32)"
+    } : {
+      start: "#07071a",
+      mid: "#17113a",
+      end: "#2d144a",
+      glow: "rgba(255, 68, 198, 0.64)",
+      beam: "rgba(56, 232, 255, 0.38)",
+      horizon: "rgba(224, 56, 178, 0.44)"
+    },
+    "golden-hour": {
+      start: "#2b3b64",
+      mid: "#9e645c",
+      end: "#ffbb6e",
+      glow: "rgba(255, 206, 118, 0.88)",
+      beam: "rgba(255, 214, 142, 0.56)",
+      horizon: "rgba(255, 168, 92, 0.52)"
+    },
+    twilight: {
+      start: "#0d1233",
+      mid: "#302863",
+      end: "#7d4f82",
+      glow: "rgba(188, 144, 245, 0.62)",
+      beam: "rgba(164, 148, 238, 0.32)",
+      horizon: "rgba(186, 108, 148, 0.42)"
+    },
+    ethereal: diurnal.daylight > 0.65 ? {
+      start: "#2c5f76",
+      mid: "#6da9b8",
+      end: "#d8e6f5",
+      glow: "rgba(176, 250, 238, 0.72)",
+      beam: "rgba(214, 232, 255, 0.44)",
+      horizon: "rgba(174, 224, 238, 0.38)"
+    } : {
+      start: "#0a1228",
+      mid: "#1b284d",
+      end: "#3b2c66",
+      glow: "rgba(128, 238, 224, 0.62)",
+      beam: "rgba(174, 152, 255, 0.36)",
+      horizon: "rgba(96, 196, 212, 0.36)"
+    },
+    noir: {
+      start: "#080b10",
+      mid: "#181f28",
+      end: "#343e4c",
+      glow: "rgba(196, 208, 224, 0.36)",
+      beam: "rgba(176, 190, 210, 0.22)",
+      horizon: "rgba(110, 124, 142, 0.3)"
     }
   };
-  const basePalette = paletteMap[state.palette];
-  const palette = state.condition === "storm" ? paletteMap.storm : state.condition === "rain" ? {
-    start: state.palette === "night" ? "#050d17" : "#0c1928",
-    mid: state.palette === "night" ? "#101f32" : "#21364e",
-    end: state.palette === "night" ? "#1e3046" : "#3f556c",
-    glow: state.palette === "night" ? "rgba(128, 162, 208, 0.16)" : "rgba(162, 194, 228, 0.2)",
+  const basePalette = paletteMap[state.palette] ?? paletteMap.day;
+  const palette = state.condition === "storm" ? paletteMap.storm : state.condition === "rain" && state.palette !== "neon" && state.palette !== "festival" && state.palette !== "noir" ? {
+    start: isDarkPhase ? "#050d17" : "#0c1928",
+    mid: isDarkPhase ? "#101f32" : "#21364e",
+    end: isDarkPhase ? "#1e3046" : "#3f556c",
+    glow: isDarkPhase ? "rgba(128, 162, 208, 0.16)" : "rgba(162, 194, 228, 0.2)",
     beam: "rgba(125, 155, 188, 0.1)",
-    horizon: state.palette === "night" ? "rgba(54, 76, 104, 0.18)" : "rgba(96, 122, 150, 0.2)"
+    horizon: isDarkPhase ? "rgba(54, 76, 104, 0.18)" : "rgba(96, 122, 150, 0.2)"
   } : state.condition === "cloudy" && (state.palette === "dawn" || state.palette === "dusk") ? {
     ...basePalette,
     end: state.palette === "dawn" ? "#9baec3" : "#7f90a6",
@@ -6089,7 +7639,9 @@ function resolveSceneTokens(state, intensity) {
   };
   const lunar = resolveLunarPhase(state.date, state.time);
   const exposure = state.exposure ?? "outdoor";
-  const phenomenon = state.phenomenon ?? "none";
+  const activePhenomena = getActivePhenomena(state);
+  const hasAnyPhenomenon = activePhenomena.length > 0;
+  const has = (p) => hasPhenomenon(state, p);
   switch (state.condition) {
     case "cloudy":
       values.skyOpacity = 0.14;
@@ -6099,13 +7651,13 @@ function resolveSceneTokens(state, intensity) {
       values.horizonOpacity = 0.1;
       values.mistOpacity = 0.06;
       values.moteOpacity = 0.02;
-      if (state.palette === "night") {
+      if (isDarkPhase) {
         values.moonlightOpacity = 0.09;
       }
-      cloudCore = state.palette === "night" ? "rgba(88, 104, 128, 0.42)" : "rgba(205, 216, 231, 0.34)";
-      cloudEdge = state.palette === "night" ? "rgba(148, 168, 196, 0.14)" : "rgba(238, 244, 255, 0.12)";
-      fogColor = state.palette === "night" ? "rgba(44, 58, 78, 0.22)" : "rgba(210, 223, 239, 0.18)";
-      mistColor = state.palette === "night" ? "rgba(54, 70, 92, 0.22)" : "rgba(217, 227, 239, 0.2)";
+      cloudCore = isDarkPhase ? "rgba(88, 104, 128, 0.42)" : "rgba(205, 216, 231, 0.34)";
+      cloudEdge = isDarkPhase ? "rgba(148, 168, 196, 0.14)" : "rgba(238, 244, 255, 0.12)";
+      fogColor = isDarkPhase ? "rgba(44, 58, 78, 0.22)" : "rgba(210, 223, 239, 0.18)";
+      mistColor = isDarkPhase ? "rgba(54, 70, 92, 0.22)" : "rgba(217, 227, 239, 0.2)";
       break;
     case "rain":
       values.skyOpacity = 0.2;
@@ -6117,10 +7669,10 @@ function resolveSceneTokens(state, intensity) {
       values.fogOpacity = 0.1;
       values.rainOpacity = 0.82;
       values.moteOpacity = 0;
-      cloudCore = state.palette === "night" ? "rgba(52, 68, 88, 0.56)" : "rgba(87, 106, 128, 0.48)";
-      cloudEdge = state.palette === "night" ? "rgba(112, 134, 162, 0.14)" : "rgba(158, 178, 201, 0.12)";
-      fogColor = state.palette === "night" ? "rgba(38, 52, 70, 0.22)" : "rgba(104, 122, 144, 0.2)";
-      mistColor = state.palette === "night" ? "rgba(48, 64, 84, 0.22)" : "rgba(118, 136, 156, 0.22)";
+      cloudCore = isDarkPhase ? "rgba(52, 68, 88, 0.56)" : "rgba(87, 106, 128, 0.48)";
+      cloudEdge = isDarkPhase ? "rgba(112, 134, 162, 0.14)" : "rgba(158, 178, 201, 0.12)";
+      fogColor = isDarkPhase ? "rgba(38, 52, 70, 0.22)" : "rgba(104, 122, 144, 0.2)";
+      mistColor = isDarkPhase ? "rgba(48, 64, 84, 0.22)" : "rgba(118, 136, 156, 0.22)";
       break;
     case "storm":
       values.skyOpacity = 0.24;
@@ -6148,10 +7700,10 @@ function resolveSceneTokens(state, intensity) {
       values.fogOpacity = 0.08;
       values.snowOpacity = 0.84;
       values.moteOpacity = 0.02;
-      cloudCore = state.palette === "night" ? "rgba(96, 114, 138, 0.38)" : "rgba(232, 238, 247, 0.34)";
-      cloudEdge = state.palette === "night" ? "rgba(164, 184, 210, 0.16)" : "rgba(255, 255, 255, 0.14)";
-      fogColor = state.palette === "night" ? "rgba(48, 64, 86, 0.22)" : "rgba(230, 236, 245, 0.22)";
-      mistColor = state.palette === "night" ? "rgba(58, 76, 98, 0.22)" : "rgba(225, 233, 242, 0.22)";
+      cloudCore = isDarkPhase ? "rgba(96, 114, 138, 0.38)" : "rgba(232, 238, 247, 0.34)";
+      cloudEdge = isDarkPhase ? "rgba(164, 184, 210, 0.16)" : "rgba(255, 255, 255, 0.14)";
+      fogColor = isDarkPhase ? "rgba(48, 64, 86, 0.22)" : "rgba(230, 236, 245, 0.22)";
+      mistColor = isDarkPhase ? "rgba(58, 76, 98, 0.22)" : "rgba(225, 233, 242, 0.22)";
       break;
     case "fog":
       values.skyOpacity = 0.12;
@@ -6162,14 +7714,14 @@ function resolveSceneTokens(state, intensity) {
       values.mistOpacity = 0.38;
       values.fogOpacity = 0.68;
       values.moteOpacity = 0.01;
-      cloudCore = state.palette === "night" ? "rgba(76, 92, 112, 0.34)" : "rgba(186, 198, 207, 0.28)";
-      cloudEdge = state.palette === "night" ? "rgba(136, 154, 176, 0.12)" : "rgba(232, 239, 244, 0.1)";
-      fogColor = state.palette === "night" ? "rgba(52, 66, 84, 0.28)" : "rgba(223, 230, 236, 0.26)";
-      mistColor = state.palette === "night" ? "rgba(62, 76, 94, 0.28)" : "rgba(217, 224, 231, 0.28)";
+      cloudCore = isDarkPhase ? "rgba(76, 92, 112, 0.34)" : "rgba(186, 198, 207, 0.28)";
+      cloudEdge = isDarkPhase ? "rgba(136, 154, 176, 0.12)" : "rgba(232, 239, 244, 0.1)";
+      fogColor = isDarkPhase ? "rgba(52, 66, 84, 0.28)" : "rgba(223, 230, 236, 0.26)";
+      mistColor = isDarkPhase ? "rgba(62, 76, 94, 0.28)" : "rgba(217, 224, 231, 0.28)";
       break;
     case "clear":
     default:
-      if (state.palette === "night") {
+      if (isDarkPhase) {
         values.skyOpacity = 0.13;
         values.glowOpacity = 0.08;
         values.beamOpacity = 0.03;
@@ -6177,53 +7729,113 @@ function resolveSceneTokens(state, intensity) {
         values.moteOpacity = 0;
         values.starOpacity = Number((0.72 - lunar.illumination * 0.08).toFixed(3));
         values.moonlightOpacity = Number((0.45 + lunar.illumination * 0.08).toFixed(3));
+      } else if (state.palette === "twilight" || state.palette === "ethereal" || state.palette === "festival") {
+        values.skyOpacity = 0.16;
+        values.glowOpacity = 0.16;
+        values.horizonOpacity = 0.14;
+        if (diurnal.night > 0.25) {
+          values.starOpacity = Number((0.46 * diurnal.night).toFixed(3));
+          values.moonlightOpacity = Number((0.28 * diurnal.night).toFixed(3));
+        }
       }
       break;
   }
-  if (phenomenon === "aurora" && exposure !== "underground" && exposure !== "underwater") {
-    values.auroraOpacity = 0.56;
+  const openSky = exposure !== "underground" && exposure !== "underwater";
+  if (has("aurora") && openSky) {
+    values.auroraOpacity = Math.max(values.auroraOpacity, diurnal.daylight > 0.7 ? 0.24 : 0.56);
     values.glowOpacity = Math.max(values.glowOpacity, 0.16);
-  } else if (phenomenon === "sandstorm") {
+  }
+  if (has("sandstorm")) {
     values.fogOpacity = Math.max(values.fogOpacity, 0.46);
     values.mistOpacity = Math.max(values.mistOpacity, 0.34);
-    values.phenomenonOpacity = 0.78;
-    fogColor = "rgba(214, 168, 112, 0.32)";
-    mistColor = "rgba(204, 154, 98, 0.34)";
-  } else if (phenomenon === "eclipse" && exposure !== "underground" && exposure !== "underwater") {
+    values.phenomenonOpacity = Math.max(values.phenomenonOpacity, 0.78);
+    fogColor = isDarkPhase ? "rgba(128, 92, 54, 0.34)" : "rgba(214, 168, 112, 0.32)";
+    mistColor = isDarkPhase ? "rgba(116, 82, 46, 0.36)" : "rgba(204, 154, 98, 0.34)";
+  }
+  if (has("wildfire-haze")) {
+    values.fogOpacity = Math.max(values.fogOpacity, 0.52);
+    values.mistOpacity = Math.max(values.mistOpacity, 0.42);
+    values.horizonOpacity = Math.max(values.horizonOpacity, 0.36);
+    values.phenomenonOpacity = Math.max(values.phenomenonOpacity, 0.76);
+    fogColor = isDarkPhase ? "rgba(92, 46, 26, 0.36)" : "rgba(186, 116, 62, 0.34)";
+    mistColor = isDarkPhase ? "rgba(138, 62, 28, 0.38)" : "rgba(202, 128, 68, 0.34)";
+  }
+  if (has("eclipse") && openSky) {
     values.skyOpacity = Math.max(values.skyOpacity, 0.34);
     values.glowOpacity = Math.max(values.glowOpacity, 0.38);
     values.starOpacity = Math.max(values.starOpacity, 0.36);
-    values.phenomenonOpacity = 0.85;
-  } else if (phenomenon === "blood-moon" && exposure !== "underground" && exposure !== "underwater") {
+    values.phenomenonOpacity = Math.max(values.phenomenonOpacity, 0.85);
+  }
+  if (has("blood-moon") && openSky) {
     values.moonlightOpacity = Math.max(values.moonlightOpacity, 0.58);
     values.starOpacity = Math.max(values.starOpacity, 0.55);
-    values.phenomenonOpacity = 0.78;
-  } else if (phenomenon === "rainbow" && exposure !== "underground" && exposure !== "underwater") {
+    values.phenomenonOpacity = Math.max(values.phenomenonOpacity, 0.78);
+  }
+  if (has("rainbow") && openSky) {
     values.glowOpacity = Math.max(values.glowOpacity, 0.18);
-    values.phenomenonOpacity = 0.72;
-  } else if (phenomenon === "heat-haze" && exposure !== "underground" && exposure !== "underwater") {
+    values.phenomenonOpacity = Math.max(values.phenomenonOpacity, 0.72);
+  }
+  if (has("heat-haze") && openSky) {
     values.horizonOpacity = Math.max(values.horizonOpacity, 0.28);
     values.glowOpacity = Math.max(values.glowOpacity, 0.24);
-    values.phenomenonOpacity = 0.74;
-  } else if (phenomenon === "meteor-shower" && exposure !== "underground" && exposure !== "underwater") {
-    values.starOpacity = Math.max(values.starOpacity, state.palette === "night" ? 0.72 : 0.24);
-    values.phenomenonOpacity = 0.82;
-  } else if (phenomenon === "hail") {
+    values.phenomenonOpacity = Math.max(values.phenomenonOpacity, 0.74);
+  }
+  if (has("meteor-shower") && openSky) {
+    values.starOpacity = Math.max(values.starOpacity, isDarkPhase ? 0.72 : 0.24);
+    values.phenomenonOpacity = Math.max(values.phenomenonOpacity, 0.82);
+  }
+  if (has("hail")) {
     values.mistOpacity = Math.max(values.mistOpacity, 0.22);
     values.cloudOpacity = Math.max(values.cloudOpacity, 0.62);
-    values.phenomenonOpacity = 0.86;
-  } else if (phenomenon !== "none") {
-    values.phenomenonOpacity = 0.68;
+    values.phenomenonOpacity = Math.max(values.phenomenonOpacity, 0.86);
   }
-  if (exposure === "sheltered") {
-    values.rainOpacity *= 0.62;
-    values.snowOpacity *= 0.65;
-    values.skyOpacity *= 0.86;
-    values.beamOpacity *= 0.78;
-    values.phenomenonOpacity *= 0.8;
+  if (has("monsoon")) {
+    values.rainOpacity = Math.max(values.rainOpacity, 1.08);
+    values.mistOpacity = Math.max(values.mistOpacity, 0.34);
+    values.fogOpacity = Math.max(values.fogOpacity, 0.22);
+    values.cloudOpacity = Math.max(values.cloudOpacity, 0.84);
+    values.phenomenonOpacity = Math.max(values.phenomenonOpacity, 0.86);
+  }
+  if (has("acid-rain")) {
+    values.rainOpacity = Math.max(values.rainOpacity, 0.86);
+    values.mistOpacity = Math.max(values.mistOpacity, 0.26);
+    values.phenomenonOpacity = Math.max(values.phenomenonOpacity, 0.78);
+    mistColor = "rgba(86, 214, 152, 0.24)";
+  }
+  if (has("god-rays") && openSky) {
+    values.beamOpacity = Math.max(values.beamOpacity, isDarkPhase ? 0.34 : 0.56);
+    values.glowOpacity = Math.max(values.glowOpacity, isDarkPhase ? 0.16 : 0.24);
+    values.phenomenonOpacity = Math.max(values.phenomenonOpacity, 0.74);
+  }
+  if (has("cosmic-nebula") && openSky) {
+    values.skyOpacity = Math.max(values.skyOpacity, 0.24);
+    values.starOpacity = Math.max(values.starOpacity, 0.82);
+    values.phenomenonOpacity = Math.max(values.phenomenonOpacity, 0.85);
+  }
+  if (has("neon-haze")) {
+    values.horizonOpacity = Math.max(values.horizonOpacity, isDarkPhase ? 0.32 : 0.14);
+    values.mistOpacity = Math.max(values.mistOpacity, isDarkPhase ? 0.22 : 0.1);
+    values.phenomenonOpacity = Math.max(values.phenomenonOpacity, isDarkPhase ? 0.84 : 0.42);
+  }
+  if (has("fireworks") || has("sky-lanterns") || has("festival-lights") || has("confetti")) {
+    values.phenomenonOpacity = Math.max(values.phenomenonOpacity, 0.84);
+    if ((has("sky-lanterns") || has("festival-lights")) && !diurnal.daylight) {
+      values.horizonOpacity = Math.max(values.horizonOpacity, 0.22);
+    }
+  }
+  const hasNonAuroraPhenomenon = activePhenomena.some((p) => p !== "aurora");
+  if (hasNonAuroraPhenomenon && values.phenomenonOpacity < 0.01) {
+    values.phenomenonOpacity = 0.72;
+  }
+  if (exposure === "sheltered" || exposure === "canopy") {
+    values.rainOpacity *= exposure === "canopy" ? 0.48 : 0.62;
+    values.snowOpacity *= exposure === "canopy" ? 0.55 : 0.65;
+    values.skyOpacity *= exposure === "canopy" ? 0.74 : 0.86;
+    values.beamOpacity = exposure === "canopy" ? Math.max(values.beamOpacity * 1.18, isDarkPhase ? 0.16 : 0.34) : values.beamOpacity * 0.78;
+    values.phenomenonOpacity *= 0.85;
   } else if (exposure === "indoor" || exposure === "vehicle") {
-    const rainLike = state.condition === "rain" || state.condition === "storm" || phenomenon === "hail";
-    const frostLike = state.condition === "snow" || state.condition === "fog";
+    const rainLike = state.condition === "rain" || state.condition === "storm" || has("hail") || has("monsoon") || has("acid-rain");
+    const frostLike = state.condition === "snow" || state.condition === "fog" || has("diamond-dust");
     values.windowDropletOpacity = rainLike ? exposure === "vehicle" ? 0.78 : 0.68 : frostLike ? 0.28 : 0;
     values.rainOpacity *= exposure === "vehicle" ? 0.34 : 0.22;
     values.snowOpacity *= exposure === "vehicle" ? 0.36 : 0.26;
@@ -6235,7 +7847,8 @@ function resolveSceneTokens(state, intensity) {
     values.moonlightOpacity *= 0.62;
     values.flashOpacity *= 0.45;
     values.auroraOpacity *= 0.5;
-    values.phenomenonOpacity *= exposure === "vehicle" ? 0.44 : 0.32;
+    values.moteOpacity = exposure === "indoor" && diurnal.daylight > 0.45 ? Math.max(values.moteOpacity, 0.22) : values.moteOpacity;
+    values.phenomenonOpacity *= exposure === "vehicle" ? 0.48 : 0.36;
   } else if (exposure === "underground") {
     values.skyOpacity = 0.04;
     values.glowOpacity = 0.04;
@@ -6252,37 +7865,69 @@ function resolveSceneTokens(state, intensity) {
     values.flashOpacity = 0;
     values.auroraOpacity = 0;
     values.windowDropletOpacity = 0;
-    values.phenomenonOpacity = phenomenon === "embers" || phenomenon === "fireflies" || phenomenon === "ashfall" ? values.phenomenonOpacity * 0.85 : 0;
+    const subterraneanAllowed = activePhenomena.some((p) => p === "embers" || p === "fireflies" || p === "ashfall" || p === "spores" || p === "will-o-wisps" || p === "arcane-aether" || p === "festival-lights" || p === "neon-haze");
+    values.phenomenonOpacity = subterraneanAllowed ? values.phenomenonOpacity * 0.85 : 0;
   } else if (exposure === "underwater") {
-    values.skyOpacity = 0.26;
-    values.glowOpacity = 0.16;
-    values.beamOpacity = 0.18;
+    values.skyOpacity = isDarkPhase ? 0.32 : 0.26;
+    values.glowOpacity = isDarkPhase ? 0.08 : 0.16;
+    values.beamOpacity = isDarkPhase ? 0.05 : 0.18;
     values.cloudOpacity = 0;
     values.horizonOpacity = 0.14;
     values.mistOpacity = 0.22;
     values.fogOpacity = 0.14;
     values.rainOpacity = 0;
     values.snowOpacity = 0;
-    values.moteOpacity = 0.32;
+    values.moteOpacity = isDarkPhase ? 0.42 : 0.32;
     values.starOpacity = 0;
     values.moonlightOpacity = 0;
     values.flashOpacity = 0;
     values.auroraOpacity = 0;
     values.windowDropletOpacity = 0;
-    values.phenomenonOpacity = phenomenon === "fireflies" ? values.phenomenonOpacity * 0.65 : 0;
-    fogColor = "rgba(22, 118, 146, 0.30)";
-    mistColor = "rgba(18, 92, 124, 0.34)";
+    const aquaticAllowed = activePhenomena.some((p) => p === "fireflies" || p === "spores" || p === "arcane-aether");
+    values.phenomenonOpacity = aquaticAllowed ? values.phenomenonOpacity * 0.72 : 0;
+    fogColor = isDarkPhase ? "rgba(8, 28, 56, 0.36)" : "rgba(22, 118, 146, 0.30)";
+    mistColor = isDarkPhase ? "rgba(10, 44, 78, 0.38)" : "rgba(18, 92, 124, 0.34)";
+  } else if (exposure === "space") {
+    values.skyOpacity = 0.32;
+    values.glowOpacity = 0.14;
+    values.beamOpacity = 0;
+    values.cloudOpacity = 0;
+    values.horizonOpacity = 0.08;
+    values.mistOpacity = 0;
+    values.fogOpacity = 0;
+    values.rainOpacity = 0;
+    values.snowOpacity = 0;
+    values.moteOpacity = 0.18;
+    values.starOpacity = 0.94;
+    values.moonlightOpacity = 0.22;
+    values.flashOpacity = 0;
+    values.windowDropletOpacity = 0;
+    values.phenomenonOpacity = Math.max(values.phenomenonOpacity, 0.75);
   }
   const detailScale = clamp(0.82 + baseIntensity * 0.28, 0.75, 1.18);
   const atmosphereScale = clamp(0.92 + baseIntensity * 0.24, 0.84, 1.2);
-  const resolvedPalette = exposure === "underwater" ? {
+  const resolvedPalette = exposure === "underwater" ? isDarkPhase ? {
+    start: "#020b1b",
+    mid: "#041a34",
+    end: "#083052",
+    glow: "rgba(56, 224, 214, 0.56)",
+    beam: "rgba(72, 200, 238, 0.28)",
+    horizon: "rgba(6, 32, 60, 0.54)"
+  } : {
     start: "#062a3e",
     mid: "#0a4c68",
     end: "#14758c",
     glow: "rgba(92, 224, 236, 0.62)",
     beam: "rgba(118, 238, 245, 0.46)",
     horizon: "rgba(12, 64, 90, 0.48)"
-  } : phenomenon === "eclipse" && exposure !== "underground" ? {
+  } : exposure === "space" ? {
+    start: "#02030a",
+    mid: "#070b1d",
+    end: "#121330",
+    glow: "rgba(146, 178, 255, 0.52)",
+    beam: "rgba(124, 156, 244, 0.24)",
+    horizon: "rgba(68, 44, 118, 0.34)"
+  } : has("eclipse") && exposure !== "underground" ? {
     start: "#070b18",
     mid: "#151d34",
     end: "#422a38",
@@ -6310,7 +7955,7 @@ function resolveSceneTokens(state, intensity) {
     fogOpacity: values.fogOpacity * detailScale,
     rainOpacity: values.rainOpacity * detailScale,
     snowOpacity: values.snowOpacity * detailScale,
-    moteOpacity: exposure === "underground" || exposure === "underwater" ? values.moteOpacity * detailScale : state.condition === "clear" && baseIntensity > 0.48 ? values.moteOpacity * detailScale : values.moteOpacity * 0.4,
+    moteOpacity: exposure === "underground" || exposure === "underwater" || exposure === "space" || exposure === "indoor" && diurnal.daylight > 0.45 ? values.moteOpacity * detailScale : state.condition === "clear" && baseIntensity > 0.48 ? values.moteOpacity * detailScale : values.moteOpacity * 0.4,
     starOpacity: values.starOpacity * detailScale,
     moonlightOpacity: values.moonlightOpacity * atmosphereScale,
     flashOpacity: values.flashOpacity,
@@ -6354,28 +7999,34 @@ function resolveSceneHosts(root = document) {
 var EXPOSURE_LOWPASS_HZ = {
   outdoor: 16000,
   sheltered: 4200,
+  canopy: 9800,
   indoor: 420,
   underground: 240,
   underwater: 280,
-  vehicle: 480
+  vehicle: 480,
+  space: 260
 };
 var EXPOSURE_REVERB_WET = {
   outdoor: 0.12,
   sheltered: 0.2,
+  canopy: 0.18,
   indoor: 0.24,
   underground: 0.5,
   underwater: 0.45,
-  vehicle: 0.18
+  vehicle: 0.18,
+  space: 0.28
 };
 function byExposure(exposure, outdoor, sheltered, indoor, underground) {
   switch (exposure) {
     case "sheltered":
+    case "canopy":
       return sheltered;
     case "indoor":
     case "vehicle":
       return indoor;
     case "underground":
     case "underwater":
+    case "space":
       return underground;
     default:
       return outdoor;
@@ -6397,13 +8048,37 @@ function resolveSoundscapeBiome(location, summary = "") {
   const text = `${location} ${summary}`.trim();
   if (!text)
     return "none";
+  if (/\b(starship|spaceship|orbital|space station|spacecraft|bridge deck|airlock|hyperdrive|warp|nebula|orbit|shuttle bay|cosmos)\b/i.test(text)) {
+    return "starship";
+  }
+  if (/\b(festival|matsuri|carnival|fairground|county fair|lantern festival|street fair|parade|celebration|fireworks|jubilee|fete|fête|masquerade)\b/i.test(text)) {
+    return "festival";
+  }
+  if (/\b(entertainment district|pleasure quarter|lantern district|theater district|theatre district|opera quarter|promenade|nightlife|neon district|nightclub|club district|arcade|casino|red light|jazz club|cabaret|concert hall|karaoke|bar street|geisha|yoshiwara|gion)\b/i.test(text)) {
+    return "entertainment";
+  }
+  if (/\b(market|marketplace|bazaar|night market|souk|agora|merchant square|trading post|flea market|stalls|plaza market)\b/i.test(text)) {
+    return "market";
+  }
+  if (/\b(tavern|pub|alehouse|saloon|bar|cantina|izakaya|bistro|cafe|café|coffeehouse|teahouse|inn common room|taproom|mead hall)\b/i.test(text)) {
+    return "tavern";
+  }
+  if (/\b(cathedral|church|chapel|abbey|monastery|sanctuary|temple|shrine|basilica|ruins|ancient hall|crypt|cloister|mausoleum)\b/i.test(text)) {
+    return "cathedral";
+  }
+  if (/\b(swamp|marsh|bog|bayou|fen|wetlands?|mire|mangrove)\b/i.test(text)) {
+    return "swamp";
+  }
+  if (/\b(factory|foundry|industrial|warehouse|refinery|power plant|reactor|underbelly|slums|reactor core|machinery|smelter|dockyard)\b/i.test(text)) {
+    return "industrial";
+  }
   if (/\b(galleon|frigate|schooner|brigantine|brig|sloop|caravel|clipper|sailing ship|sailboat|yacht|ship deck|at sea|open sea|pirate ship|vessel|mast|bow deck|stern deck|quarterdeck)\b/i.test(text)) {
     return "nautical";
   }
   if (/\b(ocean|sea|seaside|coast|coastal|beach|shore|shoreline|harbor|harbour|bay|port|pier|dock|wharf|island|cove|lighthouse|reef|tide|marina|boardwalk|surf|wingull|seagull|gulls?)\b/i.test(text) || /[a-z](cove|port|bay|shore|beach|harbor|harbour)\b/i.test(text)) {
     return "coastal";
   }
-  if (/\b(river|creek|stream|brook|waterfall|falls|lake|pond|marsh|swamp|wetland|lagoon|spring|canal|estuary)\b/i.test(text)) {
+  if (/\b(river|creek|stream|brook|waterfall|falls|lake|pond|lagoon|spring|canal|estuary)\b/i.test(text)) {
     return "water";
   }
   if (/\b(forest|woods|woodland|park|grove|glade|jungle|rainforest|meadow|orchard|garden|pine|timber|trail|thicket|canopy)\b/i.test(text)) {
@@ -6415,10 +8090,10 @@ function resolveSoundscapeBiome(location, summary = "") {
   if (/\b(mountain|peak|summit|ridge|cliff|glacier|highland|crag|alps|alpine|spire|pass)\b/i.test(text)) {
     return "alpine";
   }
-  if (/\b(tavern|inn|library|study|manor|parlor|parlour|lounge|bookshop|bookstore|cafe|café|cottage|hearth|fireplace|mansion|dorm|tea room|chalet)\b/i.test(text)) {
+  if (/\b(inn|library|study|manor|parlor|parlour|lounge|bookshop|bookstore|cottage|hearth|fireplace|mansion|dorm|tea room|chalet)\b/i.test(text)) {
     return "cozy-interior";
   }
-  if (/\b(city|downtown|metro|metropolis|street|alley|alleyway|cyberpunk|neon|plaza|station|skyscraper|rooftop|subway|avenue|district|boulevard|skyline)\b/i.test(text)) {
+  if (/\b(city|downtown|metro|metropolis|street|alley|alleyway|neon|plaza|station|skyscraper|rooftop|subway|avenue|district|boulevard|skyline)\b/i.test(text)) {
     return "urban";
   }
   return "none";
@@ -6473,6 +8148,10 @@ function silentProfile(exposure, mixPreset = "balanced") {
     mixPreset,
     vehicleKind: "none",
     reverbKind: exposure === "indoor" || exposure === "sheltered" || exposure === "vehicle" ? "room" : "wide",
+    acousticSpace: exposure === "space" ? "metal-hull" : exposure === "underground" ? "cavern" : exposure === "indoor" || exposure === "sheltered" || exposure === "vehicle" ? "cozy-room" : "open-air",
+    daylightFactor: 1,
+    microEventsEnabled: true,
+    worldChimesEnabled: true,
     wildlifeEnabled: false,
     warmthEnabled: true,
     masterGain: 0,
@@ -6513,6 +8192,14 @@ function silentProfile(exposure, mixPreset = "balanced") {
     bubbleGain: 0,
     vehicleCabinGain: 0,
     urbanHumGain: 0,
+    festivalCrowdGain: 0,
+    nightlifePulseGain: 0,
+    tavernGain: 0,
+    marketGain: 0,
+    starshipHullGain: 0,
+    swampGain: 0,
+    cathedralDraftGain: 0,
+    industrialHumGain: 0,
     clockTickGain: 0,
     eclipseDroneGain: 0,
     stormRumbleGain: 0,
@@ -6545,6 +8232,8 @@ function describeActiveSoundscapeLayers(profile, customTrack) {
     push("Ocean Current", profile.underwaterGain, "weather");
   if (profile.bubbleGain > 0.01)
     push("Rising Bubbles", profile.bubbleGain, "weather");
+  if (profile.starshipHullGain > 0.01)
+    push("Starship Hull", profile.starshipHullGain, "biome");
   if (profile.vehicleCabinGain > 0.01) {
     const vLabel = profile.vehicleKind === "train" ? "Train Cabin" : profile.vehicleKind === "carriage" ? "Carriage Ride" : profile.vehicleKind === "vessel" ? "Vessel Hum" : "Cabin Hum";
     push(vLabel, profile.vehicleCabinGain, "biome");
@@ -6563,6 +8252,20 @@ function describeActiveSoundscapeLayers(profile, customTrack) {
   if (profile.thunderGainScale > 0.01 || profile.stormRumbleGain > 0.01) {
     push("Thunder", Math.max(profile.thunderGainScale, profile.stormRumbleGain), "weather");
   }
+  if (profile.festivalCrowdGain > 0.01)
+    push(profile.daylightFactor > 0.55 ? "Festival Plaza" : "Night Festival", profile.festivalCrowdGain, "biome");
+  if (profile.nightlifePulseGain > 0.01)
+    push(profile.daylightFactor > 0.55 ? "District Promenade" : "Entertainment District", profile.nightlifePulseGain, "biome");
+  if (profile.marketGain > 0.01)
+    push(profile.daylightFactor > 0.55 ? "Bazaar Plaza" : "Night Market", profile.marketGain, "biome");
+  if (profile.tavernGain > 0.01)
+    push(profile.daylightFactor > 0.55 ? "Cafe / Inn" : "Evening Tavern", profile.tavernGain, "biome");
+  if (profile.cathedralDraftGain > 0.01)
+    push("Cathedral Hall", profile.cathedralDraftGain, "biome");
+  if (profile.swampGain > 0.01)
+    push("Wetland Marsh", profile.swampGain, "biome");
+  if (profile.industrialHumGain > 0.01)
+    push("Industrial Hum", profile.industrialHumGain, "biome");
   if (profile.surfGain > 0.01)
     push("Coastal Surf", profile.surfGain, "biome");
   if (profile.brookGain > 0.01)
@@ -6582,7 +8285,7 @@ function describeActiveSoundscapeLayers(profile, customTrack) {
   if (profile.autumnLeafGain > 0.01)
     push("Autumn Leaves", profile.autumnLeafGain, "phenomenon");
   if (profile.shimmerDroneGain > 0.01 || profile.sparkleGain > 0.01) {
-    const label = profile.shimmerStyle === "aurora" ? "Aurora Shimmer" : profile.shimmerStyle === "fireflies" ? "Firefly Chimes" : profile.shimmerStyle === "blossoms" ? "Blossom Chimes" : profile.shimmerStyle === "meteor-shower" ? "Meteor Glints" : profile.shimmerStyle === "rainbow" ? "Rainbow Air" : "Atmospheric Drone";
+    const label = profile.shimmerStyle === "aurora" ? "Aurora Shimmer" : profile.shimmerStyle === "fireflies" ? "Firefly Chimes" : profile.shimmerStyle === "blossoms" ? "Blossom Chimes" : profile.shimmerStyle === "meteor-shower" ? "Meteor Glints" : profile.shimmerStyle === "rainbow" ? "Rainbow Air" : profile.shimmerStyle === "will-o-wisps" ? "Wisp Resonance" : profile.shimmerStyle === "arcane-aether" ? "Arcane Aether" : profile.shimmerStyle === "spores" ? "Fungal Spores" : profile.shimmerStyle === "cosmic-nebula" ? "Cosmic Nebula" : profile.shimmerStyle === "diamond-dust" ? "Ice Crystal Glint" : profile.shimmerStyle === "sky-lanterns" ? "Lantern Chimes" : "Atmospheric Drone";
     push(label, Math.max(profile.shimmerDroneGain, profile.sparkleGain), "phenomenon");
   }
   if (profile.eclipseDroneGain > 0.01) {
@@ -6608,10 +8311,21 @@ function describeActiveSoundscapeLayers(profile, customTrack) {
     push("Frogs", profile.frogGain, "wildlife");
   if (profile.gullGain > 0.01)
     push("Sea Gulls", profile.gullGain, "wildlife");
-  if (customTrack?.enabled)
-    push(`Custom: ${customTrack.name}`, customTrack.volume, "custom");
+  const trackList = Array.isArray(customTrack) ? customTrack : customTrack ? [customTrack] : [];
+  for (const track of trackList) {
+    if (track?.enabled)
+      push(`Custom: ${track.name}`, track.volume, "custom");
+  }
   const lpLabel = profile.lowpassHz >= 15000 ? "Open air" : `Low-pass ${Math.round(profile.lowpassHz)} Hz`;
-  const revLabel = profile.reverbKind === "room" ? "Room reverb" : "Wide reverb";
+  const spaceLabels = {
+    "open-air": "Open-air reverb",
+    "cozy-room": "Cozy room",
+    "hall-cathedral": "Cathedral hall",
+    "alley-plaza": "Plaza slapback",
+    cavern: "Cavern reverb",
+    "metal-hull": "Metal hull"
+  };
+  const revLabel = spaceLabels[profile.acousticSpace] ?? (profile.reverbKind === "room" ? "Room reverb" : "Wide reverb");
   const presetLabel = profile.mixPreset === "asmr" ? "ASMR Sleep" : profile.mixPreset === "cinematic" ? "Cinematic" : profile.mixPreset === "study" ? "Study" : "Balanced";
   return {
     active: true,
@@ -6642,22 +8356,31 @@ function resolveSoundscapeProfile(state, prefs, visible = true) {
   }
   const effectiveIntensity = clamp(state.intensity * prefs.intensity, 0, 1.5);
   const normalizedIntensity = clamp(effectiveIntensity / 1.2, 0, 1);
-  const phenomenon = state.phenomenon ?? "none";
+  const activePhenomena = getActivePhenomena(state);
+  const has = (p) => hasPhenomenon(state, p);
+  const phenomenon = activePhenomena[0] ?? "none";
+  const diurnal = resolveDiurnalState(state.palette, state.date, state.time);
+  const microEventsEnabled = prefs.microEventsEnabled !== false;
+  const worldChimesEnabled = prefs.worldChimesEnabled !== false;
   const condition = state.condition;
-  const rainLike = condition === "rain" || condition === "storm";
+  const rainLike = condition === "rain" || condition === "storm" || has("monsoon") || has("acid-rain");
   const isStorm = condition === "storm";
   const isSnow = condition === "snow";
   const isFog = condition === "fog";
   const isUnderwater = exposure === "underwater";
   const isVehicle = exposure === "vehicle";
+  const isSpace = exposure === "space";
+  const isCanopy = exposure === "canopy";
   const isSubterranean = exposure === "underground";
-  const biome = biomeOverride !== "auto" ? biomeOverride : resolveSoundscapeBiome(state.location, state.summary);
+  const stateBiome = state.biome && state.biome !== "auto" ? state.biome : null;
+  const biome = biomeOverride !== "auto" ? biomeOverride : isSpace ? "starship" : stateBiome ?? (has("neon-haze") ? "entertainment" : has("fireworks") || has("sky-lanterns") || has("festival-lights") || has("confetti") ? "festival" : resolveSoundscapeBiome(state.location, state.summary));
   const vehicleKind = isVehicle ? resolveSoundscapeVehicleKind(state.location, state.summary) : "none";
   const tempF = parseTemperatureFahrenheit(state.temperature);
-  const isFreezing = tempF !== null && tempF <= 36 || isSnow;
-  const isHot = tempF !== null && tempF >= 78 || phenomenon === "heat-haze";
-  const isHotSpring = tempF !== null && tempF >= 80 || phenomenon === "heat-haze";
+  const isFreezing = tempF !== null && tempF <= 36 || isSnow || has("diamond-dust");
+  const isHot = tempF !== null && tempF >= 78 || has("heat-haze");
+  const isHotSpring = tempF !== null && tempF >= 80 || has("heat-haze");
   const reverbKind = exposure === "indoor" || exposure === "sheltered" || isVehicle ? "room" : "wide";
+  const acousticSpace = isSpace || biome === "starship" || biome === "industrial" ? "metal-hull" : isSubterranean || isUnderwater ? "cavern" : biome === "cathedral" ? "hall-cathedral" : biome === "entertainment" || biome === "festival" || biome === "market" || biome === "urban" ? exposure === "indoor" || isVehicle ? "cozy-room" : "alley-plaza" : exposure === "indoor" || exposure === "sheltered" || isVehicle ? "cozy-room" : "open-air";
   let lowpassHz = isSnow && exposure === "outdoor" ? 9200 : baseLowpassHz;
   if (mixPreset === "asmr") {
     lowpassHz = Math.min(lowpassHz, 6800);
@@ -6665,86 +8388,110 @@ function resolveSoundscapeProfile(state, prefs, visible = true) {
   const underwaterGain = isUnderwater ? clamp(0.32 + normalizedIntensity * 0.28, 0.28, 0.62) : 0;
   const bubbleGain = isUnderwater ? clamp(0.24 + normalizedIntensity * 0.24, 0.2, 0.5) : 0;
   const vehicleCabinGain = isVehicle ? clamp(0.26 + normalizedIntensity * 0.14, 0.24, 0.44) : 0;
-  const rainWashBase = rainLike && !isSubterranean && !isUnderwater ? clamp(0.2 + normalizedIntensity * 0.52 + (isStorm ? 0.14 : 0), 0.15, 0.92) : 0;
-  const rainPatterBase = rainLike && !isSubterranean && !isUnderwater ? clamp(0.14 + normalizedIntensity * 0.44 + (isStorm ? 0.08 : 0), 0.1, 0.78) : 0;
-  const rainExposureScale = byExposure(exposure, 1, 0.85, 0.62, 0);
-  const patterExposureScale = byExposure(exposure, 1, 0.68, 0.32, 0);
-  const shelteredRoofGain = rainLike && exposure === "sheltered" ? clamp(0.22 + normalizedIntensity * 0.38 + (isStorm ? 0.1 : 0), 0.18, 0.72) : 0;
-  const dropletRate = rainLike && !isSubterranean && !isUnderwater && rainVolume > 0 ? (2 + normalizedIntensity * 9 + (isStorm ? 3 : 0)) * byExposure(exposure, 1, 0.75, 0.6, 0) : 0;
-  const rainDensity = rainLike && !isUnderwater ? clamp(normalizedIntensity * 0.85 + (isStorm ? 0.25 : 0), 0, 1) : 0;
+  const rainWashBase = rainLike && !isSubterranean && !isUnderwater && !isSpace ? clamp(0.2 + normalizedIntensity * 0.52 + (isStorm ? 0.14 : 0) + (has("monsoon") ? 0.16 : 0), 0.15, 0.94) : 0;
+  const rainPatterBase = rainLike && !isSubterranean && !isUnderwater && !isSpace ? clamp(0.14 + normalizedIntensity * 0.44 + (isStorm ? 0.08 : 0) + (has("acid-rain") ? 0.14 : 0), 0.1, 0.82) : 0;
+  const rainExposureScale = byExposure(exposure, 1, isCanopy ? 0.72 : 0.85, 0.62, 0);
+  const patterExposureScale = byExposure(exposure, 1, isCanopy ? 0.82 : 0.68, 0.32, 0);
+  const shelteredRoofGain = rainLike && (exposure === "sheltered" || isCanopy) ? clamp(0.22 + normalizedIntensity * 0.38 + (isStorm ? 0.1 : 0), 0.18, 0.72) * (isCanopy ? 0.78 : 1) : 0;
+  const dropletRate = rainLike && !isSubterranean && !isUnderwater && !isSpace && rainVolume > 0 ? (2 + normalizedIntensity * 9 + (isStorm ? 3 : 0)) * byExposure(exposure, 1, 0.75, 0.6, 0) : 0;
+  const rainDensity = rainLike && !isUnderwater && !isSpace ? clamp(normalizedIntensity * 0.85 + (isStorm || has("monsoon") ? 0.25 : 0), 0, 1) : 0;
   const windFactor = resolveWindStrengthFactor(state.wind);
   const windPanBias = resolveWindDirectionPan(state.windDirection, state.wind);
-  const biomeWindBoost = biome === "alpine" ? 0.18 : biome === "nautical" ? 0.14 : biome === "desert" ? 0.08 : 0;
-  const conditionWindBoost = isStorm ? 0.28 : isSnow ? 0.12 : phenomenon === "sandstorm" ? 0.34 : 0;
-  const windExposureScale = isUnderwater ? 0 : byExposure(exposure, 1, 0.78, 0.38, 0.22);
+  const biomeWindBoost = biome === "alpine" ? 0.18 : biome === "nautical" ? 0.14 : biome === "desert" ? diurnal.night > 0.5 ? 0.02 : 0.1 : 0;
+  const conditionWindBoost = isStorm || has("monsoon") ? 0.28 : isSnow ? 0.12 : has("sandstorm") || has("whirlwind") ? 0.34 : 0;
+  const windExposureScale = isUnderwater || isSpace ? 0 : byExposure(exposure, 1, 0.78, 0.38, 0.22);
   const windGain = clamp((0.04 + windFactor * 0.46 + conditionWindBoost + biomeWindBoost + normalizedIntensity * 0.14) * windExposureScale, 0, 0.78);
-  const windCenterHz = Math.round(150 + windFactor * 220 + (phenomenon === "sandstorm" ? 90 : 0) + (biome === "alpine" ? 65 : 0) - (isSnow ? 30 : 0));
-  const gustiness = clamp((0.12 + windFactor * 0.72 + (isStorm ? 0.2 : 0) + (phenomenon === "sandstorm" ? 0.15 : 0) + (biome === "alpine" ? 0.12 : 0)) * (mixPreset === "cinematic" ? 1.15 : 1), 0.1, 1);
-  const whistleDrive = clamp((windFactor - 0.3) * 0.9 + (isStorm ? 0.12 : 0) + (phenomenon === "sandstorm" ? 0.1 : 0) + (biome === "alpine" ? 0.18 : biome === "nautical" ? 0.12 : 0), 0, 0.62);
+  const windCenterHz = Math.round(150 + windFactor * 220 + (has("sandstorm") || has("whirlwind") ? 90 : 0) + (biome === "alpine" ? 65 : 0) - (isSnow ? 30 : 0));
+  const gustiness = clamp((0.12 + windFactor * 0.72 + (isStorm ? 0.2 : 0) + (has("sandstorm") || has("whirlwind") ? 0.18 : 0) + (biome === "alpine" ? 0.12 : 0)) * (mixPreset === "cinematic" ? 1.15 : 1), 0.1, 1);
+  const whistleDrive = clamp((windFactor - 0.3) * 0.9 + (isStorm ? 0.12 : 0) + (has("sandstorm") || has("whirlwind") ? 0.14 : 0) + (biome === "alpine" ? 0.18 : biome === "nautical" ? 0.12 : 0), 0, 0.62);
   const windWhistleGain = windGain * whistleDrive;
-  const sandGritGain = !phenomenaAudioEnabled && biome !== "desert" ? 0 : phenomenon === "sandstorm" && phenomenaAudioEnabled ? clamp(0.16 + normalizedIntensity * 0.36, 0, 0.5) * windExposureScale : phenomenon === "ashfall" && phenomenaAudioEnabled ? clamp(0.05 + normalizedIntensity * 0.12, 0, 0.2) * windExposureScale : biome === "desert" && !rainLike && !isSnow && windFactor >= 0.24 ? clamp(0.06 + windFactor * 0.16, 0.05, 0.22) * windExposureScale : 0;
-  const sleetGain = isSnow && !isSubterranean && !isUnderwater && (windFactor >= 0.45 || normalizedIntensity >= 0.62) ? clamp(0.12 + normalizedIntensity * 0.22 + windFactor * 0.16, 0.1, 0.48) * byExposure(exposure, 1, 0.78, 0.52, 0) : 0;
-  const hailGain = phenomenaAudioEnabled && phenomenon === "hail" && !isSubterranean && !isUnderwater ? clamp(0.22 + normalizedIntensity * 0.38, 0.18, 0.65) * byExposure(exposure, 1, 0.85, 0.6, 0) : 0;
-  const autumnLeafMatch = phenomenaAudioEnabled && phenomenon === "autumn-leaves" || state.season === "autumn" && !rainLike && !isSnow && windFactor >= 0.22;
-  const autumnLeafGain = autumnLeafMatch && !isSubterranean && !isUnderwater && exposure !== "indoor" && !isVehicle ? clamp(0.1 + windFactor * 0.34 + (phenomenon === "autumn-leaves" ? 0.16 : 0), 0.1, 0.48) * byExposure(exposure, 1, 0.7, 0, 0) : 0;
+  const sandGritGain = !phenomenaAudioEnabled && biome !== "desert" ? 0 : (has("sandstorm") || has("whirlwind")) && phenomenaAudioEnabled ? clamp(0.16 + normalizedIntensity * 0.36, 0, 0.5) * windExposureScale : (has("ashfall") || has("wildfire-haze")) && phenomenaAudioEnabled ? clamp(0.05 + normalizedIntensity * 0.12, 0, 0.2) * windExposureScale : biome === "desert" && !rainLike && !isSnow && windFactor >= 0.24 ? clamp(0.06 + windFactor * 0.16, 0.05, 0.22) * windExposureScale : 0;
+  const sleetGain = isSnow && !isSubterranean && !isUnderwater && !isSpace && (windFactor >= 0.45 || normalizedIntensity >= 0.62) ? clamp(0.12 + normalizedIntensity * 0.22 + windFactor * 0.16, 0.1, 0.48) * byExposure(exposure, 1, 0.78, 0.52, 0) : phenomenaAudioEnabled && has("diamond-dust") && !isSubterranean && !isUnderwater && !isSpace ? clamp(0.08 + normalizedIntensity * 0.1, 0.06, 0.2) * byExposure(exposure, 1, 0.7, 0.4, 0) : 0;
+  const hailGain = phenomenaAudioEnabled && has("hail") && !isSubterranean && !isUnderwater && !isSpace ? clamp(0.22 + normalizedIntensity * 0.38, 0.18, 0.65) * byExposure(exposure, 1, 0.85, 0.6, 0) : 0;
+  const autumnLeafMatch = phenomenaAudioEnabled && (has("autumn-leaves") || has("whirlwind")) || state.season === "autumn" && !rainLike && !isSnow && windFactor >= 0.22;
+  const autumnLeafGain = autumnLeafMatch && !isSubterranean && !isUnderwater && !isSpace && exposure !== "indoor" && !isVehicle ? clamp(0.1 + windFactor * 0.34 + (has("autumn-leaves") ? 0.16 : 0), 0.1, 0.48) * byExposure(exposure, 1, 0.7, 0, 0) : 0;
   const indoorStormCreak = (exposure === "indoor" || isVehicle) && (isStorm || windFactor >= 0.52) ? clamp(0.14 + windFactor * 0.24 + (isStorm ? 0.1 : 0), 0.12, 0.44) : 0;
-  const winterBranchCreak = (exposure === "outdoor" || exposure === "sheltered") && (isSnow || state.season === "winter" && isFreezing) && windFactor >= 0.3 ? clamp(0.1 + windFactor * 0.22, 0.08, 0.34) * (biome === "forest" ? 1.25 : 1) : 0;
+  const winterBranchCreak = (exposure === "outdoor" || exposure === "sheltered" || isCanopy) && (isSnow || state.season === "winter" && isFreezing) && windFactor >= 0.3 ? clamp(0.1 + windFactor * 0.22, 0.08, 0.34) * (biome === "forest" || isCanopy ? 1.25 : 1) : 0;
   const nauticalHullCreak = biome === "nautical" && !isUnderwater ? clamp(0.16 + windFactor * 0.22 + (isStorm ? 0.12 : 0), 0.14, 0.46) : 0;
-  const cozySettleCreak = biome === "cozy-interior" && exposure === "indoor" ? 0.09 : 0;
+  const cozySettleCreak = (biome === "cozy-interior" || biome === "tavern") && exposure === "indoor" ? 0.09 : 0;
   const carriageCreak = vehicleKind === "carriage" ? 0.2 : 0;
   const creakGain = Math.max(indoorStormCreak, winterBranchCreak, nauticalHullCreak, cozySettleCreak, carriageCreak);
-  const surfGain = waterEnabled && (biome === "coastal" || biome === "nautical") && !isSubterranean && !isUnderwater ? clamp(0.18 + windFactor * 0.22 + (isStorm ? 0.16 : 0) + normalizedIntensity * 0.08, 0.16, 0.62) * byExposure(exposure, 1, 0.76, 0.34, 0) : 0;
-  const foghornGain = waterEnabled && (biome === "coastal" || biome === "nautical") && isFog && !isSubterranean && !isUnderwater ? clamp(0.2 + normalizedIntensity * 0.16, 0.16, 0.38) * byExposure(exposure, 1, 0.85, 0.55, 0) : 0;
-  const brookGain = waterEnabled && biome === "water" && !isSubterranean && !isUnderwater ? clamp(0.16 + normalizedIntensity * 0.12 + (rainLike ? 0.08 : 0), 0.14, 0.38) * byExposure(exposure, 1, 0.75, 0.26, 0) : 0;
-  const urbanHumGain = biome === "urban" && !isSubterranean && !isUnderwater ? clamp(0.16 + (rainLike ? 0.08 : 0) + (state.palette === "night" ? -0.03 : 0.04), 0.1, 0.32) * byExposure(exposure, 1, 0.78, 0.36, 0) : 0;
+  const diurnalNightScale = clamp(0.35 + diurnal.night * 0.65 + diurnal.twilight * 0.4, 0.35, 1.15);
+  const diurnalDayScale = clamp(0.45 + diurnal.daylight * 0.55 + diurnal.twilight * 0.25, 0.4, 1.05);
+  const surfGain = waterEnabled && (biome === "coastal" || biome === "nautical") && !isSubterranean && !isUnderwater && !isSpace ? clamp(0.18 + windFactor * 0.22 + (isStorm ? 0.16 : 0) + normalizedIntensity * 0.08, 0.16, 0.62) * byExposure(exposure, 1, 0.76, 0.34, 0) : 0;
+  const foghornGain = waterEnabled && (biome === "coastal" || biome === "nautical") && (isFog || diurnal.night > 0.75) && !isSubterranean && !isUnderwater && !isSpace ? clamp(isFog ? 0.2 + normalizedIntensity * 0.16 : 0.14, 0.12, 0.38) * byExposure(exposure, 1, 0.85, 0.55, 0) : 0;
+  const brookGain = waterEnabled && biome === "water" && !isSubterranean && !isUnderwater && !isSpace ? clamp(0.16 + normalizedIntensity * 0.12 + (rainLike ? 0.08 : 0), 0.14, 0.38) * byExposure(exposure, 1, 0.75, 0.26, 0) : 0;
+  const urbanHumGain = biome === "urban" && !isSubterranean && !isUnderwater && !isSpace ? clamp(0.14 + (rainLike ? 0.08 : 0) + diurnal.daylight * 0.07 - (diurnal.isLateNight ? 0.05 : 0), 0.08, 0.32) * byExposure(exposure, 1, 0.78, 0.36, 0) : 0;
+  const festivalDiurnal = diurnal.phase === "dawn" ? 0.42 : diurnal.isLateNight ? 0.55 : diurnal.phase === "dusk" || diurnal.phase === "night" ? 1.08 : 0.88;
+  const festivalCrowdGain = biome === "festival" && !isSubterranean && !isUnderwater && !isSpace ? clamp((0.24 + normalizedIntensity * 0.16) * festivalDiurnal, 0.1, 0.46) * byExposure(exposure, 1, 0.82, 0.42, 0) : 0;
+  const nightlifeDiurnal = diurnal.phase === "dawn" ? 0.24 : diurnal.daylight > 0.65 ? 0.36 : diurnal.phase === "dusk" ? 0.85 : 1.08;
+  const nightlifePulseGain = biome === "entertainment" && !isSubterranean && !isUnderwater && !isSpace ? clamp((0.26 + normalizedIntensity * 0.18) * nightlifeDiurnal, 0.08, 0.48) * byExposure(exposure, 1, 0.85, 0.52, 0) : 0;
+  const tavernDiurnal = diurnal.daylight > 0.6 ? 0.68 : diurnal.isLateNight ? 0.52 : 1.08;
+  const tavernGain = biome === "tavern" && !isUnderwater && !isSpace ? clamp((0.22 + normalizedIntensity * 0.14) * tavernDiurnal, 0.12, 0.42) * (exposure === "indoor" ? 1 : exposure === "sheltered" ? 0.72 : 0.48) : 0;
+  const marketDiurnal = diurnal.isLateNight ? 0.18 : diurnal.phase === "dawn" ? 0.46 : diurnal.daylight > 0.5 ? 1.05 : 0.82;
+  const marketGain = biome === "market" && !isSubterranean && !isUnderwater && !isSpace ? clamp((0.24 + normalizedIntensity * 0.15) * marketDiurnal, 0.08, 0.44) * byExposure(exposure, 1, 0.78, 0.36, 0) : 0;
+  const starshipHullGain = (biome === "starship" || isSpace) && !isUnderwater ? clamp(0.28 + normalizedIntensity * 0.16, 0.24, 0.48) : 0;
+  const swampGain = biome === "swamp" && !isSubterranean && !isUnderwater && !isSpace ? clamp((0.22 + normalizedIntensity * 0.14) * diurnalNightScale, 0.12, 0.42) * byExposure(exposure, 1, 0.78, 0.32, 0) : 0;
+  const cathedralDraftGain = biome === "cathedral" && !isUnderwater && !isSpace ? clamp((0.22 + normalizedIntensity * 0.14) * (0.75 + diurnal.night * 0.35), 0.14, 0.42) : 0;
+  const industrialHumGain = biome === "industrial" && !isUnderwater && !isSpace ? clamp((0.22 + normalizedIntensity * 0.16) * (0.85 + diurnal.daylight * 0.2), 0.14, 0.42) * byExposure(exposure, 1, 0.86, 0.56, 0.65) : 0;
   const clockLocationMatch = /\b(library|study|manor|parlor|parlour|mansion|clock|study room|hall)\b/i.test(`${state.location} ${state.summary}`);
   const clockTickGain = biome === "cozy-interior" && exposure === "indoor" && !isStorm && clockLocationMatch ? 0.16 : 0;
-  const condensationDripGain = (isFog || phenomenon === "rainbow") && (exposure === "outdoor" || exposure === "sheltered") ? clamp(isFog ? 0.14 + normalizedIntensity * 0.16 : 0.08 + normalizedIntensity * 0.08, 0.08, 0.32) * (biome === "forest" ? 1.2 : 1) : 0;
-  const airBedGain = airBedEnabled && !isUnderwater ? byExposure(exposure, 0.05, 0.045, 0.032, 0.05) + (isFog ? 0.02 : 0) + (isSnow ? 0.012 : 0) + (phenomenon === "ashfall" ? 0.03 : 0) + (phenomenon === "heat-haze" ? 0.022 : 0) : 0;
-  const airBedToneHz = exposure === "indoor" || isVehicle ? 210 : isSubterranean ? 130 : phenomenon === "ashfall" ? 280 : phenomenon === "heat-haze" ? 1250 : isFog ? 360 : isSnow ? 440 : rainLike ? 700 : condition === "cloudy" ? 850 : 1050;
+  const condensationDripGain = (isFog || has("rainbow") || isCanopy || has("leaf-canopy")) && (exposure === "outdoor" || exposure === "sheltered" || isCanopy) ? clamp(isFog ? 0.14 + normalizedIntensity * 0.16 : 0.08 + normalizedIntensity * 0.08, 0.08, 0.32) * (biome === "forest" || isCanopy ? 1.25 : 1) : 0;
+  const airBedGain = airBedEnabled && !isUnderwater ? byExposure(exposure, 0.05, 0.045, 0.032, 0.05) + (isFog ? 0.02 : 0) + (isSnow ? 0.012 : 0) + (has("ashfall") || has("wildfire-haze") ? 0.03 : 0) + (has("heat-haze") ? 0.022 : 0) : 0;
+  const airBedToneHz = exposure === "indoor" || isVehicle || isSpace ? 210 : isSubterranean ? 130 : has("ashfall") || has("wildfire-haze") ? 280 : has("heat-haze") ? 1250 : isFog ? 360 : isSnow ? 440 : rainLike ? 700 : condition === "cloudy" ? 850 : 1050;
   const cavernRumbleGain = isSubterranean ? 0.18 + (isStorm ? 0.06 : 0) : 0;
-  const volcanicRumbleGain = phenomenaAudioEnabled && phenomenon === "ashfall" && !isUnderwater ? clamp(0.14 + normalizedIntensity * 0.22, 0.12, 0.38) * byExposure(exposure, 1, 0.85, 0.6, 0.9) : 0;
-  const emberCrackleGain = hearthMode !== "off" && phenomenaAudioEnabled && phenomenon === "embers" && !isUnderwater ? clamp((0.18 + normalizedIntensity * 0.32) * (exposure === "indoor" ? 0.55 : 1), 0.12, 0.58) : 0;
-  const cozyHearthLocation = biome === "cozy-interior" && /\b(tavern|inn|cottage|hearth|fireplace|chalet|cabin|lodge)\b/i.test(`${state.location} ${state.summary}`);
-  const winterHearthGain = hearthMode === "off" || isUnderwater ? 0 : hearthMode === "on" ? 0.28 : exposure === "indoor" && phenomenon !== "embers" && (state.season === "winter" || isFreezing || cozyHearthLocation) ? 0.22 : 0;
-  const shimmerStyle = phenomenaAudioEnabled && !isSubterranean && !isUnderwater && (phenomenon === "aurora" || phenomenon === "fireflies" || phenomenon === "blossoms" || phenomenon === "eclipse" || phenomenon === "blood-moon" || phenomenon === "meteor-shower" || phenomenon === "rainbow") ? phenomenon : "none";
+  const volcanicRumbleGain = phenomenaAudioEnabled && (has("ashfall") || has("wildfire-haze")) && !isUnderwater && !isSpace ? clamp(0.14 + normalizedIntensity * 0.22, 0.12, 0.38) * byExposure(exposure, 1, 0.85, 0.6, 0.9) : 0;
+  const emberCrackleGain = hearthMode !== "off" && phenomenaAudioEnabled && (has("embers") || has("wildfire-haze")) && !isUnderwater && !isSpace ? clamp((0.18 + normalizedIntensity * 0.32) * (exposure === "indoor" ? 0.55 : 1), 0.12, 0.58) : 0;
+  const cozyHearthLocation = (biome === "cozy-interior" || biome === "tavern") && /\b(tavern|inn|cottage|hearth|fireplace|chalet|cabin|lodge|pub|mead)\b/i.test(`${state.location} ${state.summary}`);
+  const winterHearthGain = hearthMode === "off" || isUnderwater || isSpace ? 0 : hearthMode === "on" ? 0.28 : exposure === "indoor" && !has("embers") && (state.season === "winter" || isFreezing || cozyHearthLocation || biome === "tavern" && diurnal.night > 0.35) ? 0.22 : 0;
+  const shimmerPriority = [
+    "aurora",
+    "eclipse",
+    "blood-moon",
+    "fireflies",
+    "blossoms",
+    "meteor-shower",
+    "rainbow"
+  ];
+  const matchedShimmer = phenomenaAudioEnabled && !isSubterranean && !isUnderwater && !isSpace ? shimmerPriority.find((style) => style !== "none" && has(style)) ?? "none" : "none";
+  const shimmerStyle = matchedShimmer;
   const eclipseDroneGain = shimmerStyle === "eclipse" || shimmerStyle === "blood-moon" ? clamp((0.14 + normalizedIntensity * 0.12) * byExposure(exposure, 1, 0.85, 0.5, 0), 0.08, 0.28) : 0;
   const shimmerDroneGain = shimmerStyle === "aurora" || shimmerStyle === "fireflies" ? clamp((0.07 + normalizedIntensity * 0.12) * (exposure === "indoor" ? 0.5 : 1), 0.04, 0.24) * (shimmerStyle === "fireflies" ? 0.55 : 1) : shimmerStyle === "blossoms" || shimmerStyle === "rainbow" ? clamp((0.03 + normalizedIntensity * 0.05) * (exposure === "indoor" ? 0.45 : 1), 0.02, 0.1) : 0;
   const sparkleGain = shimmerStyle === "fireflies" ? clamp(0.12 + normalizedIntensity * 0.1, 0, 0.24) * byExposure(exposure, 1, 0.8, 0.4, 0) : shimmerStyle === "aurora" ? clamp(0.06 + normalizedIntensity * 0.06, 0, 0.14) * byExposure(exposure, 1, 0.8, 0.4, 0) : shimmerStyle === "blossoms" ? clamp(0.07 + normalizedIntensity * 0.07, 0, 0.16) * byExposure(exposure, 1, 0.8, 0.4, 0) : shimmerStyle === "meteor-shower" ? clamp(0.09 + normalizedIntensity * 0.08, 0.06, 0.18) * byExposure(exposure, 1, 0.8, 0.35, 0) : 0;
   const sparkleRate = shimmerStyle === "fireflies" ? 0.9 + normalizedIntensity * 2.2 : shimmerStyle === "aurora" ? 0.22 + normalizedIntensity * 0.35 : shimmerStyle === "blossoms" ? 0.45 + normalizedIntensity * 0.9 : shimmerStyle === "meteor-shower" ? 0.18 + normalizedIntensity * 0.28 : 0;
-  const windChimeGain = shimmerStyle === "blossoms" && !isSubterranean && !isUnderwater ? clamp(0.1 + windFactor * 0.18 + normalizedIntensity * 0.08, 0.08, 0.32) * byExposure(exposure, 1, 0.85, 0.4, 0) : 0;
+  const windChimeGain = shimmerStyle === "blossoms" && !isSubterranean && !isUnderwater && !isSpace ? clamp(0.1 + windFactor * 0.18 + normalizedIntensity * 0.08, 0.08, 0.32) * byExposure(exposure, 1, 0.85, 0.4, 0) : 0;
   const season = state.season;
-  const isEclipse = phenomenon === "eclipse";
-  const wildlifeBlocked = !wildlifeEnabled || isUnderwater || phenomenon === "sandstorm" || phenomenon === "ashfall" || phenomenon === "hail" || windFactor > 0.8 || rainLike || isSnow;
-  const isNight = state.palette === "night" || state.palette === "dusk" || isEclipse;
-  const isDay = (state.palette === "dawn" || state.palette === "day") && !isEclipse;
+  const isEclipse = has("eclipse");
+  const wildlifeBlocked = !wildlifeEnabled || isUnderwater || isSpace || has("sandstorm") || has("ashfall") || has("hail") || has("wildfire-haze") || windFactor > 0.8 || rainLike || isSnow;
+  const isNight = diurnal.phase === "night" || diurnal.phase === "dusk" || isEclipse;
+  const isDay = (diurnal.phase === "dawn" || diurnal.phase === "day") && !isEclipse;
   const calmSkyScale = condition === "clear" ? 1 : condition === "cloudy" ? 0.85 : isFog ? 0.55 : 0;
-  const wildlifeExposure = isUnderwater ? 0 : byExposure(exposure, 1, 0.65, 0.2, 0);
-  const desertWildlifeScale = biome === "desert" ? 0.35 : 1;
+  const wildlifeExposure = isUnderwater || isSpace ? 0 : byExposure(exposure, 1, 0.68, 0.2, 0);
+  const desertWildlifeScale = biome === "desert" ? 0.35 : biome === "industrial" || biome === "entertainment" ? 0.2 : 1;
   const cricketSeason = season === "summer" ? 0.2 : season === "autumn" ? 0.15 : season === "spring" ? 0.1 : 0;
-  const cricketGain = !wildlifeBlocked && isNight ? (isEclipse ? Math.max(cricketSeason, 0.12) : cricketSeason) * calmSkyScale * wildlifeExposure * desertWildlifeScale * (phenomenon === "fireflies" ? 1.3 : 1) : 0;
+  const cricketGain = !wildlifeBlocked && isNight ? (isEclipse ? Math.max(cricketSeason, 0.12) : cricketSeason) * calmSkyScale * wildlifeExposure * desertWildlifeScale * (has("fireflies") || biome === "swamp" ? 1.35 : 1) : 0;
   const birdSeason = season === "spring" ? 0.2 : season === "summer" ? 0.17 : season === "autumn" ? 0.09 : 0.04;
-  const rainbowBirdBoost = phenomenon === "rainbow" && !isEclipse ? 1.25 : 1;
-  const birdGain = !wildlifeBlocked && isDay && phenomenon !== "embers" ? birdSeason * calmSkyScale * wildlifeExposure * desertWildlifeScale * rainbowBirdBoost * (state.palette === "dawn" ? 1.35 : 1) : 0;
-  const dawnChorus = birdGain > 0 && state.palette === "dawn";
-  const gullGain = wildlifeEnabled && (biome === "coastal" || biome === "nautical") && isDay && !isStorm && phenomenon !== "sandstorm" && phenomenon !== "ashfall" && phenomenon !== "hail" && !isSubterranean && !isUnderwater ? 0.18 * wildlifeExposure * (rainLike ? 0.5 : 1) : 0;
-  const owlHabitat = season === "autumn" || season === "winter" || biome === "forest" || phenomenon === "blood-moon";
-  const owlGain = !wildlifeBlocked && isNight && owlHabitat && phenomenon !== "embers" ? 0.18 * (isFog ? 1.15 : calmSkyScale) * wildlifeExposure * (biome === "forest" ? 1.2 : 1) : 0;
-  const frogBlocked = !wildlifeEnabled || isUnderwater || isStorm || isSnow || phenomenon === "sandstorm" || phenomenon === "ashfall" || phenomenon === "embers" || phenomenon === "hail" || windFactor > 0.7;
-  const frogWarmSeason = season === "spring" || season === "summer";
-  const frogTrigger = biome === "water" || condition === "rain" || isFog || frogWarmSeason && state.palette === "dusk";
-  const frogGain = !frogBlocked && isNight && frogWarmSeason && frogTrigger ? 0.17 * wildlifeExposure * (biome === "water" ? 1.35 : condition === "rain" ? 1.15 : 0.9) : 0;
-  const cicadaSeasonMatch = season === "summer" && isHot || season === "spring" && isHotSpring || phenomenon === "heat-haze";
-  const cicadaGain = !wildlifeBlocked && cicadaSeasonMatch && isDay && state.palette === "day" && (condition === "clear" || condition === "cloudy") && phenomenon !== "embers" ? 0.16 * wildlifeExposure * (biome === "forest" ? 1.2 : 1) * (phenomenon === "heat-haze" ? 1.25 : 1) : 0;
+  const rainbowBirdBoost = has("rainbow") && !isEclipse ? 1.25 : 1;
+  const birdGain = !wildlifeBlocked && isDay && !has("embers") ? birdSeason * calmSkyScale * wildlifeExposure * desertWildlifeScale * rainbowBirdBoost * (diurnal.phase === "dawn" ? 1.35 : 1) * (isCanopy ? 1.2 : 1) : 0;
+  const dawnChorus = birdGain > 0 && diurnal.phase === "dawn";
+  const gullGain = wildlifeEnabled && (biome === "coastal" || biome === "nautical") && isDay && !isStorm && !has("sandstorm") && !has("ashfall") && !has("hail") && !isSubterranean && !isUnderwater && !isSpace ? 0.18 * wildlifeExposure * diurnalDayScale * (rainLike ? 0.5 : 1) : 0;
+  const owlHabitat = season === "autumn" || season === "winter" || biome === "forest" || biome === "swamp" || isCanopy || has("blood-moon");
+  const owlGain = !wildlifeBlocked && isNight && owlHabitat && !has("embers") ? 0.18 * (isFog ? 1.15 : calmSkyScale) * wildlifeExposure * (biome === "forest" || biome === "swamp" ? 1.2 : 1) : 0;
+  const frogBlocked = !wildlifeEnabled || isUnderwater || isSpace || isStorm || isSnow || has("sandstorm") || has("ashfall") || has("embers") || has("hail") || windFactor > 0.7;
+  const frogWarmSeason = season === "spring" || season === "summer" || biome === "swamp";
+  const frogTrigger = biome === "water" || biome === "swamp" || condition === "rain" || isFog || frogWarmSeason && diurnal.phase === "dusk";
+  const frogGain = !frogBlocked && isNight && frogWarmSeason && frogTrigger ? 0.17 * wildlifeExposure * (biome === "swamp" ? 1.55 : biome === "water" ? 1.35 : condition === "rain" ? 1.15 : 0.9) : 0;
+  const cicadaSeasonMatch = season === "summer" && isHot || season === "spring" && isHotSpring || has("heat-haze");
+  const cicadaGain = !wildlifeBlocked && cicadaSeasonMatch && isDay && diurnal.phase === "day" && (condition === "clear" || condition === "cloudy") && !has("embers") ? 0.16 * wildlifeExposure * (biome === "forest" || isCanopy ? 1.2 : 1) * (has("heat-haze") ? 1.25 : 1) : 0;
   const caveDripGain = isSubterranean ? 0.22 + (rainLike ? 0.14 : 0) : 0;
   const thunderPresetScale = mixPreset === "asmr" ? 0.45 : mixPreset === "cinematic" ? 1.25 : mixPreset === "study" ? 0.55 : 1;
-  const thunderGainScale = isStorm && !isUnderwater ? clamp((0.45 + normalizedIntensity * 0.48) * byExposure(exposure, 1, 0.88, 0.58, 0.18) * thunderPresetScale, 0, 1) : 0;
-  const thunderProximity = isStorm && !isUnderwater ? clamp(0.2 + normalizedIntensity * 0.6, 0, 1) : 0;
-  const stormRumbleGain = isStorm && !isUnderwater ? clamp((0.24 + normalizedIntensity * 0.28) * byExposure(exposure, 1, 0.85, 0.55, 0.2) * (mixPreset === "cinematic" ? 1.25 : mixPreset === "asmr" ? 0.65 : 1), 0, 0.65) : condition === "rain" && normalizedIntensity >= 0.72 && !isUnderwater ? clamp(0.14 * byExposure(exposure, 1, 0.8, 0.45, 0.15), 0, 0.22) : 0;
+  const thunderGainScale = isStorm && !isUnderwater && !isSpace ? clamp((0.45 + normalizedIntensity * 0.48) * byExposure(exposure, 1, 0.88, 0.58, 0.18) * thunderPresetScale, 0, 1) : 0;
+  const thunderProximity = isStorm && !isUnderwater && !isSpace ? clamp(0.2 + normalizedIntensity * 0.6, 0, 1) : 0;
+  const stormRumbleGain = isStorm && !isUnderwater && !isSpace ? clamp((0.24 + normalizedIntensity * 0.28) * byExposure(exposure, 1, 0.85, 0.55, 0.2) * (mixPreset === "cinematic" ? 1.25 : mixPreset === "asmr" ? 0.65 : 1), 0, 0.65) : condition === "rain" && normalizedIntensity >= 0.72 && !isUnderwater && !isSpace ? clamp(0.14 * byExposure(exposure, 1, 0.8, 0.45, 0.15), 0, 0.22) : 0;
   const studyWildlifeScale = mixPreset === "study" ? 0.2 : 1;
   const asmrSharpScale = mixPreset === "asmr" ? 0 : 1;
   const asmrHearthScale = mixPreset === "asmr" ? 1.25 : 1;
-  const reverbWet = clamp(EXPOSURE_REVERB_WET[exposure] * (mixPreset === "cinematic" ? 1.2 : 1), 0, 0.75);
+  const reverbWet = clamp(EXPOSURE_REVERB_WET[exposure] * (acousticSpace === "hall-cathedral" ? 1.65 : acousticSpace === "alley-plaza" ? 1.25 : 1) * (mixPreset === "cinematic" ? 1.2 : 1), 0, 0.78);
   return {
     active: true,
     exposure,
@@ -6752,6 +8499,10 @@ function resolveSoundscapeProfile(state, prefs, visible = true) {
     mixPreset,
     vehicleKind,
     reverbKind,
+    acousticSpace,
+    daylightFactor: round3(diurnal.daylight),
+    microEventsEnabled,
+    worldChimesEnabled,
     wildlifeEnabled,
     warmthEnabled,
     masterGain: round3(volume),
@@ -6792,6 +8543,14 @@ function resolveSoundscapeProfile(state, prefs, visible = true) {
     bubbleGain: round3(bubbleGain * ambienceVolume),
     vehicleCabinGain: round3(vehicleCabinGain * ambienceVolume),
     urbanHumGain: round3(urbanHumGain * ambienceVolume),
+    festivalCrowdGain: round3(festivalCrowdGain * ambienceVolume * studyWildlifeScale),
+    nightlifePulseGain: round3(nightlifePulseGain * ambienceVolume),
+    tavernGain: round3(tavernGain * ambienceVolume * studyWildlifeScale),
+    marketGain: round3(marketGain * ambienceVolume * studyWildlifeScale),
+    starshipHullGain: round3(starshipHullGain * ambienceVolume),
+    swampGain: round3(swampGain * ambienceVolume),
+    cathedralDraftGain: round3(cathedralDraftGain * ambienceVolume),
+    industrialHumGain: round3(industrialHumGain * ambienceVolume),
     clockTickGain: round3(clockTickGain * ambienceVolume * studyWildlifeScale * asmrSharpScale),
     eclipseDroneGain: round3(eclipseDroneGain * ambienceVolume),
     stormRumbleGain: round3(stormRumbleGain * thunderVolume),
@@ -6857,31 +8616,37 @@ function createNoiseBuffer(ctx, seconds, mode, channels = 2) {
     const data = buffer.getChannelData(channel);
     data.set(scratch.subarray(0, length));
     for (let index = 0;index < fade; index += 1) {
-      const mix2 = index / fade;
-      data[index] = scratch[index] * Math.sin(mix2 * Math.PI * 0.5) + scratch[length + index] * Math.cos(mix2 * Math.PI * 0.5);
+      const mix = index / fade;
+      data[index] = scratch[index] * Math.sin(mix * Math.PI * 0.5) + scratch[length + index] * Math.cos(mix * Math.PI * 0.5);
     }
   }
   return buffer;
 }
-function createImpulseResponse(ctx, seconds) {
+function createImpulseResponse(ctx, seconds, space = "open-air") {
   const length = Math.max(1, Math.floor(ctx.sampleRate * seconds));
   const buffer = ctx.createBuffer(2, length, ctx.sampleRate);
+  const decayExp = space === "hall-cathedral" ? 1.9 : space === "cavern" ? 2.1 : space === "metal-hull" ? 2.4 : space === "cozy-room" ? 3.2 : 2.6;
+  const airDamp = space === "cavern" ? 0.55 : space === "metal-hull" ? 0.96 : 0.92;
   for (let channel = 0;channel < 2; channel += 1) {
     const data = buffer.getChannelData(channel);
     let smoothed = 0;
     let energy = 0;
     for (let index = 0;index < length; index += 1) {
       const t = index / length;
-      const alpha = 0.92 - 0.82 * t;
+      const alpha = Math.max(0.05, airDamp - 0.82 * t);
       smoothed += alpha * (Math.random() * 2 - 1 - smoothed);
-      const value = smoothed * Math.pow(1 - t, 2.6);
+      const value = smoothed * Math.pow(1 - t, decayExp);
       data[index] = value;
       energy += value * value;
     }
-    for (let reflection = 0;reflection < 9; reflection += 1) {
-      const at = Math.floor(ctx.sampleRate * (0.008 + Math.random() * 0.075));
-      if (at < length)
-        data[at] = (data[at] ?? 0) + (Math.random() < 0.5 ? -1 : 1) * (0.25 + Math.random() * 0.35) * Math.sqrt(energy / length) * 20;
+    const reflCount = space === "alley-plaza" ? 14 : space === "metal-hull" ? 16 : 9;
+    const baseRms = Math.sqrt(energy / length);
+    for (let reflection = 0;reflection < reflCount; reflection += 1) {
+      const delaySec = space === "alley-plaza" ? 0.045 + reflection * 0.028 + Math.random() * 0.02 : space === "metal-hull" ? 0.004 + reflection * 0.009 : 0.008 + Math.random() * 0.075;
+      const at = Math.floor(ctx.sampleRate * delaySec);
+      if (at < length) {
+        data[at] = (data[at] ?? 0) + (Math.random() < 0.5 ? -1 : 1) * (0.25 + Math.random() * 0.35) * baseRms * 20;
+      }
     }
     let total = 0;
     for (let index = 0;index < length; index += 1)
@@ -7180,7 +8945,8 @@ var GENERATOR_KEYS = [
   "clockTick",
   "condensation",
   "creak",
-  "stormRumble"
+  "stormRumble",
+  "microEvent"
 ];
 
 class WeatherSoundscape {
@@ -7191,9 +8957,9 @@ class WeatherSoundscape {
   lastExposure = null;
   ducked = false;
   duckEnabled = true;
-  customTrackConfig = null;
-  customTrackBuffer = null;
-  pendingCustomTrackBase64 = null;
+  customTrackConfigs = [null, null, null];
+  customTrackBuffers = [null, null, null];
+  pendingCustomTrackBase64s = [null, null, null];
   clockTickParity = 0;
   appliedWindCenter = 0;
   requestSampleCb;
@@ -7226,7 +8992,8 @@ class WeatherSoundscape {
     clockTick: 0,
     condensation: 0,
     creak: 0,
-    stormRumble: 0
+    stormRumble: 0,
+    microEvent: 0
   };
   crickets = [];
   destroyed = false;
@@ -7245,34 +9012,52 @@ class WeatherSoundscape {
       g.duckGain.gain.setTargetAtTime(target, now, tc);
     } catch {}
   }
-  setCustomTrackConfig(config) {
-    this.customTrackConfig = config;
+  customTrackBranchKey(slot) {
+    return slot === 1 ? "customTrack1" : slot === 2 ? "customTrack2" : "customTrack";
+  }
+  setCustomTrackConfig(config, slot = 0) {
+    const targetSlot = config?.slot ?? slot;
+    this.customTrackConfigs[targetSlot] = config ? { ...config, slot: targetSlot } : null;
     if (!config) {
-      this.customTrackBuffer = null;
-      this.pendingCustomTrackBase64 = null;
+      this.customTrackBuffers[targetSlot] = null;
+      this.pendingCustomTrackBase64s[targetSlot] = null;
     }
     const g = this.graph;
     if (!g || this.destroyed)
       return;
     this.applyCustomTrackState(g, g.ctx.currentTime);
   }
-  provideCustomTrackAudio(base64) {
+  setCustomTracksConfig(tracks) {
+    for (const slot of [0, 1, 2]) {
+      const cfg = tracks[slot] ?? null;
+      this.customTrackConfigs[slot] = cfg ? { ...cfg, slot } : null;
+      if (!cfg) {
+        this.customTrackBuffers[slot] = null;
+        this.pendingCustomTrackBase64s[slot] = null;
+      }
+    }
+    const g = this.graph;
+    if (!g || this.destroyed)
+      return;
+    this.applyCustomTrackState(g, g.ctx.currentTime);
+  }
+  provideCustomTrackAudio(base64, slot = 0) {
     if (this.destroyed)
       return;
     if (!base64) {
-      this.customTrackBuffer = null;
-      this.pendingCustomTrackBase64 = null;
+      this.customTrackBuffers[slot] = null;
+      this.pendingCustomTrackBase64s[slot] = null;
       if (this.graph)
         this.applyCustomTrackState(this.graph, this.graph.ctx.currentTime);
       return;
     }
     if (!this.graph) {
-      this.pendingCustomTrackBase64 = base64;
+      this.pendingCustomTrackBase64s[slot] = base64;
       return;
     }
-    this.decodeAndInstallCustomTrack(base64);
+    this.decodeAndInstallCustomTrack(base64, slot);
   }
-  async decodeAndInstallCustomTrack(base64) {
+  async decodeAndInstallCustomTrack(base64, slot = 0) {
     const g = this.graph;
     if (this.destroyed || !g || typeof g.ctx.decodeAudioData !== "function")
       return;
@@ -7284,26 +9069,31 @@ class WeatherSoundscape {
       const decoded = await g.ctx.decodeAudioData(bytes.buffer.slice(0));
       if (this.destroyed || this.graph !== g)
         return;
-      this.customTrackBuffer = decoded;
-      if (g.branches.customTrack.active) {
-        this.stopBranchNow(g.branches.customTrack);
+      this.customTrackBuffers[slot] = decoded;
+      const bKey = this.customTrackBranchKey(slot);
+      if (g.branches[bKey].active) {
+        this.stopBranchNow(g.branches[bKey]);
       }
       this.applyCustomTrackState(g, g.ctx.currentTime);
     } catch {
       if (!this.destroyed)
-        this.customTrackBuffer = null;
+        this.customTrackBuffers[slot] = null;
     }
   }
   applyCustomTrackState(g, now) {
-    const active = Boolean(this.lastProfile?.active && this.customTrackConfig?.enabled && this.customTrackBuffer && (this.customTrackConfig.volume ?? 0) > 0.001);
-    const vol = active ? clamp(this.customTrackConfig.volume, 0, 1) * 0.85 : 0;
-    const isRoom = (this.customTrackConfig?.routing ?? "room") === "room";
-    try {
-      g.customTrackGain.gain.setTargetAtTime(vol, now, 0.45);
-      g.customTrackRoomGain.gain.setTargetAtTime(isRoom ? 1 : 0, now, 0.35);
-      g.customTrackExtGain.gain.setTargetAtTime(isRoom ? 0 : 1, now, 0.35);
-      this.syncBranchActive(g, "customTrack", active);
-    } catch {}
+    for (const slot of [0, 1, 2]) {
+      const cfg = this.customTrackConfigs[slot];
+      const buf = this.customTrackBuffers[slot];
+      const active = Boolean(this.lastProfile?.active && cfg?.enabled && buf && (cfg.volume ?? 0) > 0.001);
+      const vol = active ? clamp(cfg.volume, 0, 1) * 0.85 : 0;
+      const isRoom = (cfg?.routing ?? "room") === "room";
+      try {
+        g.customTrackGains[slot].gain.setTargetAtTime(vol, now, 0.45);
+        g.customTrackRoomGains[slot].gain.setTargetAtTime(isRoom ? 1 : 0, now, 0.35);
+        g.customTrackExtGains[slot].gain.setTargetAtTime(isRoom ? 0 : 1, now, 0.35);
+        this.syncBranchActive(g, this.customTrackBranchKey(slot), active);
+      } catch {}
+    }
   }
   provideSample(key, base64) {
     if (this.destroyed)
@@ -7420,6 +9210,38 @@ class WeatherSoundscape {
         g.thunderDistantGain.gain.setTargetAtTime(profile.stormRumbleGain * 0.85, now, 0.7);
         swap("thunderDistant", profile.stormRumbleGain > 0.0005);
         break;
+      case "festival_crowd":
+        g.festivalCrowdGain.gain.setTargetAtTime(profile.festivalCrowdGain * 0.95, now, 0.55);
+        swap("festivalCrowd", profile.festivalCrowdGain > 0.0005);
+        break;
+      case "nightlife_pulse":
+        g.nightlifePulseGain.gain.setTargetAtTime(profile.nightlifePulseGain * 0.92, now, 0.55);
+        swap("nightlifePulse", profile.nightlifePulseGain > 0.0005);
+        break;
+      case "tavern_ambience":
+        g.tavernGain.gain.setTargetAtTime(profile.tavernGain * 0.92, now, 0.55);
+        swap("tavern", profile.tavernGain > 0.0005);
+        break;
+      case "market_plaza":
+        g.marketGain.gain.setTargetAtTime(profile.marketGain * 0.92, now, 0.55);
+        swap("market", profile.marketGain > 0.0005);
+        break;
+      case "starship_hull":
+        g.starshipHullGain.gain.setTargetAtTime(profile.starshipHullGain * 0.95, now, 0.55);
+        swap("starshipHull", profile.starshipHullGain > 0.0005);
+        break;
+      case "swamp_night":
+        g.swampGain.gain.setTargetAtTime(profile.swampGain * 0.9, now, 0.55);
+        swap("swamp", profile.swampGain > 0.0005);
+        break;
+      case "cathedral_draft":
+        g.cathedralDraftGain.gain.setTargetAtTime(profile.cathedralDraftGain * 0.9, now, 0.55);
+        swap("cathedralDraft", profile.cathedralDraftGain > 0.0005);
+        break;
+      case "industrial_hum":
+        g.industrialHumGain.gain.setTargetAtTime(profile.industrialHumGain * 0.88, now, 0.55);
+        swap("industrialHum", profile.industrialHumGain > 0.0005);
+        break;
     }
   }
   applyRainMix(g, profile, now, timeConstant) {
@@ -7518,6 +9340,22 @@ class WeatherSoundscape {
       if (profile.stormRumbleGain > 0.0005) {
         this.ensureSampleRequested("thunder_distant");
       }
+      if (profile.festivalCrowdGain > 0.0005)
+        this.ensureSampleRequested("festival_crowd");
+      if (profile.nightlifePulseGain > 0.0005)
+        this.ensureSampleRequested("nightlife_pulse");
+      if (profile.tavernGain > 0.0005)
+        this.ensureSampleRequested("tavern_ambience");
+      if (profile.marketGain > 0.0005)
+        this.ensureSampleRequested("market_plaza");
+      if (profile.starshipHullGain > 0.0005)
+        this.ensureSampleRequested("starship_hull");
+      if (profile.swampGain > 0.0005)
+        this.ensureSampleRequested("swamp_night");
+      if (profile.cathedralDraftGain > 0.0005)
+        this.ensureSampleRequested("cathedral_draft");
+      if (profile.industrialHumGain > 0.0005)
+        this.ensureSampleRequested("industrial_hum");
       g.windGain.gain.setTargetAtTime(profile.windGain, now, layer);
       g.whistleGain.gain.setTargetAtTime(profile.windWhistleGain * 3, now, layer);
       g.gritGain.gain.setTargetAtTime(profile.sandGritGain, now, layer);
@@ -7555,6 +9393,15 @@ class WeatherSoundscape {
       const vehicleTone = profile.vehicleKind === "train" ? 240 : profile.vehicleKind === "carriage" ? 320 : profile.vehicleKind === "vessel" ? 125 : 170;
       g.vehicleFilter.frequency.setTargetAtTime(vehicleTone, now, 0.8);
       g.urbanGain.gain.setTargetAtTime(profile.urbanHumGain * 0.65, now, 1);
+      g.festivalCrowdGain.gain.setTargetAtTime(profile.festivalCrowdGain * (this.sampleBuffers.has("festival_crowd") ? 0.95 : 0.48), now, 1);
+      g.nightlifePulseGain.gain.setTargetAtTime(profile.nightlifePulseGain * (this.sampleBuffers.has("nightlife_pulse") ? 0.92 : 0.52), now, 1);
+      g.nightlifePulseFilter.frequency.setTargetAtTime(profile.exposure === "indoor" || profile.exposure === "vehicle" ? 190 : profile.daylightFactor > 0.6 ? 620 : 380, now, 0.9);
+      g.tavernGain.gain.setTargetAtTime(profile.tavernGain * (this.sampleBuffers.has("tavern_ambience") ? 0.92 : 0.45), now, 1);
+      g.marketGain.gain.setTargetAtTime(profile.marketGain * (this.sampleBuffers.has("market_plaza") ? 0.92 : 0.46), now, 1);
+      g.starshipHullGain.gain.setTargetAtTime(profile.starshipHullGain * (this.sampleBuffers.has("starship_hull") ? 0.95 : 0.58), now, 1.1);
+      g.swampGain.gain.setTargetAtTime(profile.swampGain * (this.sampleBuffers.has("swamp_night") ? 0.9 : 0.48), now, 1.1);
+      g.cathedralDraftGain.gain.setTargetAtTime(profile.cathedralDraftGain * (this.sampleBuffers.has("cathedral_draft") ? 0.9 : 0.52), now, 1.1);
+      g.industrialHumGain.gain.setTargetAtTime(profile.industrialHumGain * (this.sampleBuffers.has("industrial_hum") ? 0.88 : 0.52), now, 1);
       g.clockTickGain.gain.setTargetAtTime(profile.clockTickGain * 0.55, now, 0.6);
       g.eclipseDroneGain.gain.setTargetAtTime(profile.eclipseDroneGain * 0.35, now, 1.4);
       g.eclipseDroneFilter.frequency.setTargetAtTime(profile.shimmerStyle === "blood-moon" ? 210 : 155, now, 1.2);
@@ -7583,7 +9430,7 @@ class WeatherSoundscape {
       g.frogGain.gain.setTargetAtTime(profile.frogGain * 0.65, now, 1.2);
       g.caveGain.gain.setTargetAtTime(profile.caveDripGain, now, layer);
       const wantRainWindow = hasRainWindowSample && (indoor && profile.rainWashGain > 0.0005 || profile.exposure === "sheltered" && profile.shelteredRoofGain > 0.0005);
-      this.syncReverbActive(g, profile.reverbWet > 0.001, profile.reverbKind);
+      this.syncReverbActive(g, profile.reverbWet > 0.001, profile.acousticSpace);
       this.syncBranchActive(g, "rainWash", profile.rainWashGain > 0.0005);
       this.syncBranchActive(g, "rainPatter", profile.rainPatterGain > 0.0005 && !hasRainOutdoorSample && !(indoor && hasRainWindowSample));
       this.syncBranchActive(g, "rainWindow", wantRainWindow);
@@ -7602,6 +9449,14 @@ class WeatherSoundscape {
       this.syncBranchActive(g, "underwater", profile.underwaterGain > 0.0005);
       this.syncBranchActive(g, "vehicle", profile.vehicleCabinGain > 0.0005);
       this.syncBranchActive(g, "urban", profile.urbanHumGain > 0.0005);
+      this.syncBranchActive(g, "festivalCrowd", profile.festivalCrowdGain > 0.0005);
+      this.syncBranchActive(g, "nightlifePulse", profile.nightlifePulseGain > 0.0005);
+      this.syncBranchActive(g, "tavern", profile.tavernGain > 0.0005);
+      this.syncBranchActive(g, "market", profile.marketGain > 0.0005);
+      this.syncBranchActive(g, "starshipHull", profile.starshipHullGain > 0.0005);
+      this.syncBranchActive(g, "swamp", profile.swampGain > 0.0005);
+      this.syncBranchActive(g, "cathedralDraft", profile.cathedralDraftGain > 0.0005);
+      this.syncBranchActive(g, "industrialHum", profile.industrialHumGain > 0.0005);
       this.syncBranchActive(g, "nightMeadow", profile.cricketGain > 0.0005 && hasNightMeadowSample);
       this.syncBranchActive(g, "thunderDistant", profile.stormRumbleGain > 0.0005 && hasThunderDistantSample);
       this.syncBranchActive(g, "eclipseDrone", profile.eclipseDroneGain > 0.0005);
@@ -7652,6 +9507,150 @@ class WeatherSoundscape {
       source.start(t0);
       source.stop(t0 + duration + 0.05);
       this.disposeOnEnd(source, [panner.node, out]);
+    } catch {}
+  }
+  triggerFireworkAudio(panX01 = 0.5, distance01 = 0.4, style = "chrysanthemum") {
+    const profile = this.lastProfile;
+    if (this.destroyed || !profile || !profile.active || profile.exposure === "underwater" || profile.exposure === "space") {
+      return;
+    }
+    if (!this.ensureGraph() || !this.graph)
+      return;
+    const g = this.graph;
+    const ctx = g.ctx;
+    if (ctx.state === "suspended") {
+      ctx.resume().catch(() => {});
+    }
+    try {
+      const dist = clamp(distance01, 0.1, 1);
+      const pan = clamp((panX01 - 0.5) * 1.4, -0.82, 0.82);
+      const tBurst = ctx.currentTime + 0.06 + dist * 0.42;
+      const loudness = clamp(0.32 * (1 - dist * 0.45), 0.12, 0.36);
+      const panner = this.createPanner(pan);
+      const boomNoise = ctx.createBufferSource();
+      boomNoise.buffer = g.brown;
+      const boomFilter = ctx.createBiquadFilter();
+      boomFilter.type = "lowpass";
+      boomFilter.frequency.setValueAtTime(520 - dist * 240, tBurst);
+      boomFilter.frequency.exponentialRampToValueAtTime(90, tBurst + 0.65);
+      const boomGain = ctx.createGain();
+      boomGain.gain.setValueAtTime(0.0001, tBurst);
+      boomGain.gain.linearRampToValueAtTime(loudness * 1.35, tBurst + 0.014);
+      boomGain.gain.exponentialRampToValueAtTime(0.0001, tBurst + 0.72 + dist * 0.3);
+      boomNoise.connect(boomFilter);
+      boomFilter.connect(boomGain);
+      boomGain.connect(panner.node);
+      panner.node.connect(g.wetBus);
+      boomNoise.start(tBurst, Math.random() * 4);
+      boomNoise.stop(tBurst + 1.05);
+      this.disposeOnEnd(boomNoise, [boomFilter, boomGain, panner.node]);
+      const subOsc = ctx.createOscillator();
+      subOsc.type = "sine";
+      subOsc.frequency.setValueAtTime(108, tBurst);
+      subOsc.frequency.exponentialRampToValueAtTime(42, tBurst + 0.38);
+      const subGain = ctx.createGain();
+      subGain.gain.setValueAtTime(0.0001, tBurst);
+      subGain.gain.linearRampToValueAtTime(loudness * 0.72, tBurst + 0.012);
+      subGain.gain.exponentialRampToValueAtTime(0.0001, tBurst + 0.42);
+      subOsc.connect(subGain);
+      subGain.connect(g.wetBus);
+      subOsc.start(tBurst);
+      subOsc.stop(tBurst + 0.45);
+      this.disposeOnEnd(subOsc, [subGain]);
+      const crackleCount = style === "crackle" ? 9 : style === "willow" ? 6 : 4;
+      for (let i = 0;i < crackleCount; i += 1) {
+        const tc = tBurst + 0.14 + i * 0.055 + Math.random() * 0.09;
+        const cSrc = ctx.createBufferSource();
+        cSrc.buffer = g.white;
+        const cFilter = ctx.createBiquadFilter();
+        cFilter.type = "bandpass";
+        cFilter.frequency.value = rand(2400, 5600);
+        cFilter.Q.value = 3.2;
+        const cGain = ctx.createGain();
+        cGain.gain.setValueAtTime(0.0001, tc);
+        cGain.gain.linearRampToValueAtTime(loudness * rand(0.18, 0.42), tc + 0.004);
+        cGain.gain.exponentialRampToValueAtTime(0.0001, tc + rand(0.025, 0.06));
+        const cPan = this.createPanner(clamp(pan + rand(-0.22, 0.22), -0.9, 0.9));
+        cSrc.connect(cFilter);
+        cFilter.connect(cGain);
+        cGain.connect(cPan.node);
+        cPan.node.connect(g.bus);
+        cSrc.start(tc, Math.random() * 1.4);
+        cSrc.stop(tc + 0.075);
+        this.disposeOnEnd(cSrc, [cFilter, cGain, cPan.node]);
+      }
+    } catch {}
+  }
+  triggerBolideAudio(panX01 = 0.5) {
+    const profile = this.lastProfile;
+    if (this.destroyed || !profile || !profile.active || profile.exposure === "underground" || profile.exposure === "underwater") {
+      return;
+    }
+    if (!this.ensureGraph() || !this.graph)
+      return;
+    const g = this.graph;
+    const ctx = g.ctx;
+    if (ctx.state !== "running")
+      return;
+    try {
+      const t0 = ctx.currentTime + 0.04;
+      const pan = clamp((panX01 - 0.5) * 1.3, -0.78, 0.78);
+      const osc = ctx.createOscillator();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(1760, t0);
+      osc.frequency.exponentialRampToValueAtTime(880, t0 + 0.75);
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(0.075, t0 + 0.14);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.85);
+      const panner = this.createPanner(pan);
+      osc.connect(gain);
+      gain.connect(panner.node);
+      panner.node.connect(g.wetBus);
+      osc.start(t0);
+      osc.stop(t0 + 0.88);
+      this.disposeOnEnd(osc, [gain, panner.node]);
+    } catch {}
+  }
+  triggerWorldChime(hour24) {
+    const profile = this.lastProfile;
+    if (this.destroyed || !profile || !profile.active || !profile.worldChimesEnabled || profile.exposure === "underwater" || profile.exposure === "space") {
+      return;
+    }
+    const chimeBiome = profile.biome === "cathedral" || profile.biome === "urban" || profile.biome === "festival" || profile.biome === "market" || profile.biome === "entertainment";
+    if (!chimeBiome)
+      return;
+    if (!this.ensureGraph() || !this.graph)
+      return;
+    const g = this.graph;
+    const ctx = g.ctx;
+    if (ctx.state !== "running")
+      return;
+    try {
+      const strikes = Math.max(1, Math.min(3, (hour24 % 12 || 12) <= 3 ? hour24 % 12 || 12 : 2));
+      const baseFreq = profile.biome === "festival" ? 392 : profile.biome === "cathedral" ? 261.63 : 329.63;
+      const pan = rand(-0.42, 0.42);
+      for (let i = 0;i < strikes; i += 1) {
+        const t = ctx.currentTime + 0.1 + i * 1.45;
+        const partials = [1, 2, 2.756];
+        const weights = [0.1, 0.042, 0.02];
+        for (let pIdx = 0;pIdx < partials.length; pIdx += 1) {
+          const osc = ctx.createOscillator();
+          osc.type = "sine";
+          osc.frequency.value = baseFreq * partials[pIdx];
+          const gain = ctx.createGain();
+          gain.gain.setValueAtTime(0.0001, t);
+          gain.gain.linearRampToValueAtTime(weights[pIdx], t + 0.025);
+          gain.gain.exponentialRampToValueAtTime(0.0001, t + 2.6 - pIdx * 0.55);
+          const panner = this.createPanner(pan);
+          osc.connect(gain);
+          gain.connect(panner.node);
+          panner.node.connect(g.wetBus);
+          osc.start(t);
+          osc.stop(t + 2.7);
+          this.disposeOnEnd(osc, [gain, panner.node]);
+        }
+      }
     } catch {}
   }
   destroy() {
@@ -7861,7 +9860,116 @@ class WeatherSoundscape {
       if (p.cricketGain > 0) {
         this.runCrickets(now, horizon);
       }
+      if (p.microEventsEnabled) {
+        this.runInterval("microEvent", now, horizon, (t) => this.scheduleMicroEvent(t, p));
+      }
     } catch {}
+  }
+  scheduleMicroEvent(t, p) {
+    const g = this.graph;
+    if (!g || p.mixPreset === "asmr")
+      return rand(18, 32);
+    const ctx = g.ctx;
+    try {
+      if ((p.biome === "urban" || p.biome === "industrial") && p.rainWashGain > 0.1) {
+        const src = ctx.createBufferSource();
+        src.buffer = g.pink;
+        const flt = ctx.createBiquadFilter();
+        flt.type = "bandpass";
+        flt.frequency.setValueAtTime(420, t);
+        flt.frequency.exponentialRampToValueAtTime(1100, t + 1.1);
+        flt.frequency.exponentialRampToValueAtTime(360, t + 2.3);
+        flt.Q.value = 1.4;
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(0.0001, t);
+        gain.gain.linearRampToValueAtTime(0.09, t + 1.05);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + 2.4);
+        const dir = Math.random() < 0.5 ? -1 : 1;
+        const pan = this.createPanner(-0.75 * dir);
+        pan.pan?.linearRampToValueAtTime(0.75 * dir, t + 2.3);
+        src.connect(flt);
+        flt.connect(gain);
+        gain.connect(pan.node);
+        pan.node.connect(g.bus);
+        src.start(t, Math.random() * 4);
+        src.stop(t + 2.5);
+        this.disposeOnEnd(src, [flt, gain, pan.node]);
+      } else if (p.biome === "tavern" || p.biome === "market") {
+        const freq = rand(2100, 3400);
+        const osc = ctx.createOscillator();
+        osc.type = "sine";
+        osc.frequency.value = freq;
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(0.0001, t);
+        gain.gain.linearRampToValueAtTime(0.032, t + 0.006);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.19);
+        const pan = this.createPanner(rand(-0.55, 0.55));
+        osc.connect(gain);
+        gain.connect(pan.node);
+        pan.node.connect(g.nearBus);
+        osc.start(t);
+        osc.stop(t + 0.22);
+        this.disposeOnEnd(osc, [gain, pan.node]);
+      } else if (p.biome === "festival" || p.biome === "entertainment") {
+        const src = ctx.createBufferSource();
+        src.buffer = g.pink;
+        const flt = ctx.createBiquadFilter();
+        flt.type = "bandpass";
+        flt.frequency.value = rand(460, 820);
+        flt.Q.value = 1.6;
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(0.0001, t);
+        gain.gain.linearRampToValueAtTime(0.045, t + 0.35);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + 1.4);
+        const pan = this.createPanner(rand(-0.6, 0.6));
+        src.connect(flt);
+        flt.connect(gain);
+        gain.connect(pan.node);
+        pan.node.connect(g.wetBus);
+        src.start(t, Math.random() * 4);
+        src.stop(t + 1.5);
+        this.disposeOnEnd(src, [flt, gain, pan.node]);
+      } else if (p.biome === "industrial") {
+        const src = ctx.createBufferSource();
+        src.buffer = g.white;
+        const flt = ctx.createBiquadFilter();
+        flt.type = "bandpass";
+        flt.frequency.value = rand(1800, 3200);
+        flt.Q.value = 1.8;
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(0.0001, t);
+        gain.gain.linearRampToValueAtTime(0.055, t + 0.18);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + 1.35);
+        const pan = this.createPanner(rand(-0.65, 0.65));
+        src.connect(flt);
+        flt.connect(gain);
+        gain.connect(pan.node);
+        pan.node.connect(g.wetBus);
+        src.start(t, Math.random());
+        src.stop(t + 1.42);
+        this.disposeOnEnd(src, [flt, gain, pan.node]);
+      } else if (p.biome === "starship" || p.exposure === "space") {
+        const src = ctx.createBufferSource();
+        src.buffer = g.brown;
+        const flt = ctx.createBiquadFilter();
+        flt.type = "bandpass";
+        flt.frequency.value = rand(180, 320);
+        flt.Q.value = 1.2;
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(0.0001, t);
+        gain.gain.linearRampToValueAtTime(0.035, t + 0.45);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + 1.8);
+        const pan = this.createPanner(rand(-0.45, 0.45));
+        src.connect(flt);
+        flt.connect(gain);
+        gain.connect(pan.node);
+        pan.node.connect(g.nearBus);
+        src.start(t, Math.random() * 4);
+        src.stop(t + 1.9);
+        this.disposeOnEnd(src, [flt, gain, pan.node]);
+      }
+    } catch {}
+    return rand(15, 32);
   }
   runInterval(key, now, horizon, step) {
     let t = this.next[key];
@@ -8453,20 +10561,20 @@ class WeatherSoundscape {
     const sample = this.sampleBuffers.get("foghorn");
     if (sample) {
       const rate = rand(0.95, 1.05);
-      const dur2 = sample.duration / rate;
+      const dur = sample.duration / rate;
       const source = ctx.createBufferSource();
       source.buffer = sample;
       source.playbackRate.value = rate;
-      const gain2 = ctx.createGain();
-      gain2.gain.value = rand(0.55, 0.85);
-      const panner2 = this.createPanner(rand(-0.65, 0.65));
-      source.connect(gain2);
-      gain2.connect(panner2.node);
-      panner2.node.connect(g.foghornGain);
+      const gain = ctx.createGain();
+      gain.gain.value = rand(0.55, 0.85);
+      const panner = this.createPanner(rand(-0.65, 0.65));
+      source.connect(gain);
+      gain.connect(panner.node);
+      panner.node.connect(g.foghornGain);
       source.start(t);
-      source.stop(t + dur2 + 0.08);
-      this.disposeOnEnd(source, [gain2, panner2.node]);
-      return dur2 + rand(18, 38);
+      source.stop(t + dur + 0.08);
+      this.disposeOnEnd(source, [gain, panner.node]);
+      return dur + rand(18, 38);
     }
     const dur = rand(2.1, 3.1);
     const fundamental = rand(82, 106);
@@ -8660,60 +10768,59 @@ class WeatherSoundscape {
     this.disposeOnEnd(source, [filter, gain, panner.node]);
     return dur + rand(6, 16);
   }
-  syncReverbActive(g, active, kind) {
+  syncReverbActive(g, active, space) {
+    const spaceDurations = {
+      "cozy-room": 0.45,
+      "open-air": 1.35,
+      "alley-plaza": 1.1,
+      "metal-hull": 0.82,
+      cavern: 2.15,
+      "hall-cathedral": 2.75
+    };
     const getConvolver = (target) => {
-      if (target === "room") {
-        if (!g.roomConvolver) {
-          const conv = g.ctx.createConvolver();
-          conv.normalize = false;
-          conv.buffer = createImpulseResponse(g.ctx, 0.45);
-          conv.connect(g.reverbReturn);
-          g.roomConvolver = conv;
-        }
-        return g.roomConvolver;
-      }
-      if (!g.wideConvolver) {
-        const conv = g.ctx.createConvolver();
-        conv.normalize = false;
-        conv.buffer = createImpulseResponse(g.ctx, 1.5);
-        conv.connect(g.reverbReturn);
-        g.wideConvolver = conv;
-      }
-      return g.wideConvolver;
+      const existing = g.spaceConvolvers[target];
+      if (existing)
+        return existing;
+      const conv = g.ctx.createConvolver();
+      conv.normalize = false;
+      conv.buffer = createImpulseResponse(g.ctx, spaceDurations[target] ?? 1.2, target);
+      conv.connect(g.reverbReturn);
+      g.spaceConvolvers[target] = conv;
+      return conv;
     };
     if (active) {
       if (g.reverbStopTimer !== null) {
         window.clearTimeout(g.reverbStopTimer);
         g.reverbStopTimer = null;
       }
-      if (g.activeReverbKind !== kind) {
-        if (g.activeReverbKind !== null) {
-          const prev = g.activeReverbKind === "room" ? g.roomConvolver : g.wideConvolver;
+      if (g.activeAcousticSpace !== space) {
+        if (g.activeAcousticSpace !== null) {
+          const prev = g.spaceConvolvers[g.activeAcousticSpace];
           if (prev) {
             try {
               g.reverbSend.disconnect(prev);
             } catch {}
           }
         }
-        g.reverbSend.connect(getConvolver(kind));
-        g.activeReverbKind = kind;
+        g.reverbSend.connect(getConvolver(space));
+        g.activeAcousticSpace = space;
       }
       return;
     }
-    if (g.activeReverbKind !== null && g.reverbStopTimer === null) {
+    if (g.activeAcousticSpace !== null && g.reverbStopTimer === null) {
       g.reverbStopTimer = window.setTimeout(() => {
         g.reverbStopTimer = null;
         if (this.destroyed || !this.graph || this.graph !== g)
           return;
         if ((this.lastProfile?.reverbWet ?? 0) > 0.001)
           return;
-        const current = g.activeReverbKind === "room" ? g.roomConvolver : g.wideConvolver;
+        const current = g.activeAcousticSpace ? g.spaceConvolvers[g.activeAcousticSpace] : null;
         if (current) {
           try {
             g.reverbSend.disconnect(current);
           } catch {}
         }
-        g.activeReverbKind = null;
+        g.activeAcousticSpace = null;
       }, BRANCH_IDLE_STOP_MS);
     }
   }
@@ -8923,6 +11030,70 @@ class WeatherSoundscape {
         startLoop(g.brown, 0.74, g.urbanFilter);
         startLoop(g.pink, 0.88, g.urbanFilter);
         break;
+      case "festivalCrowd": {
+        const s = this.sampleBuffers.get("festival_crowd");
+        if (s)
+          startSampleLoop(s, g.festivalCrowdGain);
+        else
+          startLoop(g.pink, 0.92, g.festivalCrowdFilter);
+        break;
+      }
+      case "nightlifePulse": {
+        const s = this.sampleBuffers.get("nightlife_pulse");
+        if (s)
+          startSampleLoop(s, g.nightlifePulseFilter);
+        else
+          startLoop(g.brown, 0.78, g.nightlifePulseFilter);
+        break;
+      }
+      case "tavern": {
+        const s = this.sampleBuffers.get("tavern_ambience");
+        if (s)
+          startSampleLoop(s, g.tavernGain);
+        else
+          startLoop(g.pink, 0.85, g.tavernFilter);
+        break;
+      }
+      case "market": {
+        const s = this.sampleBuffers.get("market_plaza");
+        if (s)
+          startSampleLoop(s, g.marketGain);
+        else
+          startLoop(g.pink, 0.96, g.marketFilter);
+        break;
+      }
+      case "starshipHull": {
+        const s = this.sampleBuffers.get("starship_hull");
+        if (s)
+          startSampleLoop(s, g.starshipHullGain);
+        else
+          startLoop(g.brown, 0.62, g.starshipHullFilter);
+        break;
+      }
+      case "swamp": {
+        const s = this.sampleBuffers.get("swamp_night");
+        if (s)
+          startSampleLoop(s, g.swampGain);
+        else
+          startLoop(g.pink, 0.82, g.swampFilter);
+        break;
+      }
+      case "cathedralDraft": {
+        const s = this.sampleBuffers.get("cathedral_draft");
+        if (s)
+          startSampleLoop(s, g.cathedralDraftGain);
+        else
+          startLoop(g.brown, 0.68, g.cathedralDraftFilter);
+        break;
+      }
+      case "industrialHum": {
+        const s = this.sampleBuffers.get("industrial_hum");
+        if (s)
+          startSampleLoop(s, g.industrialHumGain);
+        else
+          startLoop(g.brown, 0.74, g.industrialHumFilter);
+        break;
+      }
       case "nightMeadow": {
         const meadowSample = this.sampleBuffers.get("night_meadow");
         if (meadowSample) {
@@ -8954,8 +11125,20 @@ class WeatherSoundscape {
         break;
       }
       case "customTrack": {
-        if (this.customTrackBuffer) {
-          startSampleLoop(this.customTrackBuffer, g.customTrackGain);
+        if (this.customTrackBuffers[0]) {
+          startSampleLoop(this.customTrackBuffers[0], g.customTrackGains[0]);
+        }
+        break;
+      }
+      case "customTrack1": {
+        if (this.customTrackBuffers[1]) {
+          startSampleLoop(this.customTrackBuffers[1], g.customTrackGains[1]);
+        }
+        break;
+      }
+      case "customTrack2": {
+        if (this.customTrackBuffers[2]) {
+          startSampleLoop(this.customTrackBuffers[2], g.customTrackGains[2]);
         }
         break;
       }
@@ -9147,6 +11330,30 @@ class WeatherSoundscape {
       const urbanGain = gainNode(0);
       const urbanFilter = filterNode("lowpass", 260, 0.65);
       chain(urbanFilter, urbanGain, bus);
+      const festivalCrowdGain = gainNode(0);
+      const festivalCrowdFilter = filterNode("bandpass", 620, 0.7);
+      chain(festivalCrowdFilter, festivalCrowdGain, bus);
+      const nightlifePulseGain = gainNode(0);
+      const nightlifePulseFilter = filterNode("lowpass", 380, 0.75);
+      chain(nightlifePulseFilter, nightlifePulseGain, bus);
+      const tavernGain = gainNode(0);
+      const tavernFilter = filterNode("bandpass", 480, 0.7);
+      chain(tavernFilter, tavernGain, nearBus);
+      const marketGain = gainNode(0);
+      const marketFilter = filterNode("bandpass", 760, 0.65);
+      chain(marketFilter, marketGain, bus);
+      const starshipHullGain = gainNode(0);
+      const starshipHullFilter = filterNode("lowpass", 180, 0.8);
+      chain(starshipHullFilter, starshipHullGain, nearBus);
+      const swampGain = gainNode(0);
+      const swampFilter = filterNode("lowpass", 820, 0.65);
+      chain(swampFilter, swampGain, bus);
+      const cathedralDraftGain = gainNode(0);
+      const cathedralDraftFilter = filterNode("bandpass", 340, 0.9);
+      chain(cathedralDraftFilter, cathedralDraftGain, wetBus);
+      const industrialHumGain = gainNode(0);
+      const industrialHumFilter = filterNode("lowpass", 420, 0.75);
+      chain(industrialHumFilter, industrialHumGain, bus);
       const clockTickGain = gainNode(0);
       clockTickGain.connect(nearBus);
       const eclipseDroneGain = gainNode(0);
@@ -9154,11 +11361,13 @@ class WeatherSoundscape {
       chain(eclipseDroneFilter, eclipseDroneGain, wetBus);
       const nightMeadowGain = gainNode(0);
       nightMeadowGain.connect(bus);
-      const customTrackGain = gainNode(0);
-      const customTrackRoomGain = gainNode(1);
-      const customTrackExtGain = gainNode(0);
-      chain(customTrackGain, customTrackRoomGain, nearBus);
-      chain(customTrackGain, customTrackExtGain, bus);
+      const customTrackGains = [gainNode(0), gainNode(0), gainNode(0)];
+      const customTrackRoomGains = [gainNode(1), gainNode(1), gainNode(1)];
+      const customTrackExtGains = [gainNode(0), gainNode(0), gainNode(0)];
+      for (const s of [0, 1, 2]) {
+        chain(customTrackGains[s], customTrackRoomGains[s], nearBus);
+        chain(customTrackGains[s], customTrackExtGains[s], bus);
+      }
       const cricketGain = gainNode(0);
       cricketGain.connect(bus);
       const birdGain = gainNode(0);
@@ -9185,9 +11394,8 @@ class WeatherSoundscape {
         occlusion,
         wetOcclusion,
         reverbSend,
-        roomConvolver: null,
-        wideConvolver: null,
-        activeReverbKind: null,
+        spaceConvolvers: {},
+        activeAcousticSpace: null,
         reverbStopTimer: null,
         reverbReturn,
         bus,
@@ -9276,13 +11484,29 @@ class WeatherSoundscape {
         vehicleFilter,
         urbanGain,
         urbanFilter,
+        festivalCrowdGain,
+        festivalCrowdFilter,
+        nightlifePulseGain,
+        nightlifePulseFilter,
+        tavernGain,
+        tavernFilter,
+        marketGain,
+        marketFilter,
+        starshipHullGain,
+        starshipHullFilter,
+        swampGain,
+        swampFilter,
+        cathedralDraftGain,
+        cathedralDraftFilter,
+        industrialHumGain,
+        industrialHumFilter,
         clockTickGain,
         eclipseDroneGain,
         eclipseDroneFilter,
         nightMeadowGain,
-        customTrackGain,
-        customTrackRoomGain,
-        customTrackExtGain,
+        customTrackGains,
+        customTrackRoomGains,
+        customTrackExtGains,
         cricketGain,
         birdGain,
         gullGain,
@@ -9308,10 +11532,20 @@ class WeatherSoundscape {
           underwater: emptyBranch(),
           vehicle: emptyBranch(),
           urban: emptyBranch(),
+          festivalCrowd: emptyBranch(),
+          nightlifePulse: emptyBranch(),
+          tavern: emptyBranch(),
+          market: emptyBranch(),
+          starshipHull: emptyBranch(),
+          swamp: emptyBranch(),
+          cathedralDraft: emptyBranch(),
+          industrialHum: emptyBranch(),
           nightMeadow: emptyBranch(),
           thunderDistant: emptyBranch(),
           eclipseDrone: emptyBranch(),
-          customTrack: emptyBranch()
+          customTrack: emptyBranch(),
+          customTrack1: emptyBranch(),
+          customTrack2: emptyBranch()
         }
       };
       this.appliedWindCenter = 0;
@@ -9321,10 +11555,12 @@ class WeatherSoundscape {
         }
         this.pendingBase64.clear();
       }
-      if (this.pendingCustomTrackBase64) {
-        const queued = this.pendingCustomTrackBase64;
-        this.pendingCustomTrackBase64 = null;
-        this.decodeAndInstallCustomTrack(queued);
+      for (const slot of [0, 1, 2]) {
+        const queued = this.pendingCustomTrackBase64s[slot];
+        if (queued) {
+          this.pendingCustomTrackBase64s[slot] = null;
+          this.decodeAndInstallCustomTrack(queued, slot);
+        }
       }
       return true;
     } catch {
@@ -9945,7 +12181,7 @@ function createModelComboboxControl(components, options) {
 // src/ui/settings.ts
 var MAX_CUSTOM_TRACK_BYTES = 6 * 1024 * 1024;
 var CONDITIONS = ["clear", "cloudy", "rain", "storm", "snow", "fog"];
-var PALETTES = ["dawn", "day", "dusk", "night", "storm", "mist", "snow"];
+var PALETTES = [...WEATHER_PALETTES];
 var PALETTE_SWATCHES = {
   dawn: "#fb923c",
   day: "#38bdf8",
@@ -9953,7 +12189,13 @@ var PALETTE_SWATCHES = {
   night: "#818cf8",
   storm: "#94a3b8",
   mist: "#94a3b8",
-  snow: "#7dd3fc"
+  snow: "#7dd3fc",
+  festival: "#f59e0b",
+  neon: "#ec4899",
+  "golden-hour": "#fbbf24",
+  twilight: "#a78bfa",
+  ethereal: "#2dd4bf",
+  noir: "#64748b"
 };
 var PHENOMENON_TINTS = {
   aurora: "#34d399",
@@ -9965,14 +12207,27 @@ var PHENOMENON_TINTS = {
   rainbow: "#34d399",
   eclipse: "#fbbf24",
   "heat-haze": "#fb923c",
-  hail: "#bae6fd"
+  hail: "#bae6fd",
+  fireworks: "#f59e0b",
+  "sky-lanterns": "#fb923c",
+  "festival-lights": "#fbbf24",
+  "neon-haze": "#ec4899",
+  confetti: "#e879f9",
+  "god-rays": "#fde047",
+  pollen: "#facc15",
+  "diamond-dust": "#7dd3fc",
+  "leaf-canopy": "#4ade80",
+  monsoon: "#38bdf8",
+  "wildfire-haze": "#ea580c",
+  whirlwind: "#d97706",
+  "will-o-wisps": "#2dd4bf",
+  "arcane-aether": "#a855f7",
+  spores: "#34d399",
+  "cosmic-nebula": "#c084fc",
+  "acid-rain": "#10b981"
 };
 function presetCategoryOf(preset) {
-  if (preset.state.exposure && preset.state.exposure !== "outdoor")
-    return "places";
-  if (preset.state.phenomenon && preset.state.phenomenon !== "none" || preset.id === "clear-night")
-    return "skies";
-  return "weather";
+  return preset.category;
 }
 function presetTintOf(preset) {
   if (preset.state.phenomenon && preset.state.phenomenon !== "none") {
@@ -9980,6 +12235,10 @@ function presetTintOf(preset) {
   }
   if (preset.state.exposure === "underwater")
     return "#22d3ee";
+  if (preset.state.exposure === "space")
+    return "#818cf8";
+  if (preset.state.exposure === "canopy")
+    return "#4ade80";
   if (preset.state.exposure === "indoor")
     return "#f59e0b";
   if (preset.state.exposure === "vehicle")
@@ -9996,6 +12255,9 @@ var GRANULAR_MACROS = [
   "{{weather_season}}",
   "{{weather_exposure}}",
   "{{weather_phenomenon}}",
+  "{{weather_phenomena}}",
+  "{{weather_biome}}",
+  "{{weather_phase}}",
   "{{weather_moon}}",
   "{{weather_forecast}}",
   "{{weather_sunrise}}",
@@ -10398,12 +12660,63 @@ function createSettingsUI(sendToBackend, options) {
   const presetsBlock = el("section", "lws-section-block");
   const presetsHead = el("div", "lws-section-head");
   presetsHead.appendChild(el("h4", "lws-section-title", "Atmosphere presets"));
+  let selectedDiurnalOverride = null;
+  const diurnalStrip = el("div", "lws-filter-strip");
+  diurnalStrip.title = "Switch time of day to preview day/night variations of any scene or preset";
+  const diurnalDefs = [
+    { id: "dawn", label: "Dawn" },
+    { id: "day", label: "Day" },
+    { id: "dusk", label: "Dusk" },
+    { id: "night", label: "Night" }
+  ];
+  const diurnalBtns = new Map;
+  const syncDiurnalButtons = (activePhase) => {
+    for (const [phaseId, btn] of diurnalBtns) {
+      btn.setAttribute("aria-pressed", String(activePhase === phaseId));
+    }
+  };
+  for (const def of diurnalDefs) {
+    const btn = el("button", "lws-filter-btn", def.label);
+    btn.type = "button";
+    btn.setAttribute("aria-pressed", "false");
+    btn.addEventListener("click", () => {
+      selectedDiurnalOverride = def.id;
+      syncDiurnalButtons(def.id);
+      if (!currentState)
+        return;
+      const nextTime = timeForDiurnalPhase(def.id, currentState.date, currentWorldConfig.latitude);
+      const nextPalette = isTimePhasePalette(currentState.palette) ? def.id : currentState.palette;
+      explicitError = null;
+      syncNotice();
+      manualDraftDirty = false;
+      sendToBackend({
+        type: "set_manual_state",
+        state: {
+          ...currentState,
+          time: nextTime,
+          palette: nextPalette,
+          source: "manual"
+        }
+      });
+    });
+    diurnalBtns.set(def.id, btn);
+    diurnalStrip.appendChild(btn);
+  }
   const filterStrip = el("div", "lws-filter-strip");
+  const shortCategoryLabels = {
+    festivals: "Festivals",
+    weather: "Weather",
+    interiors: "Cozy",
+    fantasy: "Fantasy",
+    scifi: "Sci-Fi"
+  };
   const filterDefs = [
-    { id: "all", label: "All" },
-    { id: "weather", label: "Weather" },
-    { id: "skies", label: "Skies" },
-    { id: "places", label: "Places" }
+    { id: "all", label: "All", title: "All atmosphere presets" },
+    ...WEATHER_PRESET_CATEGORIES.map((c) => ({
+      id: c.id,
+      label: shortCategoryLabels[c.id] ?? c.label,
+      title: c.label
+    }))
   ];
   const filterBtns = new Map;
   const presetGrid = el("div", "lws-preset-grid");
@@ -10420,12 +12733,13 @@ function createSettingsUI(sendToBackend, options) {
   for (const def of filterDefs) {
     const btn = el("button", "lws-filter-btn", def.label);
     btn.type = "button";
+    btn.title = def.title;
     btn.setAttribute("aria-pressed", String(def.id === activePresetCategory));
     btn.addEventListener("click", () => applyPresetFilter(def.id));
     filterBtns.set(def.id, btn);
     filterStrip.appendChild(btn);
   }
-  presetsHead.appendChild(filterStrip);
+  presetsHead.appendChild(diurnalStrip);
   for (const preset of WEATHER_SCENE_PRESETS) {
     const btn = el("button", "lws-preset");
     btn.type = "button";
@@ -10440,7 +12754,7 @@ function createSettingsUI(sendToBackend, options) {
     textCol.append(label, metaEl);
     btn.append(icon, textCol);
     btn.addEventListener("click", () => {
-      const next = buildPresetWeatherState(preset.id, currentState);
+      const next = buildPresetWeatherState(preset.id, currentState, selectedDiurnalOverride, currentWorldConfig.latitude);
       if (!next)
         return;
       explicitError = null;
@@ -10451,7 +12765,7 @@ function createSettingsUI(sendToBackend, options) {
     presetEntries.push({ preset, category: presetCategoryOf(preset), btn, metaEl });
     presetGrid.appendChild(btn);
   }
-  presetsBlock.append(presetsHead, presetGrid);
+  presetsBlock.append(presetsHead, filterStrip, presetGrid);
   scenePanel.appendChild(presetsBlock);
   const manualSection = makeDisclosure("Manual scene editor", false);
   const manualConditionSelect = track(createSelectControl(components, {
@@ -10501,13 +12815,56 @@ function createSettingsUI(sendToBackend, options) {
       manualDraftDirty = true;
     }
   }));
+  let manualStackedPhenomena = [];
+  const manualPhenomenaChips = el("div", "lws-chip-list");
+  const renderManualPhenomenaChips = () => {
+    manualPhenomenaChips.innerHTML = "";
+    if (manualStackedPhenomena.length === 0) {
+      manualPhenomenaChips.appendChild(el("span", "lws-hint", "Stack up to 3 phenomena together"));
+      return;
+    }
+    for (const phen of manualStackedPhenomena) {
+      const chip = el("span", "lws-chip");
+      chip.appendChild(el("span", undefined, formatLabelWords(phen)));
+      const rm = el("button", undefined, "×");
+      rm.type = "button";
+      rm.title = `Remove ${formatLabelWords(phen)}`;
+      rm.addEventListener("click", () => {
+        manualStackedPhenomena = manualStackedPhenomena.filter((p) => p !== phen);
+        manualPhenomenonSelect.setValue(manualStackedPhenomena[0] ?? "none");
+        manualDraftDirty = true;
+        renderManualPhenomenaChips();
+      });
+      chip.appendChild(rm);
+      manualPhenomenaChips.appendChild(chip);
+    }
+  };
   const manualPhenomenonSelect = track(createSelectControl(components, {
     value: "none",
-    ariaLabel: "Phenomenon",
+    ariaLabel: "Add phenomenon",
     searchThreshold: 8,
     options: WEATHER_PHENOMENA.map((p) => ({
       value: p,
-      label: p === "none" ? "None" : formatLabelWords(p)
+      label: p === "none" ? "None (clear stack)" : formatLabelWords(p)
+    })),
+    onChange: (value) => {
+      const picked = value;
+      if (picked === "none") {
+        manualStackedPhenomena = [];
+      } else if (!manualStackedPhenomena.includes(picked)) {
+        manualStackedPhenomena = [...manualStackedPhenomena, picked].slice(-MAX_STACKED_PHENOMENA);
+      }
+      manualDraftDirty = true;
+      renderManualPhenomenaChips();
+    }
+  }));
+  const manualBiomeSelect = track(createSelectControl(components, {
+    value: "auto",
+    ariaLabel: "Scene biome",
+    searchThreshold: 12,
+    options: SOUNDSCAPE_BIOME_OVERRIDES.map((b) => ({
+      value: b,
+      label: b === "auto" ? "Auto (from location)" : formatLabelWords(b)
     })),
     onChange: () => {
       manualDraftDirty = true;
@@ -10590,12 +12947,15 @@ function createSettingsUI(sendToBackend, options) {
       return null;
     }
     const seasonValue = manualSeasonSelect.getValue();
+    const activePhenomena = [...manualStackedPhenomena];
     return {
       condition: manualConditionSelect.getValue(),
       palette: manualPaletteSelect.getValue(),
       seasonOverride: seasonValue || null,
       exposure: manualExposureSelect.getValue(),
-      phenomenon: manualPhenomenonSelect.getValue(),
+      phenomenon: activePhenomena[0] ?? "none",
+      phenomena: activePhenomena,
+      biome: manualBiomeSelect.getValue(),
       location: locationInput.value.trim() || undefined,
       date: dateValue || undefined,
       time: timeValue || undefined,
@@ -10630,7 +12990,8 @@ function createSettingsUI(sendToBackend, options) {
     }
   }));
   const manualGrid = el("div", "lws-grid-2");
-  manualGrid.append(makeField("Condition", manualConditionSelect.element), makeField("Palette", manualPaletteSelect.element), makeField("Season", manualSeasonSelect.element), makeField("Exposure", manualExposureSelect.element), makeField("Phenomenon", manualPhenomenonSelect.element), makeField("Location", locationInput), makeField("Story date", dateInput), makeField("Story time", timeInput), makeField("Temperature", temperatureInput), makeField("Wind", windInput), makeField("Wind direction", manualWindDirectionSelect.element), makeField("Summary", summaryInput));
+  manualGrid.append(makeField("Condition", manualConditionSelect.element), makeField("Palette", manualPaletteSelect.element), makeField("Season", manualSeasonSelect.element), makeField("Exposure", manualExposureSelect.element), makeField("Phenomena (up to 3)", manualPhenomenonSelect.element), makeField("Venue / Biome", manualBiomeSelect.element), makeField("Location", locationInput), makeField("Story date", dateInput), makeField("Story time", timeInput), makeField("Temperature", temperatureInput), makeField("Wind", windInput), makeField("Wind direction", manualWindDirectionSelect.element), makeField("Summary", summaryInput));
+  renderManualPhenomenaChips();
   const manualActions = el("div", "lws-btn-row");
   const applyManualBtn = el("button", "lws-btn lws-btn-primary", "Apply manual scene");
   applyManualBtn.type = "button";
@@ -10652,7 +13013,7 @@ function createSettingsUI(sendToBackend, options) {
     sendToBackend({ type: "clear_manual_override" });
   });
   manualActions.append(applyManualBtn, resumeSyncBtn);
-  manualSection.body.append(makeSwitchRow("Manual override", manualOverrideSwitch, "Lock this chat to custom weather values."), manualGrid, manualIntensitySlider.element, makeField("Forecast outlook", forecastInput), el("p", "lws-hint", forecastTextHint()), manualActions);
+  manualSection.body.append(makeSwitchRow("Manual override", manualOverrideSwitch, "Lock this chat to custom weather values."), manualGrid, makeField("Active phenomenon stack", manualPhenomenaChips), manualIntensitySlider.element, makeField("Forecast outlook", forecastInput), el("p", "lws-hint", forecastTextHint()), manualActions);
   scenePanel.appendChild(manualSection.details);
   const savePrefs = (patch) => {
     sendToBackend({ type: "save_prefs", prefs: patch });
@@ -10686,6 +13047,11 @@ function createSettingsUI(sendToBackend, options) {
     checked: true,
     ariaLabel: "Subtle depth parallax",
     onChange: (checked) => savePrefs({ parallaxEnabled: checked })
+  }));
+  const interactiveFxSwitch = track(createSwitchControl(components, {
+    checked: true,
+    ariaLabel: "Interactive cursor swirl",
+    onChange: (checked) => savePrefs({ interactiveFxEnabled: checked })
   }));
   const transitionsSwitch = track(createSwitchControl(components, {
     checked: true,
@@ -10806,13 +13172,21 @@ function createSettingsUI(sendToBackend, options) {
   const fxSelectGrid = el("div", "lws-grid-2");
   fxSelectGrid.append(makeField("Graphics quality", performancePresetSelect.element), makeField("Frame rate limit", fpsCapSelect.element), makeField("Effect placement", layerModeSelect.element), makeField("Temperature unit", unitSelect.element), makeField("Reduced motion", reducedMotionSelect.element), makeField("HUD clock", clockModeSelect.element));
   const fxSwitchList = el("div", "lws-switch-list");
-  fxSwitchList.append(makeSwitchRow("Lightning flashes", lightningSwitch), makeSwitchRow("Indoor hearth glow", indoorWarmthSwitch), makeSwitchRow("Subtle depth parallax", parallaxSwitch), makeSwitchRow("Blend scene changes", transitionsSwitch), makeSwitchRow("Pause motion", pauseSwitch), makeSwitchRow("Show forecast on HUD", forecastSwitch));
-  const resetPositionBtn = el("button", "lws-btn lws-btn-sm lws-btn-ghost", "Reset floating HUD position");
+  fxSwitchList.append(makeSwitchRow("Lightning flashes", lightningSwitch), makeSwitchRow("Indoor hearth glow", indoorWarmthSwitch), makeSwitchRow("Subtle depth parallax", parallaxSwitch), makeSwitchRow("Interactive cursor swirl", interactiveFxSwitch), makeSwitchRow("Blend scene changes", transitionsSwitch), makeSwitchRow("Pause motion", pauseSwitch), makeSwitchRow("Show forecast on HUD", forecastSwitch));
+  const fxActionRow = el("div", "lws-btn-row");
+  const launchFireworkBtn = el("button", "lws-btn lws-btn-sm", "Launch firework");
+  launchFireworkBtn.type = "button";
+  launchFireworkBtn.title = "Launch a live firework starburst in the current sky";
+  launchFireworkBtn.addEventListener("click", () => {
+    triggerAtmosphereFirework();
+  });
+  const resetPositionBtn = el("button", "lws-btn lws-btn-sm lws-btn-ghost", "Reset HUD position");
   resetPositionBtn.type = "button";
   resetPositionBtn.addEventListener("click", () => {
     sendToBackend({ type: "reset_widget_position" });
   });
-  visualSection.append(visualHead, intensitySlider.element, fxSelectGrid, fxSwitchList, resetPositionBtn);
+  fxActionRow.append(launchFireworkBtn, resetPositionBtn);
+  visualSection.append(visualHead, intensitySlider.element, fxSelectGrid, fxSwitchList, fxActionRow);
   atmospherePanel.appendChild(visualSection);
   const soundDeck = el("section", "lws-deck");
   const soundDeckHead = el("div", "lws-deck-head");
@@ -10847,15 +13221,23 @@ function createSettingsUI(sendToBackend, options) {
   const soundBiomeSelect = track(createSelectControl(components, {
     value: "auto",
     ariaLabel: "Biome ambience",
-    searchThreshold: 12,
+    searchThreshold: 10,
     options: [
-      { value: "auto", label: "Auto (match location)" },
+      { value: "auto", label: "Auto (match scene/location)" },
       { value: "none", label: "None (weather only)" },
+      { value: "festival", label: "Festival & matsuri" },
+      { value: "entertainment", label: "Entertainment district (any era)" },
+      { value: "market", label: "Marketplace & night market" },
+      { value: "tavern", label: "Tavern & sunlit cafe" },
+      { value: "cathedral", label: "Cathedral & ancient ruins" },
+      { value: "swamp", label: "Swamp & misty marsh" },
+      { value: "industrial", label: "Industrial / cyberpunk" },
+      { value: "starship", label: "Starship & orbital hull" },
       { value: "coastal", label: "Coastal ocean" },
       { value: "forest", label: "Forest & woodland" },
       { value: "water", label: "Brook & river" },
-      { value: "urban", label: "City dusk" },
-      { value: "cozy-interior", label: "Cozy interior" },
+      { value: "urban", label: "City street" },
+      { value: "cozy-interior", label: "Cozy study / hearth" },
       { value: "alpine", label: "Alpine ridge" },
       { value: "desert", label: "Arid desert" },
       { value: "nautical", label: "Open sea / ship deck" }
@@ -10946,19 +13328,34 @@ function createSettingsUI(sendToBackend, options) {
     ariaLabel: "Phenomena & wind chimes",
     onChange: (checked) => savePrefs({ phenomenaAudioEnabled: checked })
   }));
+  const microEventsSwitch = track(createSwitchControl(components, {
+    checked: true,
+    ariaLabel: "Living world micro-events",
+    onChange: (checked) => savePrefs({ microEventsEnabled: checked })
+  }));
+  const worldChimesSwitch = track(createSwitchControl(components, {
+    checked: true,
+    ariaLabel: "Clock-synced bell chimes",
+    onChange: (checked) => savePrefs({ worldChimesEnabled: checked })
+  }));
   const soundTogglesList = el("div", "lws-switch-list");
-  soundTogglesList.append(makeSwitchRow("Soft ASMR warmth", soundWarmthSwitch), makeSwitchRow("Duck during TTS / voice", soundDuckSwitch), makeSwitchRow("Keep playing in background tabs", soundBackgroundSwitch), makeSwitchRow("Ocean & brook water", waterSwitch), makeSwitchRow("Wildlife & nature calls", wildlifeSwitch), makeSwitchRow("Air bed / room tone", airBedSwitch), makeSwitchRow("Phenomena & wind chimes", phenomenaAudioSwitch));
+  soundTogglesList.append(makeSwitchRow("Soft ASMR warmth", soundWarmthSwitch), makeSwitchRow("Duck during TTS / voice", soundDuckSwitch), makeSwitchRow("Keep playing in background tabs", soundBackgroundSwitch), makeSwitchRow("Ocean & brook water", waterSwitch), makeSwitchRow("Wildlife & nature calls", wildlifeSwitch), makeSwitchRow("Air bed / room tone", airBedSwitch), makeSwitchRow("Phenomena & wind chimes", phenomenaAudioSwitch), makeSwitchRow("Living world micro-events", microEventsSwitch), makeSwitchRow("Clock-synced bell chimes", worldChimesSwitch));
   soundOptionsDisclosure.body.appendChild(soundTogglesList);
   soundDeck.append(soundDeckHead, activeLayerChips, soundSelectGrid, volumeStack, soundOptionsDisclosure.details);
   atmospherePanel.appendChild(soundDeck);
-  const customTrackDisclosure = makeDisclosure("Per-chat custom ambient loop", false);
+  const customTrackDisclosure = makeDisclosure("Per-chat custom soundboard (3 slots)", false);
+  let activeCustomSlot = 0;
+  let currentCustomTracks = [null, null, null];
+  let currentChatAvailable = false;
+  const customSlotStrip = el("div", "lws-filter-strip");
+  const customSlotBtns = [];
   const customTrackFileInput = el("input");
   customTrackFileInput.type = "file";
   customTrackFileInput.accept = "audio/*";
   customTrackFileInput.hidden = true;
   const dropzone = el("div", "lws-dropzone");
   const dropzoneCopy = el("div", "lws-dropzone-copy");
-  const customTrackTitle = el("div", "lws-dropzone-title", "No custom track attached");
+  const customTrackTitle = el("div", "lws-dropzone-title", "No custom track in Slot 1");
   const customTrackHint = el("span", "lws-hint", "MP3, OGG, or WAV up to 6 MB");
   dropzoneCopy.append(customTrackTitle, customTrackHint);
   const dropzoneActions = el("div", "lws-stage-tools");
@@ -10969,15 +13366,16 @@ function createSettingsUI(sendToBackend, options) {
   customTrackClearBtn.type = "button";
   customTrackClearBtn.hidden = true;
   customTrackClearBtn.addEventListener("click", () => {
+    const slotToClear = activeCustomSlot;
     confirmAction({
-      title: "Remove custom ambient loop?",
-      message: "This removes the uploaded ambient audio track from the current chat.",
+      title: `Remove Slot ${slotToClear + 1} track?`,
+      message: `This removes the uploaded ambient audio track from Slot ${slotToClear + 1} in the current chat.`,
       confirmLabel: "Remove track",
       destructive: true
     }).then((ok) => {
       if (!ok)
         return;
-      sendToBackend({ type: "clear_custom_track" });
+      sendToBackend({ type: "clear_custom_track", slot: slotToClear });
     });
   });
   dropzoneActions.append(customTrackUploadBtn, customTrackClearBtn);
@@ -10987,7 +13385,7 @@ function createSettingsUI(sendToBackend, options) {
   const customTrackEnabledSwitch = track(createSwitchControl(components, {
     checked: true,
     ariaLabel: "Play custom track",
-    onChange: (checked) => sendToBackend({ type: "update_custom_track", enabled: checked })
+    onChange: (checked) => sendToBackend({ type: "update_custom_track", slot: activeCustomSlot, enabled: checked })
   }));
   const customTrackRoutingSelect = track(createSelectControl(components, {
     value: "room",
@@ -10997,7 +13395,11 @@ function createSettingsUI(sendToBackend, options) {
       { value: "room", label: "Room / interior (unmuffled)" },
       { value: "exterior", label: "Exterior (follows shelter acoustics)" }
     ],
-    onChange: (value) => sendToBackend({ type: "update_custom_track", routing: value })
+    onChange: (value) => sendToBackend({
+      type: "update_custom_track",
+      slot: activeCustomSlot,
+      routing: value
+    })
   }));
   const customTrackVolumeSlider = track(createSliderControl(components, {
     label: "Track volume",
@@ -11010,21 +13412,70 @@ function createSettingsUI(sendToBackend, options) {
     onDragValue: (live) => {
       if (live === null)
         return;
+      const slot = activeCustomSlot;
       if (customTrackVolumeTimer !== null)
         window.clearTimeout(customTrackVolumeTimer);
       customTrackVolumeTimer = window.setTimeout(() => {
         customTrackVolumeTimer = null;
-        sendToBackend({ type: "update_custom_track", volume: live / 100 });
+        sendToBackend({ type: "update_custom_track", slot, volume: live / 100 });
       }, 90);
     },
     onCommit: (next) => {
+      const slot = activeCustomSlot;
       if (customTrackVolumeTimer !== null) {
         window.clearTimeout(customTrackVolumeTimer);
         customTrackVolumeTimer = null;
       }
-      sendToBackend({ type: "update_custom_track", volume: next / 100 });
+      sendToBackend({ type: "update_custom_track", slot, volume: next / 100 });
     }
   }));
+  const syncCustomSlotUi = () => {
+    const activeCount = currentCustomTracks.filter((t) => t?.enabled).length;
+    const loadedCount = currentCustomTracks.filter(Boolean).length;
+    customTrackDisclosure.setMeta(activeCount > 0 ? `${activeCount} active` : loadedCount > 0 ? `${loadedCount} paused` : "Empty", activeCount > 0 ? "primary" : undefined);
+    for (const s of [0, 1, 2]) {
+      const btn = customSlotBtns[s];
+      if (!btn)
+        continue;
+      const t = currentCustomTracks[s];
+      btn.textContent = t ? `Slot ${s + 1} · ${t.enabled ? "On" : "Off"}` : `Slot ${s + 1}`;
+      btn.setAttribute("aria-pressed", String(s === activeCustomSlot));
+    }
+    const activeTrack = currentCustomTracks[activeCustomSlot] ?? null;
+    customTrackUploadBtn.disabled = !currentChatAvailable;
+    if (activeTrack) {
+      const kb = Math.max(1, Math.round(activeTrack.sizeBytes / 1024));
+      customTrackTitle.textContent = activeTrack.name;
+      customTrackHint.textContent = kb >= 1024 ? `${(kb / 1024).toFixed(1)} MB` : `${kb} KB`;
+      customTrackClearBtn.hidden = false;
+      customTrackClearBtn.disabled = !currentChatAvailable;
+      customTrackControls.hidden = false;
+      customTrackEnabledSwitch.setValue(activeTrack.enabled);
+      customTrackEnabledSwitch.setDisabled(!currentChatAvailable);
+      customTrackRoutingSelect.setValue(activeTrack.routing);
+      customTrackRoutingSelect.setDisabled(!currentChatAvailable);
+      if (customTrackVolumeTimer === null) {
+        customTrackVolumeSlider.setValue(Math.round(activeTrack.volume * 100));
+      }
+      customTrackVolumeSlider.setDisabled(!currentChatAvailable);
+    } else {
+      customTrackTitle.textContent = `No custom track in Slot ${activeCustomSlot + 1}`;
+      customTrackHint.textContent = "MP3, OGG, or WAV up to 6 MB";
+      customTrackClearBtn.hidden = true;
+      customTrackControls.hidden = true;
+    }
+  };
+  for (const s of [0, 1, 2]) {
+    const btn = el("button", "lws-filter-btn", `Slot ${s + 1}`);
+    btn.type = "button";
+    btn.setAttribute("aria-pressed", String(s === 0));
+    btn.addEventListener("click", () => {
+      activeCustomSlot = s;
+      syncCustomSlotUi();
+    });
+    customSlotBtns.push(btn);
+    customSlotStrip.appendChild(btn);
+  }
   customTrackFileInput.addEventListener("change", () => {
     const file = customTrackFileInput.files?.[0];
     customTrackFileInput.value = "";
@@ -11042,10 +13493,12 @@ function createSettingsUI(sendToBackend, options) {
     }
     explicitError = null;
     syncNotice();
+    const targetSlot = activeCustomSlot;
     file.arrayBuffer().then((buffer) => {
       const base64 = arrayBufferToBase64(buffer);
       sendToBackend({
         type: "upload_custom_track",
+        slot: targetSlot,
         name: file.name,
         base64,
         routing: customTrackRoutingSelect.getValue()
@@ -11056,7 +13509,7 @@ function createSettingsUI(sendToBackend, options) {
     });
   });
   customTrackControls.append(makeSwitchRow("Play custom track", customTrackEnabledSwitch), makeField("Acoustic routing", customTrackRoutingSelect.element), customTrackVolumeSlider.element);
-  customTrackDisclosure.body.append(customTrackFileInput, dropzone, customTrackControls);
+  customTrackDisclosure.body.append(customSlotStrip, customTrackFileInput, dropzone, customTrackControls);
   atmospherePanel.appendChild(customTrackDisclosure.details);
   const trackingModeSection = el("section", "lws-divider-section");
   trackingModeSection.appendChild(el("h4", "lws-section-title", "Tracking mode"));
@@ -11394,7 +13847,10 @@ function createSettingsUI(sendToBackend, options) {
       manualPaletteSelect.setValue("day");
       manualSeasonSelect.setValue("");
       manualExposureSelect.setValue("outdoor");
+      manualStackedPhenomena = [];
       manualPhenomenonSelect.setValue("none");
+      manualBiomeSelect.setValue("auto");
+      renderManualPhenomenaChips();
       manualWindDirectionSelect.setValue("none");
       locationInput.value = "";
       dateInput.value = "";
@@ -11410,7 +13866,10 @@ function createSettingsUI(sendToBackend, options) {
     manualPaletteSelect.setValue(state.palette);
     manualSeasonSelect.setValue(state.seasonOverride ?? "");
     manualExposureSelect.setValue(state.exposure ?? "outdoor");
-    manualPhenomenonSelect.setValue(state.phenomenon ?? "none");
+    manualStackedPhenomena = getActivePhenomena(state);
+    manualPhenomenonSelect.setValue(manualStackedPhenomena[0] ?? "none");
+    manualBiomeSelect.setValue(state.biome ?? "auto");
+    renderManualPhenomenaChips();
     manualWindDirectionSelect.setValue(state.windDirection ?? "none");
     if (document.activeElement !== locationInput)
       locationInput.value = state.location;
@@ -11435,6 +13894,9 @@ function createSettingsUI(sendToBackend, options) {
     stage.dataset.palette = state?.palette ?? "day";
     stage.dataset.condition = state?.condition ?? "clear";
     stage.dataset.phenomenon = state?.phenomenon ?? "none";
+    stage.dataset.exposure = state?.exposure ?? "outdoor";
+    stage.dataset.biome = state?.biome ?? "auto";
+    stage.dataset.timePhase = state ? resolveDiurnalState(state.palette, state.date, state.time, worldConfig.latitude).phase : "day";
     stageIconWrap.innerHTML = conditionIcon(state?.condition ?? "clear", phase);
     stageTempEl.textContent = displayTemp;
     if (!state) {
@@ -11541,13 +14003,18 @@ function createSettingsUI(sendToBackend, options) {
         explicitError = null;
       }
       const chatAvailable = Boolean(chatId);
+      currentChatAvailable = chatAvailable;
       const isSidecar = (prefs.trackingMode ?? "sidecar") === "sidecar";
       const worldConfig = syncOpts?.worldConfig ?? currentWorldConfig;
       currentWorldConfig = worldConfig;
       const locationMemory = syncOpts?.locationMemory ?? [];
       const almanac = syncOpts?.almanac;
       const customTrack = syncOpts?.customTrack ?? null;
+      currentCustomTracks = syncOpts?.customTracks ?? [customTrack, null, null];
       const soundProfile = syncOpts?.soundProfile ?? null;
+      syncDiurnalButtons(state ? resolveDiurnalState(state.palette, state.date, state.time, worldConfig.latitude).phase : selectedDiurnalOverride);
+      for (const [, dBtn] of diurnalBtns)
+        dBtn.disabled = !chatAvailable;
       syncNotice();
       const sceneDot = tabDots.get("scene");
       if (sceneDot) {
@@ -11585,6 +14052,7 @@ function createSettingsUI(sendToBackend, options) {
       manualSeasonSelect.setDisabled(!chatAvailable);
       manualExposureSelect.setDisabled(!chatAvailable);
       manualPhenomenonSelect.setDisabled(!chatAvailable);
+      manualBiomeSelect.setDisabled(!chatAvailable);
       manualWindDirectionSelect.setDisabled(!chatAvailable);
       manualIntensitySlider.setDisabled(!chatAvailable);
       locationInput.disabled = !chatAvailable;
@@ -11604,6 +14072,7 @@ function createSettingsUI(sendToBackend, options) {
       lightningSwitch.setValue(prefs.lightningFlashEnabled);
       indoorWarmthSwitch.setValue(prefs.indoorWarmthEnabled !== false);
       parallaxSwitch.setValue(prefs.parallaxEnabled !== false);
+      interactiveFxSwitch.setValue(prefs.interactiveFxEnabled !== false);
       transitionsSwitch.setValue(prefs.transitionsEnabled);
       pauseSwitch.setValue(prefs.pauseEffects);
       forecastSwitch.setValue(prefs.showForecast);
@@ -11629,6 +14098,8 @@ function createSettingsUI(sendToBackend, options) {
       wildlifeSwitch.setValue(prefs.wildlifeEnabled !== false);
       airBedSwitch.setValue(prefs.airBedEnabled !== false);
       phenomenaAudioSwitch.setValue(prefs.phenomenaAudioEnabled !== false);
+      microEventsSwitch.setValue(prefs.microEventsEnabled !== false);
+      worldChimesSwitch.setValue(prefs.worldChimesEnabled !== false);
       if (!volumeSaveTimers.has("soundVolume"))
         masterVolSlider.setValue(Math.round((prefs.soundVolume ?? 0.55) * 100));
       if (!volumeSaveTimers.has("rainVolume"))
@@ -11639,7 +14110,7 @@ function createSettingsUI(sendToBackend, options) {
         thunderVolSlider.setValue(Math.round((prefs.thunderVolume ?? 1) * 100));
       if (!volumeSaveTimers.has("ambienceVolume"))
         ambienceVolSlider.setValue(Math.round((prefs.ambienceVolume ?? 1) * 100));
-      const activeSoundSummary = describeActiveSoundscapeLayers(soundProfile, customTrack);
+      const activeSoundSummary = describeActiveSoundscapeLayers(soundProfile, currentCustomTracks);
       activeLayerChips.innerHTML = "";
       if (!soundOn) {
         soundDeckSub.textContent = "Muted · enable to mix weather & biome audio";
@@ -11659,30 +14130,7 @@ function createSettingsUI(sendToBackend, options) {
           }
         }
       }
-      customTrackUploadBtn.disabled = !chatAvailable;
-      if (customTrack) {
-        const kb = Math.max(1, Math.round(customTrack.sizeBytes / 1024));
-        customTrackDisclosure.setMeta(customTrack.enabled ? "Active" : "Paused", customTrack.enabled ? "primary" : undefined);
-        customTrackTitle.textContent = customTrack.name;
-        customTrackHint.textContent = kb >= 1024 ? `${(kb / 1024).toFixed(1)} MB` : `${kb} KB`;
-        customTrackClearBtn.hidden = false;
-        customTrackClearBtn.disabled = !chatAvailable;
-        customTrackControls.hidden = false;
-        customTrackEnabledSwitch.setValue(customTrack.enabled);
-        customTrackEnabledSwitch.setDisabled(!chatAvailable);
-        customTrackRoutingSelect.setValue(customTrack.routing);
-        customTrackRoutingSelect.setDisabled(!chatAvailable);
-        if (customTrackVolumeTimer === null) {
-          customTrackVolumeSlider.setValue(Math.round(customTrack.volume * 100));
-        }
-        customTrackVolumeSlider.setDisabled(!chatAvailable);
-      } else {
-        customTrackDisclosure.setMeta("None");
-        customTrackTitle.textContent = "No custom track attached";
-        customTrackHint.textContent = "MP3, OGG, or WAV up to 6 MB";
-        customTrackClearBtn.hidden = true;
-        customTrackControls.hidden = true;
-      }
+      syncCustomSlotUi();
       sidecarModeCard.setAttribute("aria-pressed", String(isSidecar));
       legacyModeCard.setAttribute("aria-pressed", String(!isSidecar));
       sensoryCuesSwitch.setValue(prefs.includeSensoryCues !== false);
@@ -11893,7 +14341,7 @@ var LUMIWEATHER_GUIDE = {
         "## Prompt & Image-Gen Macros",
         "- `{{weather_visual_tags}}` — Compact visual descriptors tailored for image generation prompts.",
         "- `{{weather_state}}` — Full current scene summary.",
-        "- Granular tokens: `{{weather_location}}`, `{{weather_date}}`, `{{weather_time}}`, `{{weather_condition}}`, `{{weather_summary}}`, `{{weather_temp}}`, `{{weather_season}}`, `{{weather_exposure}}`, `{{weather_phenomenon}}`, `{{weather_moon}}`, `{{weather_forecast}}`, `{{weather_sunrise}}`, `{{weather_sunset}}`, `{{weather_days_elapsed}}`.",
+        "- Granular tokens: `{{weather_location}}`, `{{weather_date}}`, `{{weather_time}}`, `{{weather_condition}}`, `{{weather_summary}}`, `{{weather_temp}}`, `{{weather_season}}`, `{{weather_exposure}}`, `{{weather_phenomenon}}`, `{{weather_phenomena}}`, `{{weather_biome}}`, `{{weather_phase}}`, `{{weather_moon}}`, `{{weather_forecast}}`, `{{weather_sunrise}}`, `{{weather_sunset}}`, `{{weather_days_elapsed}}`.",
         "",
         "[Back to overview](index.md)"
       ].join(`
@@ -11908,12 +14356,13 @@ var LUMIWEATHER_GUIDE = {
         "## Visual Atmosphere Layers",
         "- Choose whether effects render **Behind chat**, **Foreground**, or **Behind + Foreground**.",
         "- **Efficiency Mode**: When Lumiverse's Rendering Mode is set to **Efficiency**, LumiWeather automatically reduces motion and pauses lightning/parallax overhead.",
-        "- **Indoor hearth glow** and **Subtle depth parallax** adapt automatically to the scene's exposure (`outdoor`, `sheltered`, `indoor`, `underground`, `underwater`, `vehicle`).",
+        "- **Indoor hearth glow**, **Subtle depth parallax**, and **Interactive cursor swirl** adapt automatically to the scene's exposure (`outdoor`, `sheltered`, `canopy`, `indoor`, `underground`, `underwater`, `vehicle`, `space`) and time of day (dawn/day/dusk/night).",
+        "- **Stacked phenomena**: Combine up to 3 simultaneous phenomena (`fireworks`, `sky-lanterns`, `festival-lights`, `neon-haze`, `confetti`, `god-rays`, `arcane-aether`, `will-o-wisps`, `spores`, `cosmic-nebula`, and more) with automatic day/night visual & audio transformations.",
         "",
-        "## Adaptive Soundscape Mixer",
-        "- Blends real CC0 sampled loops (light/heavy/window rain, coastal surf, brook, hearth, distant thunder, wind gale, meadow, train cabin, underwater) with procedural layers.",
+        "## Adaptive Soundscape 2.0 Mixer",
+        "- Blends 21 CC0 sampled stereo loops across 16 diurnal biomes (including **Festival**, **Entertainment / Nightlife**, **Marketplace**, **Tavern / Cafe**, **Cathedral**, **Swamp**, **Industrial**, and **Starship**) with procedural layers, 6 spatial acoustic spaces, Living World micro-events, and firework/meteor/clock-chime audio sync.",
         "- **TTS & media ducking** smoothly lowers ambient audio whenever speech or audio playback starts.",
-        "- **Per-chat custom loop**: Attach any audio file up to 6 MB per chat and route it through interior room acoustics or exterior weather acoustics.",
+        "- **Per-chat 3-slot custom soundboard**: Layer up to 3 custom audio files (up to 6 MB each) per chat and route each independently through interior room or exterior weather acoustics.",
         "",
         "[Back to overview](index.md)"
       ].join(`
@@ -12215,6 +14664,75 @@ html[data-glass] .lws-tabs {
   --stage-glow-b: rgba(147, 197, 253, 0.14);
   --stage-accent: #7dd3fc;
 }
+.lws-stage[data-palette="festival"] {
+  --stage-glow-a: rgba(251, 191, 36, 0.28);
+  --stage-glow-b: rgba(244, 63, 94, 0.2);
+  --stage-accent: #fbbf24;
+}
+.lws-stage[data-palette="festival"][data-time-phase="day"] {
+  --stage-glow-a: rgba(253, 224, 71, 0.26);
+  --stage-glow-b: rgba(251, 146, 60, 0.18);
+  --stage-accent: #f59e0b;
+}
+.lws-stage[data-palette="neon"] {
+  --stage-glow-a: rgba(236, 72, 153, 0.28);
+  --stage-glow-b: rgba(34, 211, 238, 0.22);
+  --stage-accent: #f472b6;
+}
+.lws-stage[data-palette="golden-hour"] {
+  --stage-glow-a: rgba(251, 191, 36, 0.3);
+  --stage-glow-b: rgba(249, 115, 22, 0.2);
+  --stage-accent: #fbbf24;
+}
+.lws-stage[data-palette="twilight"] {
+  --stage-glow-a: rgba(167, 139, 250, 0.26);
+  --stage-glow-b: rgba(232, 121, 249, 0.18);
+  --stage-accent: #c084fc;
+}
+.lws-stage[data-palette="ethereal"] {
+  --stage-glow-a: rgba(45, 212, 191, 0.26);
+  --stage-glow-b: rgba(167, 139, 250, 0.2);
+  --stage-accent: #2dd4bf;
+}
+.lws-stage[data-palette="noir"] {
+  --stage-glow-a: rgba(148, 163, 184, 0.22);
+  --stage-glow-b: rgba(71, 85, 105, 0.18);
+  --stage-accent: #cbd5e1;
+}
+
+/* Spatial Exposure Studio Stage Themes */
+.lws-stage[data-exposure="underwater"] {
+  --stage-glow-a: rgba(34, 211, 238, 0.28);
+  --stage-glow-b: rgba(14, 165, 233, 0.22);
+  --stage-accent: #22d3ee;
+}
+.lws-stage[data-exposure="underwater"][data-time-phase="night"] {
+  --stage-glow-a: rgba(45, 212, 191, 0.28);
+  --stage-glow-b: rgba(59, 130, 246, 0.22);
+  --stage-accent: #2dd4bf;
+}
+.lws-stage[data-exposure="space"] {
+  --stage-glow-a: rgba(129, 140, 248, 0.28);
+  --stage-glow-b: rgba(192, 132, 252, 0.22);
+  --stage-accent: #818cf8;
+}
+.lws-stage[data-exposure="canopy"] {
+  --stage-glow-a: rgba(74, 222, 128, 0.26);
+  --stage-glow-b: rgba(250, 204, 21, 0.16);
+  --stage-accent: #4ade80;
+}
+.lws-stage[data-exposure="canopy"][data-time-phase="night"] {
+  --stage-glow-a: rgba(147, 197, 253, 0.24);
+  --stage-glow-b: rgba(52, 211, 153, 0.16);
+  --stage-accent: #93c5fd;
+}
+.lws-stage[data-exposure="underground"] {
+  --stage-glow-a: rgba(103, 232, 249, 0.18);
+  --stage-glow-b: rgba(100, 116, 139, 0.22);
+  --stage-accent: #94a3b8;
+}
+
+/* Phenomenon Studio Stage Themes (all 30 phenomena) */
 .lws-stage[data-phenomenon="aurora"] {
   --stage-glow-a: rgba(52, 211, 153, 0.26);
   --stage-glow-b: rgba(129, 140, 248, 0.2);
@@ -12231,10 +14749,124 @@ html[data-glass] .lws-tabs {
   --stage-accent: #f472b6;
 }
 .lws-stage[data-phenomenon="embers"],
-.lws-stage[data-phenomenon="autumn-leaves"] {
-  --stage-glow-a: rgba(249, 115, 22, 0.26);
-  --stage-glow-b: rgba(234, 88, 12, 0.16);
+.lws-stage[data-phenomenon="autumn-leaves"],
+.lws-stage[data-phenomenon="wildfire-haze"] {
+  --stage-glow-a: rgba(249, 115, 22, 0.28);
+  --stage-glow-b: rgba(234, 88, 12, 0.18);
   --stage-accent: #fb923c;
+}
+.lws-stage[data-phenomenon="ashfall"] {
+  --stage-glow-a: rgba(148, 163, 184, 0.24);
+  --stage-glow-b: rgba(100, 116, 139, 0.18);
+  --stage-accent: #cbd5e1;
+}
+.lws-stage[data-phenomenon="fireflies"] {
+  --stage-glow-a: rgba(190, 242, 100, 0.28);
+  --stage-glow-b: rgba(74, 222, 128, 0.18);
+  --stage-accent: #bef264;
+}
+.lws-stage[data-phenomenon="sandstorm"],
+.lws-stage[data-phenomenon="whirlwind"] {
+  --stage-glow-a: rgba(245, 158, 11, 0.26);
+  --stage-glow-b: rgba(180, 83, 9, 0.2);
+  --stage-accent: #f59e0b;
+}
+.lws-stage[data-phenomenon="meteor-shower"] {
+  --stage-glow-a: rgba(96, 165, 250, 0.28);
+  --stage-glow-b: rgba(129, 140, 248, 0.2);
+  --stage-accent: #93c5fd;
+}
+.lws-stage[data-phenomenon="rainbow"] {
+  --stage-glow-a: rgba(52, 211, 153, 0.24);
+  --stage-glow-b: rgba(244, 114, 182, 0.18);
+  --stage-accent: #34d399;
+}
+.lws-stage[data-phenomenon="eclipse"] {
+  --stage-glow-a: rgba(251, 191, 36, 0.28);
+  --stage-glow-b: rgba(30, 27, 75, 0.28);
+  --stage-accent: #fbbf24;
+}
+.lws-stage[data-phenomenon="heat-haze"] {
+  --stage-glow-a: rgba(251, 146, 60, 0.28);
+  --stage-glow-b: rgba(250, 204, 21, 0.2);
+  --stage-accent: #fb923c;
+}
+.lws-stage[data-phenomenon="hail"],
+.lws-stage[data-phenomenon="diamond-dust"] {
+  --stage-glow-a: rgba(186, 230, 253, 0.28);
+  --stage-glow-b: rgba(56, 189, 248, 0.18);
+  --stage-accent: #7dd3fc;
+}
+.lws-stage[data-phenomenon="fireworks"] {
+  --stage-glow-a: rgba(251, 191, 36, 0.3);
+  --stage-glow-b: rgba(244, 63, 94, 0.24);
+  --stage-accent: #fbbf24;
+}
+.lws-stage[data-phenomenon="sky-lanterns"],
+.lws-stage[data-phenomenon="festival-lights"] {
+  --stage-glow-a: rgba(251, 146, 60, 0.3);
+  --stage-glow-b: rgba(244, 63, 94, 0.2);
+  --stage-accent: #fb923c;
+}
+.lws-stage[data-phenomenon="neon-haze"] {
+  --stage-glow-a: rgba(236, 72, 153, 0.3);
+  --stage-glow-b: rgba(34, 211, 238, 0.24);
+  --stage-accent: #ec4899;
+}
+.lws-stage[data-phenomenon="confetti"] {
+  --stage-glow-a: rgba(232, 121, 249, 0.28);
+  --stage-glow-b: rgba(56, 189, 248, 0.22);
+  --stage-accent: #e879f9;
+}
+.lws-stage[data-phenomenon="god-rays"] {
+  --stage-glow-a: rgba(253, 224, 71, 0.28);
+  --stage-glow-b: rgba(251, 191, 36, 0.18);
+  --stage-accent: #fde047;
+}
+.lws-stage[data-phenomenon="god-rays"][data-time-phase="night"] {
+  --stage-glow-a: rgba(147, 197, 253, 0.26);
+  --stage-glow-b: rgba(129, 140, 248, 0.18);
+  --stage-accent: #93c5fd;
+}
+.lws-stage[data-phenomenon="pollen"] {
+  --stage-glow-a: rgba(250, 204, 21, 0.26);
+  --stage-glow-b: rgba(163, 230, 53, 0.18);
+  --stage-accent: #facc15;
+}
+.lws-stage[data-phenomenon="leaf-canopy"] {
+  --stage-glow-a: rgba(74, 222, 128, 0.26);
+  --stage-glow-b: rgba(250, 204, 21, 0.16);
+  --stage-accent: #4ade80;
+}
+.lws-stage[data-phenomenon="monsoon"] {
+  --stage-glow-a: rgba(56, 189, 248, 0.26);
+  --stage-glow-b: rgba(51, 65, 85, 0.26);
+  --stage-accent: #38bdf8;
+}
+.lws-stage[data-phenomenon="will-o-wisps"] {
+  --stage-glow-a: rgba(45, 212, 191, 0.28);
+  --stage-glow-b: rgba(168, 85, 247, 0.22);
+  --stage-accent: #2dd4bf;
+}
+.lws-stage[data-phenomenon="arcane-aether"] {
+  --stage-glow-a: rgba(168, 85, 247, 0.3);
+  --stage-glow-b: rgba(56, 189, 248, 0.22);
+  --stage-accent: #c084fc;
+}
+.lws-stage[data-phenomenon="spores"] {
+  --stage-glow-a: rgba(52, 211, 153, 0.28);
+  --stage-glow-b: rgba(45, 212, 191, 0.2);
+  --stage-accent: #34d399;
+}
+.lws-stage[data-phenomenon="cosmic-nebula"] {
+  --stage-glow-a: rgba(192, 132, 252, 0.3);
+  --stage-glow-b: rgba(34, 211, 238, 0.22);
+  --stage-accent: #c084fc;
+}
+.lws-stage[data-phenomenon="acid-rain"] {
+  --stage-glow-a: rgba(16, 185, 129, 0.28);
+  --stage-glow-b: rgba(34, 211, 238, 0.2);
+  --stage-accent: #34d399;
 }
 
 .lws-stage-bar {
@@ -12645,15 +15277,21 @@ html[data-glass] .lws-tabs {
 }
 
 .lws-filter-strip {
-  display: inline-flex;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
 }
 
 .lws-filter-btn {
   appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  white-space: nowrap;
   height: 24px;
-  padding: 0 8px;
+  padding: 0 9px;
   border: 0;
   border-radius: 999px;
   background: transparent;
@@ -12661,6 +15299,7 @@ html[data-glass] .lws-tabs {
   font: inherit;
   font-size: calc(11px * var(--lumiverse-font-scale, 1));
   font-weight: 600;
+  line-height: 1;
   cursor: pointer;
   transition: background var(--lumiverse-transition-fast, 150ms ease), color var(--lumiverse-transition-fast, 150ms ease);
 }
@@ -14645,6 +17284,42 @@ var WEATHER_HUD_CSS = `${STUDIO_DRAWER_CSS}
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
+.weather-hud-pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.weather-hud-pill-btn {
+  appearance: none;
+  flex: 1 1 auto;
+  min-height: 26px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(242, 246, 255, 0.78);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.weather-hud-pill-btn:hover {
+  background: rgba(255, 255, 255, 0.13);
+  color: #ffffff;
+}
+
+.weather-hud-pill-btn[data-active="true"],
+.weather-hud-pill-btn[aria-pressed="true"] {
+  background: rgba(139, 124, 246, 0.28);
+  border-color: rgba(167, 154, 255, 0.55);
+  color: #ffffff;
+}
+
 .weather-hud-chip,
 .weather-hud-preset {
   min-height: 35px;
@@ -14942,33 +17617,599 @@ var WEATHER_HUD_CSS = `${STUDIO_DRAWER_CSS}
 }
 
 
-/* Phenomenon HUD accents for v1.8 phenomena */
+/* =========================================================================
+   Mood Palettes, Exposures & Full Phenomenon HUD Themes (with Day/Night!)
+   ========================================================================= */
+
+/* Mood Palettes (2.0) */
+.weather-hud-widget[data-palette="festival"] {
+  --weather-hud-shell-top: #261436;
+  --weather-hud-shell-mid: #4a2138;
+  --weather-hud-shell-bottom: #1b0e24;
+  --weather-hud-aura-primary: rgba(255, 186, 86, 0.36);
+  --weather-hud-aura-secondary: rgba(242, 92, 74, 0.28);
+  --weather-hud-aura-soft: rgba(255, 214, 146, 0.14);
+  --weather-hud-accent: #ffbf69;
+  --weather-hud-icon-bg: rgba(255, 186, 92, 0.18);
+  --weather-hud-icon-color: #ffebc2;
+  --weather-hud-line: rgba(255, 192, 112, 0.26);
+}
+.weather-hud-widget[data-palette="festival"][data-time-phase="day"],
+.weather-hud-widget[data-palette="festival"][data-time-phase="dawn"] {
+  --weather-hud-shell-top: #374878;
+  --weather-hud-shell-mid: #6b4e6e;
+  --weather-hud-shell-bottom: #2b2944;
+  --weather-hud-aura-primary: rgba(255, 212, 128, 0.4);
+  --weather-hud-aura-secondary: rgba(245, 128, 96, 0.28);
+  --weather-hud-accent: #ffd082;
+  --weather-hud-icon-bg: rgba(255, 210, 128, 0.2);
+  --weather-hud-icon-color: #fff3d4;
+}
+
+.weather-hud-widget[data-palette="neon"] {
+  --weather-hud-shell-top: #110b2e;
+  --weather-hud-shell-mid: #24134a;
+  --weather-hud-shell-bottom: #09081b;
+  --weather-hud-aura-primary: rgba(255, 56, 196, 0.36);
+  --weather-hud-aura-secondary: rgba(34, 224, 255, 0.3);
+  --weather-hud-aura-soft: rgba(186, 116, 255, 0.14);
+  --weather-hud-accent: #ff6bd6;
+  --weather-hud-icon-bg: rgba(255, 78, 206, 0.18);
+  --weather-hud-icon-color: #8cf3ff;
+  --weather-hud-line: rgba(96, 228, 255, 0.26);
+}
+.weather-hud-widget[data-palette="neon"][data-time-phase="day"] {
+  --weather-hud-shell-top: #223b66;
+  --weather-hud-shell-mid: #3a4f7c;
+  --weather-hud-shell-bottom: #182746;
+  --weather-hud-aura-primary: rgba(114, 232, 255, 0.32);
+  --weather-hud-aura-secondary: rgba(232, 134, 238, 0.22);
+  --weather-hud-accent: #7ce8ff;
+  --weather-hud-icon-color: #e4faff;
+}
+
+.weather-hud-widget[data-palette="golden-hour"] {
+  --weather-hud-shell-top: #323b62;
+  --weather-hud-shell-mid: #734c48;
+  --weather-hud-shell-bottom: #261a24;
+  --weather-hud-aura-primary: rgba(255, 204, 108, 0.42);
+  --weather-hud-aura-secondary: rgba(246, 138, 72, 0.3);
+  --weather-hud-accent: #ffca6e;
+  --weather-hud-icon-bg: rgba(255, 204, 112, 0.2);
+  --weather-hud-icon-color: #fff0c6;
+  --weather-hud-line: rgba(255, 204, 128, 0.26);
+}
+
+.weather-hud-widget[data-palette="twilight"] {
+  --weather-hud-shell-top: #141842;
+  --weather-hud-shell-mid: #342663;
+  --weather-hud-shell-bottom: #10102b;
+  --weather-hud-aura-primary: rgba(188, 138, 255, 0.34);
+  --weather-hud-aura-secondary: rgba(222, 112, 166, 0.26);
+  --weather-hud-accent: #c8a2ff;
+  --weather-hud-icon-bg: rgba(188, 144, 255, 0.17);
+  --weather-hud-icon-color: #efe2ff;
+  --weather-hud-line: rgba(196, 156, 255, 0.24);
+}
+
+.weather-hud-widget[data-palette="ethereal"] {
+  --weather-hud-shell-top: #11243a;
+  --weather-hud-shell-mid: #24385a;
+  --weather-hud-shell-bottom: #0d1629;
+  --weather-hud-aura-primary: rgba(98, 240, 224, 0.34);
+  --weather-hud-aura-secondary: rgba(176, 142, 255, 0.28);
+  --weather-hud-accent: #7bf2e3;
+  --weather-hud-icon-bg: rgba(110, 242, 226, 0.17);
+  --weather-hud-icon-color: #dcfffb;
+  --weather-hud-line: rgba(122, 242, 228, 0.24);
+}
+
+.weather-hud-widget[data-palette="noir"] {
+  --weather-hud-shell-top: #13171e;
+  --weather-hud-shell-mid: #232a35;
+  --weather-hud-shell-bottom: #0b0e13;
+  --weather-hud-aura-primary: rgba(198, 210, 226, 0.22);
+  --weather-hud-aura-secondary: rgba(124, 138, 158, 0.18);
+  --weather-hud-accent: #cfd8e6;
+  --weather-hud-icon-bg: rgba(212, 222, 236, 0.14);
+  --weather-hud-icon-color: #f0f4fa;
+  --weather-hud-line: rgba(204, 216, 232, 0.2);
+}
+
+/* Spatial Exposure Themes (with Diurnal Variations) */
+.weather-hud-widget[data-exposure="underwater"] {
+  --weather-hud-shell-top: #08334c;
+  --weather-hud-shell-mid: #0d526e;
+  --weather-hud-shell-bottom: #062135;
+  --weather-hud-aura-primary: rgba(88, 234, 246, 0.36);
+  --weather-hud-aura-secondary: rgba(34, 178, 212, 0.3);
+  --weather-hud-accent: #67e8f9;
+  --weather-hud-icon-bg: rgba(94, 234, 246, 0.18);
+  --weather-hud-icon-color: #d8fbff;
+  --weather-hud-line: rgba(103, 232, 249, 0.26);
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(ellipse 38% 18% at 24% 12%, rgba(120, 244, 255, 0.22), transparent 72%),
+    radial-gradient(circle 4px at 78% 72%, rgba(186, 250, 255, 0.42) 0 55%, transparent 100%),
+    radial-gradient(circle 3px at 66% 36%, rgba(186, 250, 255, 0.34) 0 55%, transparent 100%);
+}
+.weather-hud-widget[data-exposure="underwater"][data-time-phase="night"] {
+  --weather-hud-shell-top: #041226;
+  --weather-hud-shell-mid: #072242;
+  --weather-hud-shell-bottom: #020b18;
+  --weather-hud-aura-primary: rgba(52, 236, 222, 0.34);
+  --weather-hud-aura-secondary: rgba(68, 128, 242, 0.28);
+  --weather-hud-accent: #45f0df;
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(circle 5px at 22% 62%, rgba(68, 248, 232, 0.42), transparent 70%),
+    radial-gradient(circle 4px at 74% 34%, rgba(92, 186, 255, 0.38), transparent 70%),
+    radial-gradient(circle 3px at 48% 82%, rgba(68, 248, 232, 0.36), transparent 70%);
+}
+
+.weather-hud-widget[data-exposure="space"] {
+  --weather-hud-shell-top: #060918;
+  --weather-hud-shell-mid: #111636;
+  --weather-hud-shell-bottom: #04050e;
+  --weather-hud-aura-primary: rgba(154, 174, 255, 0.34);
+  --weather-hud-aura-secondary: rgba(196, 98, 236, 0.26);
+  --weather-hud-accent: #a5b4fc;
+  --weather-hud-icon-bg: rgba(154, 174, 255, 0.16);
+  --weather-hud-icon-color: #e0e7ff;
+  --weather-hud-line: rgba(165, 180, 252, 0.24);
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(circle 1.5px at 18% 24%, rgba(255, 255, 255, 0.72) 0 60%, transparent 100%),
+    radial-gradient(circle 1.4px at 72% 18%, rgba(206, 224, 255, 0.65) 0 60%, transparent 100%),
+    radial-gradient(circle 1.6px at 84% 74%, rgba(255, 232, 255, 0.62) 0 60%, transparent 100%),
+    linear-gradient(128deg, transparent 20%, rgba(176, 86, 226, 0.16) 50%, rgba(56, 198, 236, 0.14) 76%, transparent 94%);
+}
+
+.weather-hud-widget[data-exposure="canopy"] {
+  --weather-hud-shell-top: #172e21;
+  --weather-hud-shell-mid: #23442e;
+  --weather-hud-shell-bottom: #102017;
+  --weather-hud-aura-primary: rgba(186, 242, 126, 0.32);
+  --weather-hud-aura-secondary: rgba(96, 196, 128, 0.26);
+  --weather-hud-accent: #86efac;
+  --weather-hud-icon-bg: rgba(134, 239, 172, 0.16);
+  --weather-hud-icon-color: #dcfce7;
+  --weather-hud-line: rgba(134, 239, 172, 0.24);
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(circle 14px at 26% 24%, rgba(255, 244, 168, 0.2), transparent 72%),
+    radial-gradient(circle 18px at 74% 38%, rgba(196, 248, 148, 0.18), transparent 74%);
+}
+.weather-hud-widget[data-exposure="canopy"][data-time-phase="night"] {
+  --weather-hud-shell-top: #0c1b18;
+  --weather-hud-shell-mid: #142a26;
+  --weather-hud-shell-bottom: #081211;
+  --weather-hud-aura-primary: rgba(148, 198, 248, 0.28);
+  --weather-hud-accent: #93c5fd;
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(circle 16px at 30% 24%, rgba(186, 218, 255, 0.18), transparent 72%),
+    radial-gradient(circle 14px at 76% 42%, rgba(148, 208, 242, 0.14), transparent 72%);
+}
+
+.weather-hud-widget[data-exposure="underground"] {
+  --weather-hud-shell-top: #191d26;
+  --weather-hud-shell-mid: #242a36;
+  --weather-hud-shell-bottom: #10131a;
+  --weather-hud-aura-primary: rgba(112, 204, 214, 0.22);
+  --weather-hud-aura-secondary: rgba(92, 118, 148, 0.2);
+  --weather-hud-accent: #93c5cd;
+}
+
+.weather-hud-widget[data-exposure="indoor"] {
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(ellipse at 50% 106%, rgba(255, 166, 78, 0.22), transparent 56%),
+    linear-gradient(125deg, rgba(255, 255, 255, 0.06) 0%, transparent 32%);
+}
+
+.weather-hud-widget[data-exposure="vehicle"][data-time-phase="night"] {
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(ellipse 22px 8px at 24% 36%, rgba(255, 198, 108, 0.26), transparent 72%),
+    radial-gradient(ellipse 26px 9px at 78% 62%, rgba(186, 224, 255, 0.22), transparent 72%),
+    linear-gradient(112deg, rgba(255, 255, 255, 0.06) 0%, transparent 35%);
+}
+
+/* Full Phenomenon HUD Themes (v1.8 upgraded + all 17 new 2.0 phenomena!) */
 .weather-hud-widget[data-phenomenon="autumn-leaves"] {
-  --weather-hud-accent: #f39a4b;
+  --weather-hud-shell-top: #38211b;
+  --weather-hud-shell-mid: #563022;
+  --weather-hud-shell-bottom: #231411;
+  --weather-hud-aura-primary: rgba(246, 154, 72, 0.38);
+  --weather-hud-aura-secondary: rgba(218, 76, 48, 0.28);
+  --weather-hud-accent: #f6a354;
+  --weather-hud-icon-bg: rgba(246, 154, 72, 0.18);
+  --weather-hud-icon-color: #ffe2bd;
+  --weather-hud-line: rgba(246, 162, 86, 0.26);
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(ellipse 7px 4px at 22% 28%, rgba(242, 114, 52, 0.42) 0 60%, transparent 100%),
+    radial-gradient(ellipse 6px 4px at 76% 64%, rgba(252, 186, 76, 0.38) 0 60%, transparent 100%),
+    radial-gradient(ellipse 6px 3.5px at 62% 22%, rgba(214, 68, 44, 0.36) 0 60%, transparent 100%);
 }
 
 .weather-hud-widget[data-phenomenon="meteor-shower"] {
+  --weather-hud-shell-top: #0b1630;
+  --weather-hud-shell-mid: #16284d;
+  --weather-hud-shell-bottom: #070e20;
+  --weather-hud-aura-primary: rgba(154, 214, 255, 0.34);
+  --weather-hud-aura-secondary: rgba(120, 148, 255, 0.24);
   --weather-hud-accent: #9dd8ff;
+  --weather-hud-icon-bg: rgba(157, 216, 255, 0.17);
+  --weather-hud-icon-color: #e4f4ff;
+  --weather-hud-line: rgba(157, 216, 255, 0.24);
+  --weather-hud-phenomenon-overlay:
+    linear-gradient(146deg, transparent 22%, rgba(214, 240, 255, 0.22) 25%, transparent 28%),
+    linear-gradient(146deg, transparent 66%, rgba(164, 216, 255, 0.18) 68%, transparent 71%),
+    radial-gradient(circle 2px at 26% 24%, rgba(255, 255, 255, 0.72), transparent 100%);
 }
 
 .weather-hud-widget[data-phenomenon="rainbow"] {
+  --weather-hud-shell-top: #1c3554;
+  --weather-hud-shell-mid: #2d4c6e;
+  --weather-hud-shell-bottom: #14243b;
+  --weather-hud-aura-primary: rgba(142, 229, 198, 0.32);
+  --weather-hud-aura-secondary: rgba(246, 178, 126, 0.26);
   --weather-hud-accent: #8ee5c6;
+  --weather-hud-icon-bg: rgba(142, 229, 198, 0.17);
+  --weather-hud-icon-color: #e2fff4;
+  --weather-hud-line: rgba(162, 232, 214, 0.25);
+  --weather-hud-phenomenon-overlay:
+    linear-gradient(125deg, transparent 18%, rgba(255, 112, 132, 0.12) 32%, rgba(255, 212, 102, 0.12) 44%, rgba(102, 232, 184, 0.14) 56%, rgba(122, 182, 255, 0.13) 68%, transparent 82%);
+}
+.weather-hud-widget[data-phenomenon="rainbow"][data-time-phase="night"] {
+  --weather-hud-shell-top: #111c30;
+  --weather-hud-shell-mid: #1d2d48;
+  --weather-hud-shell-bottom: #0b1322;
+  --weather-hud-accent: #d8e6ff;
+  --weather-hud-phenomenon-overlay:
+    linear-gradient(125deg, transparent 22%, rgba(206, 224, 255, 0.16) 48%, rgba(176, 206, 246, 0.12) 64%, transparent 82%);
 }
 
 .weather-hud-widget[data-phenomenon="eclipse"] {
+  --weather-hud-shell-top: #0b0e1e;
+  --weather-hud-shell-mid: #1c1f38;
+  --weather-hud-shell-bottom: #120d1a;
+  --weather-hud-aura-primary: rgba(255, 194, 108, 0.4);
+  --weather-hud-aura-secondary: rgba(212, 108, 72, 0.28);
   --weather-hud-accent: #ffbf69;
+  --weather-hud-icon-bg: rgba(255, 191, 105, 0.18);
+  --weather-hud-icon-color: #ffe9c4;
+  --weather-hud-line: rgba(255, 196, 116, 0.28);
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(circle 22px at 82% 24%, rgba(8, 10, 20, 0.92) 0 58%, rgba(255, 206, 132, 0.56) 66%, transparent 94%);
 }
 
 .weather-hud-widget[data-phenomenon="blood-moon"] {
-  --weather-hud-accent: #ef5b5b;
+  --weather-hud-shell-top: #260d16;
+  --weather-hud-shell-mid: #441620;
+  --weather-hud-shell-bottom: #16080e;
+  --weather-hud-aura-primary: rgba(239, 78, 78, 0.42);
+  --weather-hud-aura-secondary: rgba(164, 34, 46, 0.32);
+  --weather-hud-accent: #f87171;
+  --weather-hud-icon-bg: rgba(239, 91, 91, 0.2);
+  --weather-hud-icon-color: #ffd6d6;
+  --weather-hud-line: rgba(248, 113, 113, 0.28);
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(circle 28px at 84% 22%, rgba(242, 68, 68, 0.36) 0 50%, transparent 82%);
 }
 
 .weather-hud-widget[data-phenomenon="heat-haze"] {
+  --weather-hud-shell-top: #422b18;
+  --weather-hud-shell-mid: #633e1f;
+  --weather-hud-shell-bottom: #2a1b10;
+  --weather-hud-aura-primary: rgba(255, 190, 96, 0.42);
+  --weather-hud-aura-secondary: rgba(242, 132, 54, 0.3);
   --weather-hud-accent: #ffb35c;
+  --weather-hud-icon-bg: rgba(255, 179, 92, 0.2);
+  --weather-hud-icon-color: #ffebd0;
+  --weather-hud-line: rgba(255, 184, 104, 0.28);
+  --weather-hud-phenomenon-overlay:
+    linear-gradient(180deg, transparent 48%, rgba(255, 188, 96, 0.22) 100%);
 }
 
 .weather-hud-widget[data-phenomenon="hail"] {
+  --weather-hud-shell-top: #1c2c40;
+  --weather-hud-shell-mid: #2c415c;
+  --weather-hud-shell-bottom: #121d2c;
+  --weather-hud-aura-primary: rgba(196, 228, 255, 0.32);
+  --weather-hud-aura-secondary: rgba(124, 174, 224, 0.26);
   --weather-hud-accent: #c4e4ff;
+  --weather-hud-icon-bg: rgba(196, 228, 255, 0.17);
+  --weather-hud-icon-color: #eef7ff;
+  --weather-hud-line: rgba(196, 228, 255, 0.25);
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(circle 2.5px at 22% 32%, rgba(226, 244, 255, 0.52) 0 60%, transparent 100%),
+    radial-gradient(circle 2.2px at 64% 68%, rgba(210, 236, 255, 0.46) 0 60%, transparent 100%),
+    radial-gradient(circle 2.4px at 82% 28%, rgba(232, 248, 255, 0.48) 0 60%, transparent 100%);
+}
+
+/* 2.0 Festivals, Districts, Natural, Dramatic, Fantasy & Sci-Fi Phenomenon Themes */
+.weather-hud-widget[data-phenomenon="fireworks"] {
+  --weather-hud-shell-top: #161030;
+  --weather-hud-shell-mid: #2b1846;
+  --weather-hud-shell-bottom: #0d0a1e;
+  --weather-hud-aura-primary: rgba(255, 206, 94, 0.42);
+  --weather-hud-aura-secondary: rgba(255, 92, 138, 0.32);
+  --weather-hud-accent: #ffd166;
+  --weather-hud-icon-bg: rgba(255, 209, 102, 0.2);
+  --weather-hud-icon-color: #fff2c4;
+  --weather-hud-line: rgba(255, 204, 112, 0.28);
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(circle 20px at 24% 26%, rgba(255, 214, 96, 0.32) 0 22%, rgba(255, 118, 86, 0.16) 52%, transparent 82%),
+    radial-gradient(circle 18px at 78% 22%, rgba(92, 234, 255, 0.28) 0 20%, rgba(196, 112, 255, 0.16) 50%, transparent 80%),
+    radial-gradient(circle 14px at 56% 74%, rgba(255, 108, 166, 0.26) 0 24%, transparent 76%);
+}
+.weather-hud-widget[data-phenomenon="fireworks"][data-time-phase="day"] {
+  --weather-hud-shell-top: #2f4d82;
+  --weather-hud-shell-mid: #4c6aa2;
+  --weather-hud-shell-bottom: #253860;
+  --weather-hud-accent: #ffe08a;
+}
+
+.weather-hud-widget[data-phenomenon="sky-lanterns"] {
+  --weather-hud-shell-top: #261634;
+  --weather-hud-shell-mid: #4a2334;
+  --weather-hud-shell-bottom: #190e22;
+  --weather-hud-aura-primary: rgba(255, 184, 82, 0.42);
+  --weather-hud-aura-secondary: rgba(244, 104, 56, 0.32);
+  --weather-hud-accent: #ffb85c;
+  --weather-hud-icon-bg: rgba(255, 184, 92, 0.2);
+  --weather-hud-icon-color: #ffedc8;
+  --weather-hud-line: rgba(255, 186, 98, 0.28);
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(ellipse 7px 10px at 20% 62%, rgba(255, 208, 112, 0.46) 0 48%, rgba(255, 134, 56, 0.22) 76%, transparent 100%),
+    radial-gradient(ellipse 6px 9px at 74% 34%, rgba(255, 198, 98, 0.42) 0 48%, rgba(255, 122, 48, 0.18) 76%, transparent 100%),
+    radial-gradient(ellipse 5px 8px at 54% 78%, rgba(255, 214, 128, 0.36) 0 48%, transparent 100%);
+}
+.weather-hud-widget[data-phenomenon="sky-lanterns"][data-time-phase="day"] {
+  --weather-hud-shell-top: #35588c;
+  --weather-hud-shell-mid: #537ab0;
+  --weather-hud-shell-bottom: #27406a;
+  --weather-hud-accent: #ffd480;
+}
+
+.weather-hud-widget[data-phenomenon="festival-lights"] {
+  --weather-hud-shell-top: #2c172e;
+  --weather-hud-shell-mid: #4e2432;
+  --weather-hud-shell-bottom: #1d0f20;
+  --weather-hud-aura-primary: rgba(255, 196, 96, 0.4);
+  --weather-hud-aura-secondary: rgba(242, 96, 86, 0.3);
+  --weather-hud-accent: #ffc76e;
+  --weather-hud-icon-bg: rgba(255, 196, 102, 0.2);
+  --weather-hud-icon-color: #fff0cc;
+  --weather-hud-line: rgba(255, 196, 112, 0.28);
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(circle 10px at 14% 12%, rgba(255, 206, 102, 0.38), transparent 72%),
+    radial-gradient(circle 10px at 38% 18%, rgba(255, 118, 88, 0.34), transparent 72%),
+    radial-gradient(circle 10px at 64% 16%, rgba(255, 224, 132, 0.36), transparent 72%),
+    radial-gradient(circle 10px at 88% 12%, rgba(255, 146, 112, 0.34), transparent 72%);
+}
+.weather-hud-widget[data-phenomenon="festival-lights"][data-time-phase="day"] {
+  --weather-hud-shell-top: #3c4c7a;
+  --weather-hud-shell-mid: #6a4d68;
+  --weather-hud-shell-bottom: #2c2a44;
+  --weather-hud-accent: #ffd486;
+}
+
+.weather-hud-widget[data-phenomenon="neon-haze"] {
+  --weather-hud-shell-top: #120a2c;
+  --weather-hud-shell-mid: #28124e;
+  --weather-hud-shell-bottom: #09071a;
+  --weather-hud-aura-primary: rgba(255, 52, 194, 0.42);
+  --weather-hud-aura-secondary: rgba(28, 228, 255, 0.36);
+  --weather-hud-accent: #ff62d4;
+  --weather-hud-icon-bg: rgba(34, 226, 255, 0.16);
+  --weather-hud-icon-color: #9cf6ff;
+  --weather-hud-line: rgba(255, 86, 208, 0.3);
+  --weather-hud-phenomenon-overlay:
+    linear-gradient(118deg, transparent 14%, rgba(28, 228, 255, 0.18) 34%, transparent 46%),
+    linear-gradient(242deg, transparent 18%, rgba(255, 52, 194, 0.2) 38%, transparent 52%),
+    linear-gradient(180deg, transparent 68%, rgba(255, 62, 192, 0.22) 100%);
+}
+
+.weather-hud-widget[data-phenomenon="confetti"] {
+  --weather-hud-shell-top: #2a204a;
+  --weather-hud-shell-mid: #402c68;
+  --weather-hud-shell-bottom: #1b1534;
+  --weather-hud-aura-primary: rgba(244, 114, 232, 0.36);
+  --weather-hud-aura-secondary: rgba(56, 214, 248, 0.3);
+  --weather-hud-accent: #f48ce8;
+  --weather-hud-icon-bg: rgba(244, 140, 232, 0.18);
+  --weather-hud-icon-color: #ffe8fc;
+  --weather-hud-line: rgba(244, 152, 236, 0.26);
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(ellipse 5px 3px at 18% 28%, rgba(255, 92, 142, 0.56) 0 60%, transparent 100%),
+    radial-gradient(ellipse 5px 3px at 42% 64%, rgba(255, 216, 72, 0.54) 0 60%, transparent 100%),
+    radial-gradient(ellipse 5px 3px at 72% 24%, rgba(62, 226, 255, 0.54) 0 60%, transparent 100%),
+    radial-gradient(ellipse 5px 3px at 84% 72%, rgba(112, 246, 152, 0.5) 0 60%, transparent 100%);
+}
+
+.weather-hud-widget[data-phenomenon="god-rays"] {
+  --weather-hud-shell-top: #2f4368;
+  --weather-hud-shell-mid: #536076;
+  --weather-hud-shell-bottom: #222b3e;
+  --weather-hud-aura-primary: rgba(255, 226, 134, 0.42);
+  --weather-hud-aura-secondary: rgba(255, 198, 108, 0.28);
+  --weather-hud-accent: #ffe082;
+  --weather-hud-icon-bg: rgba(255, 224, 130, 0.2);
+  --weather-hud-icon-color: #fff6d4;
+  --weather-hud-line: rgba(255, 224, 142, 0.28);
+  --weather-hud-phenomenon-overlay:
+    linear-gradient(128deg, rgba(255, 236, 162, 0.24) 0%, transparent 32%, rgba(255, 228, 148, 0.18) 46%, transparent 72%);
+}
+.weather-hud-widget[data-phenomenon="god-rays"][data-time-phase="night"] {
+  --weather-hud-shell-top: #101c34;
+  --weather-hud-shell-mid: #1c2e4f;
+  --weather-hud-shell-bottom: #0a1224;
+  --weather-hud-accent: #c8e0ff;
+  --weather-hud-phenomenon-overlay:
+    linear-gradient(128deg, rgba(196, 224, 255, 0.22) 0%, transparent 34%, rgba(164, 204, 255, 0.16) 50%, transparent 74%);
+}
+
+.weather-hud-widget[data-phenomenon="pollen"] {
+  --weather-hud-shell-top: #37432a;
+  --weather-hud-shell-mid: #525934;
+  --weather-hud-shell-bottom: #232a1c;
+  --weather-hud-aura-primary: rgba(252, 224, 102, 0.38);
+  --weather-hud-aura-secondary: rgba(186, 222, 106, 0.26);
+  --weather-hud-accent: #fde068;
+  --weather-hud-icon-bg: rgba(253, 224, 104, 0.18);
+  --weather-hud-icon-color: #fff8ce;
+  --weather-hud-line: rgba(250, 224, 118, 0.26);
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(circle 6px at 24% 34%, rgba(255, 234, 132, 0.4), transparent 72%),
+    radial-gradient(circle 5px at 72% 62%, rgba(255, 226, 112, 0.36), transparent 72%),
+    radial-gradient(circle 4px at 58% 22%, rgba(255, 242, 158, 0.34), transparent 72%);
+}
+
+.weather-hud-widget[data-phenomenon="diamond-dust"] {
+  --weather-hud-shell-top: #1c3554;
+  --weather-hud-shell-mid: #2f547a;
+  --weather-hud-shell-bottom: #122238;
+  --weather-hud-aura-primary: rgba(186, 238, 255, 0.42);
+  --weather-hud-aura-secondary: rgba(146, 204, 255, 0.32);
+  --weather-hud-accent: #a8e4ff;
+  --weather-hud-icon-bg: rgba(168, 228, 255, 0.2);
+  --weather-hud-icon-color: #f0fbff;
+  --weather-hud-line: rgba(186, 234, 255, 0.3);
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(circle 3px at 22% 28%, rgba(255, 255, 255, 0.85) 0 40%, rgba(168, 232, 255, 0.35) 70%, transparent 100%),
+    radial-gradient(circle 3px at 76% 42%, rgba(255, 255, 255, 0.82) 0 40%, rgba(214, 196, 255, 0.34) 70%, transparent 100%),
+    radial-gradient(circle 2.5px at 54% 76%, rgba(255, 255, 255, 0.78) 0 40%, rgba(168, 242, 255, 0.32) 70%, transparent 100%);
+}
+
+.weather-hud-widget[data-phenomenon="leaf-canopy"] {
+  --weather-hud-shell-top: #1a3322;
+  --weather-hud-shell-mid: #294c31;
+  --weather-hud-shell-bottom: #112217;
+  --weather-hud-aura-primary: rgba(154, 236, 134, 0.36);
+  --weather-hud-aura-secondary: rgba(246, 224, 118, 0.26);
+  --weather-hud-accent: #86efac;
+  --weather-hud-icon-bg: rgba(134, 239, 172, 0.18);
+  --weather-hud-icon-color: #e2fce9;
+  --weather-hud-line: rgba(146, 238, 168, 0.25);
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(circle 16px at 24% 24%, rgba(255, 242, 162, 0.24), transparent 72%),
+    radial-gradient(circle 18px at 78% 58%, rgba(142, 238, 152, 0.2), transparent 74%);
+}
+
+.weather-hud-widget[data-phenomenon="monsoon"] {
+  --weather-hud-shell-top: #0f2030;
+  --weather-hud-shell-mid: #1a354a;
+  --weather-hud-shell-bottom: #09131e;
+  --weather-hud-aura-primary: rgba(88, 188, 236, 0.34);
+  --weather-hud-aura-secondary: rgba(56, 136, 186, 0.28);
+  --weather-hud-accent: #67c8f8;
+  --weather-hud-icon-bg: rgba(103, 200, 248, 0.18);
+  --weather-hud-icon-color: #dbf4ff;
+  --weather-hud-line: rgba(108, 198, 242, 0.26);
+  --weather-hud-phenomenon-overlay:
+    repeating-linear-gradient(-24deg, transparent 0 10px, rgba(162, 222, 255, 0.08) 10px 12px, transparent 12px 24px);
+}
+
+.weather-hud-widget[data-phenomenon="wildfire-haze"] {
+  --weather-hud-shell-top: #331d15;
+  --weather-hud-shell-mid: #562c1a;
+  --weather-hud-shell-bottom: #1f100c;
+  --weather-hud-aura-primary: rgba(246, 124, 52, 0.42);
+  --weather-hud-aura-secondary: rgba(214, 72, 28, 0.34);
+  --weather-hud-accent: #fb923c;
+  --weather-hud-icon-bg: rgba(251, 146, 60, 0.2);
+  --weather-hud-icon-color: #ffdfc2;
+  --weather-hud-line: rgba(248, 138, 68, 0.28);
+  --weather-hud-phenomenon-overlay:
+    linear-gradient(180deg, rgba(142, 76, 38, 0.16) 0%, transparent 45%, rgba(255, 96, 32, 0.3) 100%);
+}
+
+.weather-hud-widget[data-phenomenon="whirlwind"] {
+  --weather-hud-shell-top: #332920;
+  --weather-hud-shell-mid: #4d3c2d;
+  --weather-hud-shell-bottom: #211a14;
+  --weather-hud-aura-primary: rgba(232, 184, 122, 0.34);
+  --weather-hud-aura-secondary: rgba(182, 136, 86, 0.26);
+  --weather-hud-accent: #eab87c;
+  --weather-hud-icon-bg: rgba(234, 184, 124, 0.18);
+  --weather-hud-icon-color: #ffecd2;
+  --weather-hud-line: rgba(234, 186, 128, 0.25);
+  --weather-hud-phenomenon-overlay:
+    repeating-radial-gradient(ellipse at 50% 54%, transparent 0 18px, rgba(238, 194, 136, 0.08) 18px 21px, transparent 21px 40px);
+}
+
+.weather-hud-widget[data-phenomenon="will-o-wisps"] {
+  --weather-hud-shell-top: #101e2e;
+  --weather-hud-shell-mid: #1b2c44;
+  --weather-hud-shell-bottom: #09121e;
+  --weather-hud-aura-primary: rgba(52, 240, 220, 0.38);
+  --weather-hud-aura-secondary: rgba(158, 114, 255, 0.32);
+  --weather-hud-accent: #4ef2e0;
+  --weather-hud-icon-bg: rgba(78, 242, 224, 0.17);
+  --weather-hud-icon-color: #d6fff9;
+  --weather-hud-line: rgba(94, 238, 226, 0.26);
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(circle 12px at 22% 38%, rgba(62, 248, 228, 0.36), transparent 72%),
+    radial-gradient(circle 14px at 78% 66%, rgba(168, 118, 255, 0.34), transparent 74%),
+    radial-gradient(circle 9px at 64% 20%, rgba(82, 244, 236, 0.28), transparent 72%);
+}
+
+.weather-hud-widget[data-phenomenon="arcane-aether"] {
+  --weather-hud-shell-top: #1a1236;
+  --weather-hud-shell-mid: #2f1f5c;
+  --weather-hud-shell-bottom: #100b24;
+  --weather-hud-aura-primary: rgba(182, 118, 255, 0.4);
+  --weather-hud-aura-secondary: rgba(78, 232, 255, 0.32);
+  --weather-hud-accent: #c492ff;
+  --weather-hud-icon-bg: rgba(186, 128, 255, 0.19);
+  --weather-hud-icon-color: #f0e4ff;
+  --weather-hud-line: rgba(188, 140, 255, 0.28);
+  --weather-hud-phenomenon-overlay:
+    linear-gradient(135deg, transparent 22%, rgba(92, 234, 255, 0.16) 46%, rgba(192, 122, 255, 0.18) 64%, transparent 86%),
+    radial-gradient(circle 8px at 28% 72%, rgba(122, 242, 255, 0.36), transparent 72%),
+    radial-gradient(circle 9px at 76% 28%, rgba(202, 138, 255, 0.36), transparent 72%);
+}
+
+.weather-hud-widget[data-phenomenon="spores"] {
+  --weather-hud-shell-top: #0f2628;
+  --weather-hud-shell-mid: #1a3e3c;
+  --weather-hud-shell-bottom: #09181a;
+  --weather-hud-aura-primary: rgba(74, 242, 186, 0.36);
+  --weather-hud-aura-secondary: rgba(56, 198, 214, 0.28);
+  --weather-hud-accent: #5ef2c0;
+  --weather-hud-icon-bg: rgba(94, 242, 192, 0.17);
+  --weather-hud-icon-color: #d8ffef;
+  --weather-hud-line: rgba(96, 240, 194, 0.25);
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(circle 8px at 18% 66%, rgba(96, 248, 196, 0.36), transparent 72%),
+    radial-gradient(circle 10px at 74% 34%, rgba(68, 232, 212, 0.34), transparent 74%),
+    radial-gradient(circle 6px at 48% 22%, rgba(142, 255, 206, 0.32), transparent 72%);
+}
+
+.weather-hud-widget[data-phenomenon="cosmic-nebula"] {
+  --weather-hud-shell-top: #0d0a24;
+  --weather-hud-shell-mid: #231444;
+  --weather-hud-shell-bottom: #060514;
+  --weather-hud-aura-primary: rgba(214, 96, 242, 0.4);
+  --weather-hud-aura-secondary: rgba(54, 212, 242, 0.34);
+  --weather-hud-accent: #d896ff;
+  --weather-hud-icon-bg: rgba(210, 128, 255, 0.18);
+  --weather-hud-icon-color: #f4e6ff;
+  --weather-hud-line: rgba(204, 134, 255, 0.28);
+  --weather-hud-phenomenon-overlay:
+    linear-gradient(128deg, transparent 10%, rgba(214, 86, 226, 0.22) 42%, rgba(48, 212, 242, 0.18) 68%, transparent 92%),
+    radial-gradient(circle 1.5px at 20% 24%, rgba(255, 255, 255, 0.78), transparent 100%),
+    radial-gradient(circle 1.5px at 80% 72%, rgba(226, 244, 255, 0.72), transparent 100%);
+}
+
+.weather-hud-widget[data-phenomenon="acid-rain"] {
+  --weather-hud-shell-top: #0d2220;
+  --weather-hud-shell-mid: #163932;
+  --weather-hud-shell-bottom: #081514;
+  --weather-hud-aura-primary: rgba(58, 246, 174, 0.38);
+  --weather-hud-aura-secondary: rgba(34, 214, 228, 0.28);
+  --weather-hud-accent: #42f5b3;
+  --weather-hud-icon-bg: rgba(66, 245, 179, 0.17);
+  --weather-hud-icon-color: #d6fff0;
+  --weather-hud-line: rgba(74, 242, 184, 0.28);
+  --weather-hud-phenomenon-overlay:
+    repeating-linear-gradient(-18deg, transparent 0 12px, rgba(66, 245, 179, 0.1) 12px 14px, transparent 14px 28px);
 }
 
 `;
@@ -15288,9 +18529,60 @@ function createHudWidget(ctx, initialPosition, expanded, mobile, keyboardState, 
     presetsSection.className = "weather-hud-drawer-section";
     const presetsLabel = document.createElement("span");
     presetsLabel.className = "weather-hud-section-label";
-    presetsLabel.textContent = "Scene";
+    presetsLabel.textContent = "Scene & Time of Day";
+    const diurnalRow = document.createElement("div");
+    diurnalRow.className = "weather-hud-pill-row";
+    for (const phase of ["dawn", "day", "dusk", "night"]) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "weather-hud-pill-btn";
+      btn.textContent = phase.charAt(0).toUpperCase() + phase.slice(1);
+      btn.title = `Switch scene time to ${phase}`;
+      protectInteractive(btn);
+      btn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        callbacks.onSetDiurnalPhase(phase);
+      });
+      diurnalRow.appendChild(btn);
+    }
+    let hudPresetCategory = "festivals";
+    const catRow = document.createElement("div");
+    catRow.className = "weather-hud-pill-row";
+    const catBtns = new Map;
     const presetGrid = document.createElement("div");
     presetGrid.className = "weather-hud-preset-grid";
+    const presetButtonMeta = [];
+    const applyHudCat = (cat) => {
+      hudPresetCategory = cat;
+      for (const [id, b] of catBtns) {
+        b.dataset.active = String(id === cat);
+        b.setAttribute("aria-pressed", String(id === cat));
+      }
+      for (const entry of presetButtonMeta) {
+        entry.btn.hidden = entry.category !== cat;
+      }
+    };
+    const shortCatLabels = {
+      festivals: "Festivals",
+      weather: "Weather",
+      interiors: "Cozy",
+      fantasy: "Fantasy",
+      scifi: "Sci-Fi"
+    };
+    for (const cat of WEATHER_PRESET_CATEGORIES) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "weather-hud-pill-btn";
+      b.textContent = shortCatLabels[cat.id] ?? cat.label;
+      b.title = cat.label;
+      protectInteractive(b);
+      b.addEventListener("click", (event) => {
+        event.stopPropagation();
+        applyHudCat(cat.id);
+      });
+      catBtns.set(cat.id, b);
+      catRow.appendChild(b);
+    }
     for (const preset of WEATHER_SCENE_PRESETS) {
       const button = document.createElement("button");
       button.type = "button";
@@ -15303,9 +18595,13 @@ function createHudWidget(ctx, initialPosition, expanded, mobile, keyboardState, 
         callbacks.onApplyPreset(preset.id);
       });
       presetButtons.set(preset.id, button);
+      presetButtonMeta.push({ btn: button, category: preset.category });
       presetGrid.appendChild(button);
     }
+    applyHudCat(hudPresetCategory);
     presetsSection.appendChild(presetsLabel);
+    presetsSection.appendChild(diurnalRow);
+    presetsSection.appendChild(catRow);
     presetsSection.appendChild(presetGrid);
     forecastSection = document.createElement("div");
     forecastSection.className = "weather-hud-drawer-section";
@@ -15764,6 +19060,7 @@ function syncHudState(hud, prefs, state, expanded, hasActiveChat, worldConfig = 
   hud.root.dataset.season = state ? displayState.season : "unknown";
   hud.root.dataset.exposure = exposure;
   hud.root.dataset.phenomenon = phenomenon;
+  hud.root.dataset.biome = displayState.biome ?? "auto";
   hud.root.dataset.lunarPhase = lunar.phase;
   const hasPhenomenon = Boolean(state && phenomenon !== "none");
   hud.phenomenonBadge.hidden = !hasPhenomenon;
@@ -16031,7 +19328,10 @@ function setup(ctx) {
     locationsVisited: []
   };
   let currentCustomTrack = null;
-  let loadedCustomTrackChatId = null;
+  let currentCustomTracks = [null, null, null];
+  const loadedCustomTrackSlots = new Set;
+  let lastChimeChatId = null;
+  let lastChimeHour = null;
   let lastSoundProfile = null;
   let activeChatId = null;
   let activeChatRequestId = 0;
@@ -16301,6 +19601,12 @@ function setup(ctx) {
       onApplyPreset: (presetId) => {
         applyPreset(presetId);
       },
+      onSetDiurnalPhase: (phase) => {
+        const base = currentState ?? makeDefaultWeatherState();
+        const nextTime = timeForDiurnalPhase(phase, base.date, currentWorldConfig.latitude);
+        const nextPalette = isTimePhasePalette(base.palette) ? phase : base.palette;
+        sendManualState({ ...base, time: nextTime, palette: nextPalette, source: "manual" });
+      },
       onStepTime: (step) => {
         if (!activeChatId)
           return;
@@ -16431,11 +19737,30 @@ function setup(ctx) {
     const sceneState = currentState ?? makeDefaultWeatherState();
     const showBack = showEffects && !!backFx.host && (layerMode === "back" || layerMode === "both");
     const showFront = showEffects && !!frontFx.host && (layerMode === "front" || layerMode === "both");
-    if (activeChatId && currentCustomTrack?.enabled && currentPrefs.soundEnabled && soundVisible && loadedCustomTrackChatId !== activeChatId) {
-      loadedCustomTrackChatId = activeChatId;
-      sendToBackend(ctx, { type: "load_custom_track", chatId: activeChatId });
+    if (activeChatId && currentPrefs.soundEnabled && soundVisible) {
+      for (const slot of [0, 1, 2]) {
+        const track = currentCustomTracks[slot];
+        const key = `${activeChatId}:${slot}`;
+        if (track?.enabled && !loadedCustomTrackSlots.has(key)) {
+          loadedCustomTrackSlots.add(key);
+          sendToBackend(ctx, { type: "load_custom_track", chatId: activeChatId, slot });
+        }
+      }
     }
     lastSoundProfile = soundscape.sync(currentState, currentPrefs, soundVisible);
+    if (activeChatId && currentState && currentPrefs.soundEnabled && soundVisible) {
+      const hour = parseHourFromTimeString(currentState.time);
+      if (hour !== null) {
+        if (lastChimeChatId === activeChatId && lastChimeHour !== null && lastChimeHour !== hour) {
+          soundscape.triggerWorldChime(hour);
+        }
+        lastChimeChatId = activeChatId;
+        lastChimeHour = hour;
+      }
+    } else if (!activeChatId) {
+      lastChimeChatId = null;
+      lastChimeHour = null;
+    }
     if (hud) {
       hud.root.dataset.permission = permissionWarning ? "limited" : "ok";
       hud.root.dataset.error = String(!!backendWarning);
@@ -16456,6 +19781,7 @@ function setup(ctx) {
       locationMemory: currentLocationMemory,
       almanac: currentAlmanac,
       customTrack: currentCustomTrack,
+      customTracks: currentCustomTracks,
       soundProfile: lastSoundProfile,
       efficiencyMode: efficiencyModeActive
     });
@@ -16507,7 +19833,7 @@ function setup(ctx) {
   const onPointerMove = (event) => {
     if (event.pointerType === "touch")
       return;
-    if (currentPrefs.parallaxEnabled === false || getReducedMotion() || currentPrefs.pauseEffects)
+    if (getReducedMotion() || currentPrefs.pauseEffects)
       return;
     const now = performance.now();
     if (now - lastPointerPushMs < 32)
@@ -16515,9 +19841,17 @@ function setup(ctx) {
     lastPointerPushMs = now;
     const w = Math.max(1, window.innerWidth);
     const h = Math.max(1, window.innerHeight);
+    if (currentPrefs.interactiveFxEnabled !== false) {
+      setAtmospherePointer(event.clientX / w, event.clientY / h, true);
+    }
+    if (currentPrefs.parallaxEnabled === false)
+      return;
     pointerNormX = clamp((event.clientX / w - 0.5) * 2, -1, 1);
     pointerNormY = clamp((event.clientY / h - 0.5) * 2, -1, 1);
     pushParallax();
+  };
+  const onPointerLeave = () => {
+    setAtmospherePointer(0.5, 0.5, false);
   };
   const onScrollParallax = (event) => {
     if (currentPrefs.parallaxEnabled === false || getReducedMotion() || currentPrefs.pauseEffects)
@@ -16525,10 +19859,10 @@ function setup(ctx) {
     const target = event.target;
     if (!target || target === document)
       return;
-    const el2 = target;
-    if (typeof el2.scrollTop !== "number" || typeof el2.scrollHeight !== "number")
+    const el = target;
+    if (typeof el.scrollTop !== "number" || typeof el.scrollHeight !== "number")
       return;
-    pendingScrollTarget = el2;
+    pendingScrollTarget = el;
     if (scrollParallaxRafId !== null)
       return;
     scrollParallaxRafId = window.requestAnimationFrame(() => {
@@ -16545,7 +19879,14 @@ function setup(ctx) {
     });
   };
   window.addEventListener("pointermove", onPointerMove, { passive: true });
+  window.addEventListener("pointerleave", onPointerLeave, { passive: true });
   document.addEventListener("scroll", onScrollParallax, { passive: true, capture: true });
+  setAtmosphereFireworkListener((panX, dist, style) => {
+    soundscape.triggerFireworkAudio(panX, dist, style);
+  });
+  setAtmosphereBolideListener((panX) => {
+    soundscape.triggerBolideAudio(panX);
+  });
   let activeSpeechCount = 0;
   const activeMediaElements = new Set;
   const syncDuckState = () => {
@@ -16586,7 +19927,11 @@ function setup(ctx) {
     }
     pendingScrollTarget = null;
     window.removeEventListener("pointermove", onPointerMove);
+    window.removeEventListener("pointerleave", onPointerLeave);
     document.removeEventListener("scroll", onScrollParallax, true);
+    setAtmosphereFireworkListener(null);
+    setAtmosphereBolideListener(null);
+    setAtmospherePointer(0.5, 0.5, false);
     document.removeEventListener("play", onMediaPlay, true);
     document.removeEventListener("pause", onMediaStop, true);
     document.removeEventListener("ended", onMediaStop, true);
@@ -16644,23 +19989,30 @@ function setup(ctx) {
       case "audio_sample":
         soundscape.provideSample(message.key, message.base64);
         break;
-      case "custom_track_config":
+      case "custom_track_config": {
         if (message.chatId !== activeChatId && message.chatId !== null)
           break;
-        currentCustomTrack = message.track;
-        if (!message.track) {
-          loadedCustomTrackChatId = null;
-          soundscape.provideCustomTrackAudio(null);
+        currentCustomTracks = message.tracks ?? [message.track, null, null];
+        currentCustomTrack = currentCustomTracks[0] ?? null;
+        for (const slot of [0, 1, 2]) {
+          if (!currentCustomTracks[slot]) {
+            if (activeChatId)
+              loadedCustomTrackSlots.delete(`${activeChatId}:${slot}`);
+            soundscape.provideCustomTrackAudio(null, slot);
+          }
         }
-        soundscape.setCustomTrackConfig(currentCustomTrack);
+        soundscape.setCustomTracksConfig(currentCustomTracks);
         updateScene();
         break;
-      case "custom_track_audio":
+      }
+      case "custom_track_audio": {
         if (message.chatId !== activeChatId && message.chatId !== null)
           break;
-        soundscape.provideCustomTrackAudio(message.base64);
+        const slot = message.slot ?? 0;
+        soundscape.provideCustomTrackAudio(message.base64, slot);
         updateScene();
         break;
+      }
       case "extraction_status":
         if (message.chatId !== activeChatId)
           break;
@@ -16728,9 +20080,13 @@ function setup(ctx) {
     activeChatId = chatId;
     currentState = null;
     currentCustomTrack = null;
-    loadedCustomTrackChatId = null;
-    soundscape.setCustomTrackConfig(null);
-    soundscape.provideCustomTrackAudio(null);
+    currentCustomTracks = [null, null, null];
+    loadedCustomTrackSlots.clear();
+    lastChimeChatId = null;
+    lastChimeHour = null;
+    soundscape.setCustomTracksConfig([null, null, null]);
+    for (const slot of [0, 1, 2])
+      soundscape.provideCustomTrackAudio(null, slot);
     backendWarning = null;
     queueFxRootAttach();
     activeChatRequestId += 1;
@@ -16762,14 +20118,18 @@ function setup(ctx) {
     currentLocationMemory = [];
     currentAlmanac = { entries: [], daysElapsed: 0, firstDate: null, locationsVisited: [] };
     currentCustomTrack = null;
-    loadedCustomTrackChatId = null;
+    currentCustomTracks = [null, null, null];
+    loadedCustomTrackSlots.clear();
+    lastChimeChatId = null;
+    lastChimeHour = null;
     extractionStatus = "idle";
     extractionDetail = undefined;
     migrationStatus = "idle";
     migrationDetail = undefined;
     backendWarning = null;
-    soundscape.setCustomTrackConfig(null);
-    soundscape.provideCustomTrackAudio(null);
+    soundscape.setCustomTracksConfig([null, null, null]);
+    for (const slot of [0, 1, 2])
+      soundscape.provideCustomTrackAudio(null, slot);
     settingsUI.clearError();
     updateScene();
   });

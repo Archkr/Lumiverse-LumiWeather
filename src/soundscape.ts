@@ -1,6 +1,8 @@
-import { clamp } from "./shared";
+import { clamp, getActivePhenomena, hasPhenomenon } from "./shared";
+import { resolveDiurnalState } from "./time-utils";
 import type {
   CustomAmbientTrackConfig,
+  CustomAmbientTrackSlot,
   SoundscapeMixPreset,
   SoundscapeSampleKey,
   WeatherExposure,
@@ -21,7 +23,13 @@ export type ShimmerStyle =
   | "eclipse"
   | "blood-moon"
   | "meteor-shower"
-  | "rainbow";
+  | "rainbow"
+  | "will-o-wisps"
+  | "arcane-aether"
+  | "spores"
+  | "cosmic-nebula"
+  | "diamond-dust"
+  | "sky-lanterns";
 export type SoundscapeBiome =
   | "none"
   | "coastal"
@@ -31,9 +39,24 @@ export type SoundscapeBiome =
   | "cozy-interior"
   | "alpine"
   | "desert"
-  | "nautical";
+  | "nautical"
+  | "festival"
+  | "entertainment"
+  | "market"
+  | "tavern"
+  | "cathedral"
+  | "swamp"
+  | "industrial"
+  | "starship";
 export type SoundscapeVehicleKind = "none" | "train" | "carriage" | "road" | "vessel";
 export type SoundscapeReverbKind = "room" | "wide";
+export type SoundscapeAcousticSpace =
+  | "open-air"
+  | "cozy-room"
+  | "hall-cathedral"
+  | "alley-plaza"
+  | "cavern"
+  | "metal-hull";
 
 export interface SoundscapeLayerDescriptor {
   label: string;
@@ -55,6 +78,12 @@ export interface SoundscapeProfile {
   mixPreset: SoundscapeMixPreset;
   vehicleKind: SoundscapeVehicleKind;
   reverbKind: SoundscapeReverbKind;
+  /** Distinct spatial impulse response shaping the room/hall/plaza/hull acoustics. */
+  acousticSpace: SoundscapeAcousticSpace;
+  /** Diurnal daylight factor [0..1] carried through for live event tone & micro-events. */
+  daylightFactor: number;
+  microEventsEnabled: boolean;
+  worldChimesEnabled: boolean;
   wildlifeEnabled: boolean;
   warmthEnabled: boolean;
   masterGain: number;
@@ -120,6 +149,22 @@ export interface SoundscapeProfile {
   vehicleCabinGain: number;
   /** Distant muted city hum / wet street wash for urban biome. */
   urbanHumGain: number;
+  /** Warm distant festival plaza murmur & celebration bed (diurnal). */
+  festivalCrowdGain: number;
+  /** Era-neutral evening entertainment-district murmur & lively promenade bed (stronger at dusk/night). */
+  nightlifePulseGain: number;
+  /** Cozy tavern / daytime cafe conversational murmur bed (diurnal). */
+  tavernGain: number;
+  /** Open-air bazaar / night-market plaza bustle bed (diurnal). */
+  marketGain: number;
+  /** Starship / orbital warp-core sub-hum & life-support cabin bed. */
+  starshipHullGain: number;
+  /** Humid swamp / marsh water laps & nocturnal wetland bed. */
+  swampGain: number;
+  /** Echoing stone cathedral / ruins hall draft bed. */
+  cathedralDraftGain: number;
+  /** Industrial / cyberpunk transformer hum & ventilation airflow bed. */
+  industrialHumGain: number;
   /** Gentle woody grandfather/wall clock tick-tock in quiet study/library/manor interiors. */
   clockTickGain: number;
   /** Eerie low harmonic stillness beneath solar eclipse or blood moon. */
@@ -145,30 +190,36 @@ export interface SoundscapeProfile {
 const EXPOSURE_LOWPASS_HZ: Record<WeatherExposure, number> = {
   outdoor: 16000,
   sheltered: 4200,
+  canopy: 9800,
   indoor: 420,
   underground: 240,
   underwater: 280,
   vehicle: 480,
+  space: 260,
 };
 
 const EXPOSURE_REVERB_WET: Record<WeatherExposure, number> = {
   outdoor: 0.12,
   sheltered: 0.2,
+  canopy: 0.18,
   indoor: 0.24,
   underground: 0.5,
   underwater: 0.45,
   vehicle: 0.18,
+  space: 0.28,
 };
 
 function byExposure(exposure: WeatherExposure, outdoor: number, sheltered: number, indoor: number, underground: number): number {
   switch (exposure) {
     case "sheltered":
+    case "canopy":
       return sheltered;
     case "indoor":
     case "vehicle":
       return indoor;
     case "underground":
     case "underwater":
+    case "space":
       return underground;
     default:
       return outdoor;
@@ -188,6 +239,58 @@ export function resolveSoundscapeBiome(location: string, summary = ""): Soundsca
   const text = `${location} ${summary}`.trim();
   if (!text) return "none";
   if (
+    /\b(starship|spaceship|orbital|space station|spacecraft|bridge deck|airlock|hyperdrive|warp|nebula|orbit|shuttle bay|cosmos)\b/i.test(
+      text,
+    )
+  ) {
+    return "starship";
+  }
+  if (
+    /\b(festival|matsuri|carnival|fairground|county fair|lantern festival|street fair|parade|celebration|fireworks|jubilee|fete|fête|masquerade)\b/i.test(
+      text,
+    )
+  ) {
+    return "festival";
+  }
+  if (
+    /\b(entertainment district|pleasure quarter|lantern district|theater district|theatre district|opera quarter|promenade|nightlife|neon district|nightclub|club district|arcade|casino|red light|jazz club|cabaret|concert hall|karaoke|bar street|geisha|yoshiwara|gion)\b/i.test(
+      text,
+    )
+  ) {
+    return "entertainment";
+  }
+  if (
+    /\b(market|marketplace|bazaar|night market|souk|agora|merchant square|trading post|flea market|stalls|plaza market)\b/i.test(
+      text,
+    )
+  ) {
+    return "market";
+  }
+  if (
+    /\b(tavern|pub|alehouse|saloon|bar|cantina|izakaya|bistro|cafe|café|coffeehouse|teahouse|inn common room|taproom|mead hall)\b/i.test(
+      text,
+    )
+  ) {
+    return "tavern";
+  }
+  if (
+    /\b(cathedral|church|chapel|abbey|monastery|sanctuary|temple|shrine|basilica|ruins|ancient hall|crypt|cloister|mausoleum)\b/i.test(
+      text,
+    )
+  ) {
+    return "cathedral";
+  }
+  if (/\b(swamp|marsh|bog|bayou|fen|wetlands?|mire|mangrove)\b/i.test(text)) {
+    return "swamp";
+  }
+  if (
+    /\b(factory|foundry|industrial|warehouse|refinery|power plant|reactor|underbelly|slums|reactor core|machinery|smelter|dockyard)\b/i.test(
+      text,
+    )
+  ) {
+    return "industrial";
+  }
+  if (
     /\b(galleon|frigate|schooner|brigantine|brig|sloop|caravel|clipper|sailing ship|sailboat|yacht|ship deck|at sea|open sea|pirate ship|vessel|mast|bow deck|stern deck|quarterdeck)\b/i.test(
       text,
     )
@@ -202,7 +305,7 @@ export function resolveSoundscapeBiome(location: string, summary = ""): Soundsca
   ) {
     return "coastal";
   }
-  if (/\b(river|creek|stream|brook|waterfall|falls|lake|pond|marsh|swamp|wetland|lagoon|spring|canal|estuary)\b/i.test(text)) {
+  if (/\b(river|creek|stream|brook|waterfall|falls|lake|pond|lagoon|spring|canal|estuary)\b/i.test(text)) {
     return "water";
   }
   if (/\b(forest|woods|woodland|park|grove|glade|jungle|rainforest|meadow|orchard|garden|pine|timber|trail|thicket|canopy)\b/i.test(text)) {
@@ -214,10 +317,10 @@ export function resolveSoundscapeBiome(location: string, summary = ""): Soundsca
   if (/\b(mountain|peak|summit|ridge|cliff|glacier|highland|crag|alps|alpine|spire|pass)\b/i.test(text)) {
     return "alpine";
   }
-  if (/\b(tavern|inn|library|study|manor|parlor|parlour|lounge|bookshop|bookstore|cafe|café|cottage|hearth|fireplace|mansion|dorm|tea room|chalet)\b/i.test(text)) {
+  if (/\b(inn|library|study|manor|parlor|parlour|lounge|bookshop|bookstore|cottage|hearth|fireplace|mansion|dorm|tea room|chalet)\b/i.test(text)) {
     return "cozy-interior";
   }
-  if (/\b(city|downtown|metro|metropolis|street|alley|alleyway|cyberpunk|neon|plaza|station|skyscraper|rooftop|subway|avenue|district|boulevard|skyline)\b/i.test(text)) {
+  if (/\b(city|downtown|metro|metropolis|street|alley|alleyway|neon|plaza|station|skyscraper|rooftop|subway|avenue|district|boulevard|skyline)\b/i.test(text)) {
     return "urban";
   }
   return "none";
@@ -269,6 +372,17 @@ function silentProfile(exposure: WeatherExposure, mixPreset: SoundscapeMixPreset
     mixPreset,
     vehicleKind: "none",
     reverbKind: exposure === "indoor" || exposure === "sheltered" || exposure === "vehicle" ? "room" : "wide",
+    acousticSpace:
+      exposure === "space"
+        ? "metal-hull"
+        : exposure === "underground"
+          ? "cavern"
+          : exposure === "indoor" || exposure === "sheltered" || exposure === "vehicle"
+            ? "cozy-room"
+            : "open-air",
+    daylightFactor: 1,
+    microEventsEnabled: true,
+    worldChimesEnabled: true,
     wildlifeEnabled: false,
     warmthEnabled: true,
     masterGain: 0,
@@ -309,6 +423,14 @@ function silentProfile(exposure: WeatherExposure, mixPreset: SoundscapeMixPreset
     bubbleGain: 0,
     vehicleCabinGain: 0,
     urbanHumGain: 0,
+    festivalCrowdGain: 0,
+    nightlifePulseGain: 0,
+    tavernGain: 0,
+    marketGain: 0,
+    starshipHullGain: 0,
+    swampGain: 0,
+    cathedralDraftGain: 0,
+    industrialHumGain: 0,
     clockTickGain: 0,
     eclipseDroneGain: 0,
     stormRumbleGain: 0,
@@ -330,7 +452,7 @@ function silentProfile(exposure: WeatherExposure, mixPreset: SoundscapeMixPreset
  */
 export function describeActiveSoundscapeLayers(
   profile: SoundscapeProfile | null,
-  customTrack?: CustomAmbientTrackConfig | null,
+  customTrack?: CustomAmbientTrackConfig | (CustomAmbientTrackConfig | null)[] | null,
 ): ActiveSoundscapeSummary {
   if (!profile || !profile.active) {
     return {
@@ -348,6 +470,7 @@ export function describeActiveSoundscapeLayers(
 
   if (profile.underwaterGain > 0.01) push("Ocean Current", profile.underwaterGain, "weather");
   if (profile.bubbleGain > 0.01) push("Rising Bubbles", profile.bubbleGain, "weather");
+  if (profile.starshipHullGain > 0.01) push("Starship Hull", profile.starshipHullGain, "biome");
   if (profile.vehicleCabinGain > 0.01) {
     const vLabel =
       profile.vehicleKind === "train"
@@ -369,6 +492,13 @@ export function describeActiveSoundscapeLayers(
   if (profile.thunderGainScale > 0.01 || profile.stormRumbleGain > 0.01) {
     push("Thunder", Math.max(profile.thunderGainScale, profile.stormRumbleGain), "weather");
   }
+  if (profile.festivalCrowdGain > 0.01) push(profile.daylightFactor > 0.55 ? "Festival Plaza" : "Night Festival", profile.festivalCrowdGain, "biome");
+  if (profile.nightlifePulseGain > 0.01) push(profile.daylightFactor > 0.55 ? "District Promenade" : "Entertainment District", profile.nightlifePulseGain, "biome");
+  if (profile.marketGain > 0.01) push(profile.daylightFactor > 0.55 ? "Bazaar Plaza" : "Night Market", profile.marketGain, "biome");
+  if (profile.tavernGain > 0.01) push(profile.daylightFactor > 0.55 ? "Cafe / Inn" : "Evening Tavern", profile.tavernGain, "biome");
+  if (profile.cathedralDraftGain > 0.01) push("Cathedral Hall", profile.cathedralDraftGain, "biome");
+  if (profile.swampGain > 0.01) push("Wetland Marsh", profile.swampGain, "biome");
+  if (profile.industrialHumGain > 0.01) push("Industrial Hum", profile.industrialHumGain, "biome");
   if (profile.surfGain > 0.01) push("Coastal Surf", profile.surfGain, "biome");
   if (profile.brookGain > 0.01) push("Woodland Brook", profile.brookGain, "biome");
   if (profile.urbanHumGain > 0.01) push("Urban Hum", profile.urbanHumGain, "biome");
@@ -390,7 +520,19 @@ export function describeActiveSoundscapeLayers(
               ? "Meteor Glints"
               : profile.shimmerStyle === "rainbow"
                 ? "Rainbow Air"
-                : "Atmospheric Drone";
+                : profile.shimmerStyle === "will-o-wisps"
+                  ? "Wisp Resonance"
+                  : profile.shimmerStyle === "arcane-aether"
+                    ? "Arcane Aether"
+                    : profile.shimmerStyle === "spores"
+                      ? "Fungal Spores"
+                      : profile.shimmerStyle === "cosmic-nebula"
+                        ? "Cosmic Nebula"
+                        : profile.shimmerStyle === "diamond-dust"
+                          ? "Ice Crystal Glint"
+                          : profile.shimmerStyle === "sky-lanterns"
+                            ? "Lantern Chimes"
+                            : "Atmospheric Drone";
     push(label, Math.max(profile.shimmerDroneGain, profile.sparkleGain), "phenomenon");
   }
   if (profile.eclipseDroneGain > 0.01) {
@@ -406,10 +548,21 @@ export function describeActiveSoundscapeLayers(
   if (profile.owlGain > 0.01) push("Distant Owl", profile.owlGain, "wildlife");
   if (profile.frogGain > 0.01) push("Frogs", profile.frogGain, "wildlife");
   if (profile.gullGain > 0.01) push("Sea Gulls", profile.gullGain, "wildlife");
-  if (customTrack?.enabled) push(`Custom: ${customTrack.name}`, customTrack.volume, "custom");
+  const trackList = Array.isArray(customTrack) ? customTrack : customTrack ? [customTrack] : [];
+  for (const track of trackList) {
+    if (track?.enabled) push(`Custom: ${track.name}`, track.volume, "custom");
+  }
 
   const lpLabel = profile.lowpassHz >= 15000 ? "Open air" : `Low-pass ${Math.round(profile.lowpassHz)} Hz`;
-  const revLabel = profile.reverbKind === "room" ? "Room reverb" : "Wide reverb";
+  const spaceLabels: Record<SoundscapeAcousticSpace, string> = {
+    "open-air": "Open-air reverb",
+    "cozy-room": "Cozy room",
+    "hall-cathedral": "Cathedral hall",
+    "alley-plaza": "Plaza slapback",
+    cavern: "Cavern reverb",
+    "metal-hull": "Metal hull",
+  };
+  const revLabel = spaceLabels[profile.acousticSpace] ?? (profile.reverbKind === "room" ? "Room reverb" : "Wide reverb");
   const presetLabel =
     profile.mixPreset === "asmr"
       ? "ASMR Sleep"
@@ -465,26 +618,57 @@ export function resolveSoundscapeProfile(
 
   const effectiveIntensity = clamp(state.intensity * prefs.intensity, 0, 1.5);
   const normalizedIntensity = clamp(effectiveIntensity / 1.2, 0, 1);
-  const phenomenon = state.phenomenon ?? "none";
+  const activePhenomena = getActivePhenomena(state);
+  const has = (p: Parameters<typeof hasPhenomenon>[1]) => hasPhenomenon(state, p);
+  const phenomenon = activePhenomena[0] ?? "none";
+  const diurnal = resolveDiurnalState(state.palette, state.date, state.time);
+  const microEventsEnabled = prefs.microEventsEnabled !== false;
+  const worldChimesEnabled = prefs.worldChimesEnabled !== false;
   const condition = state.condition;
-  const rainLike = condition === "rain" || condition === "storm";
+  const rainLike = condition === "rain" || condition === "storm" || has("monsoon") || has("acid-rain");
   const isStorm = condition === "storm";
   const isSnow = condition === "snow";
   const isFog = condition === "fog";
   const isUnderwater = exposure === "underwater";
   const isVehicle = exposure === "vehicle";
+  const isSpace = exposure === "space";
+  const isCanopy = exposure === "canopy";
   const isSubterranean = exposure === "underground";
+  const stateBiome = state.biome && state.biome !== "auto" ? state.biome : null;
   const biome: SoundscapeBiome =
-    biomeOverride !== "auto" ? biomeOverride : resolveSoundscapeBiome(state.location, state.summary);
+    biomeOverride !== "auto"
+      ? biomeOverride
+      : isSpace
+        ? "starship"
+        : stateBiome ??
+          (has("neon-haze")
+            ? "entertainment"
+            : has("fireworks") || has("sky-lanterns") || has("festival-lights") || has("confetti")
+              ? "festival"
+              : resolveSoundscapeBiome(state.location, state.summary));
   const vehicleKind: SoundscapeVehicleKind = isVehicle
     ? resolveSoundscapeVehicleKind(state.location, state.summary)
     : "none";
   const tempF = parseTemperatureFahrenheit(state.temperature);
-  const isFreezing = (tempF !== null && tempF <= 36) || isSnow;
-  const isHot = (tempF !== null && tempF >= 78) || phenomenon === "heat-haze";
-  const isHotSpring = (tempF !== null && tempF >= 80) || phenomenon === "heat-haze";
+  const isFreezing = (tempF !== null && tempF <= 36) || isSnow || has("diamond-dust");
+  const isHot = (tempF !== null && tempF >= 78) || has("heat-haze");
+  const isHotSpring = (tempF !== null && tempF >= 80) || has("heat-haze");
   const reverbKind: SoundscapeReverbKind =
     exposure === "indoor" || exposure === "sheltered" || isVehicle ? "room" : "wide";
+  const acousticSpace: SoundscapeAcousticSpace =
+    isSpace || biome === "starship" || biome === "industrial"
+      ? "metal-hull"
+      : isSubterranean || isUnderwater
+        ? "cavern"
+        : biome === "cathedral"
+          ? "hall-cathedral"
+          : biome === "entertainment" || biome === "festival" || biome === "market" || biome === "urban"
+            ? exposure === "indoor" || isVehicle
+              ? "cozy-room"
+              : "alley-plaza"
+            : exposure === "indoor" || exposure === "sheltered" || isVehicle
+              ? "cozy-room"
+              : "open-air";
 
   // Snow blankets high frequencies outdoors, creating a hushed winter acoustic feel.
   let lowpassHz = isSnow && exposure === "outdoor" ? 9200 : baseLowpassHz;
@@ -501,32 +685,33 @@ export function resolveSoundscapeProfile(
 
   // --- Rain & sheltered roof resonance ----------------------------------------
   const rainWashBase =
-    rainLike && !isSubterranean && !isUnderwater
-      ? clamp(0.2 + normalizedIntensity * 0.52 + (isStorm ? 0.14 : 0), 0.15, 0.92)
+    rainLike && !isSubterranean && !isUnderwater && !isSpace
+      ? clamp(0.2 + normalizedIntensity * 0.52 + (isStorm ? 0.14 : 0) + (has("monsoon") ? 0.16 : 0), 0.15, 0.94)
       : 0;
   const rainPatterBase =
-    rainLike && !isSubterranean && !isUnderwater
-      ? clamp(0.14 + normalizedIntensity * 0.44 + (isStorm ? 0.08 : 0), 0.1, 0.78)
+    rainLike && !isSubterranean && !isUnderwater && !isSpace
+      ? clamp(0.14 + normalizedIntensity * 0.44 + (isStorm ? 0.08 : 0) + (has("acid-rain") ? 0.14 : 0), 0.1, 0.82)
       : 0;
 
-  const rainExposureScale = byExposure(exposure, 1, 0.85, 0.62, 0);
-  const patterExposureScale = byExposure(exposure, 1, 0.68, 0.32, 0);
+  const rainExposureScale = byExposure(exposure, 1, isCanopy ? 0.72 : 0.85, 0.62, 0);
+  const patterExposureScale = byExposure(exposure, 1, isCanopy ? 0.82 : 0.68, 0.32, 0);
   const shelteredRoofGain =
-    rainLike && exposure === "sheltered"
-      ? clamp(0.22 + normalizedIntensity * 0.38 + (isStorm ? 0.1 : 0), 0.18, 0.72)
+    rainLike && (exposure === "sheltered" || isCanopy)
+      ? clamp(0.22 + normalizedIntensity * 0.38 + (isStorm ? 0.1 : 0), 0.18, 0.72) * (isCanopy ? 0.78 : 1)
       : 0;
   const dropletRate =
-    rainLike && !isSubterranean && !isUnderwater && rainVolume > 0
+    rainLike && !isSubterranean && !isUnderwater && !isSpace && rainVolume > 0
       ? (2 + normalizedIntensity * 9 + (isStorm ? 3 : 0)) * byExposure(exposure, 1, 0.75, 0.6, 0)
       : 0;
-  const rainDensity = rainLike && !isUnderwater ? clamp(normalizedIntensity * 0.85 + (isStorm ? 0.25 : 0), 0, 1) : 0;
+  const rainDensity = rainLike && !isUnderwater && !isSpace ? clamp(normalizedIntensity * 0.85 + (isStorm || has("monsoon") ? 0.25 : 0), 0, 1) : 0;
 
   // --- Wind, sleet, hail & autumn leaves --------------------------------------
   const windFactor = resolveWindStrengthFactor(state.wind);
   const windPanBias = resolveWindDirectionPan(state.windDirection, state.wind);
-  const biomeWindBoost = biome === "alpine" ? 0.18 : biome === "nautical" ? 0.14 : biome === "desert" ? 0.08 : 0;
-  const conditionWindBoost = isStorm ? 0.28 : isSnow ? 0.12 : phenomenon === "sandstorm" ? 0.34 : 0;
-  const windExposureScale = isUnderwater ? 0 : byExposure(exposure, 1, 0.78, 0.38, 0.22);
+  const biomeWindBoost = biome === "alpine" ? 0.18 : biome === "nautical" ? 0.14 : biome === "desert" ? (diurnal.night > 0.5 ? 0.02 : 0.1) : 0;
+  const conditionWindBoost =
+    isStorm || has("monsoon") ? 0.28 : isSnow ? 0.12 : has("sandstorm") || has("whirlwind") ? 0.34 : 0;
+  const windExposureScale = isUnderwater || isSpace ? 0 : byExposure(exposure, 1, 0.78, 0.38, 0.22);
   const windGain = clamp(
     (0.04 + windFactor * 0.46 + conditionWindBoost + biomeWindBoost + normalizedIntensity * 0.14) * windExposureScale,
     0,
@@ -535,12 +720,12 @@ export function resolveSoundscapeProfile(
   const windCenterHz = Math.round(
     150 +
       windFactor * 220 +
-      (phenomenon === "sandstorm" ? 90 : 0) +
+      (has("sandstorm") || has("whirlwind") ? 90 : 0) +
       (biome === "alpine" ? 65 : 0) -
       (isSnow ? 30 : 0),
   );
   const gustiness = clamp(
-    (0.12 + windFactor * 0.72 + (isStorm ? 0.2 : 0) + (phenomenon === "sandstorm" ? 0.15 : 0) + (biome === "alpine" ? 0.12 : 0)) *
+    (0.12 + windFactor * 0.72 + (isStorm ? 0.2 : 0) + (has("sandstorm") || has("whirlwind") ? 0.18 : 0) + (biome === "alpine" ? 0.12 : 0)) *
       (mixPreset === "cinematic" ? 1.15 : 1),
     0.1,
     1,
@@ -548,7 +733,7 @@ export function resolveSoundscapeProfile(
   const whistleDrive = clamp(
     (windFactor - 0.3) * 0.9 +
       (isStorm ? 0.12 : 0) +
-      (phenomenon === "sandstorm" ? 0.1 : 0) +
+      (has("sandstorm") || has("whirlwind") ? 0.14 : 0) +
       (biome === "alpine" ? 0.18 : biome === "nautical" ? 0.12 : 0),
     0,
     0.62,
@@ -556,88 +741,173 @@ export function resolveSoundscapeProfile(
   const windWhistleGain = windGain * whistleDrive;
   const sandGritGain = !phenomenaAudioEnabled && biome !== "desert"
     ? 0
-    : phenomenon === "sandstorm" && phenomenaAudioEnabled
+    : (has("sandstorm") || has("whirlwind")) && phenomenaAudioEnabled
       ? clamp(0.16 + normalizedIntensity * 0.36, 0, 0.5) * windExposureScale
-      : phenomenon === "ashfall" && phenomenaAudioEnabled
+      : (has("ashfall") || has("wildfire-haze")) && phenomenaAudioEnabled
         ? clamp(0.05 + normalizedIntensity * 0.12, 0, 0.2) * windExposureScale
         : biome === "desert" && !rainLike && !isSnow && windFactor >= 0.24
           ? clamp(0.06 + windFactor * 0.16, 0.05, 0.22) * windExposureScale
           : 0;
 
-  // Snow sleet/ice-pellet micro-taps when snowfall is brisk or heavy.
+  // Snow sleet/ice-pellet micro-taps when snowfall is brisk/heavy or diamond-dust ice crystals glint.
   const sleetGain =
-    isSnow && !isSubterranean && !isUnderwater && (windFactor >= 0.45 || normalizedIntensity >= 0.62)
+    (isSnow && !isSubterranean && !isUnderwater && !isSpace && (windFactor >= 0.45 || normalizedIntensity >= 0.62))
       ? clamp(0.12 + normalizedIntensity * 0.22 + windFactor * 0.16, 0.1, 0.48) * byExposure(exposure, 1, 0.78, 0.52, 0)
-      : 0;
+      : phenomenaAudioEnabled && has("diamond-dust") && !isSubterranean && !isUnderwater && !isSpace
+        ? clamp(0.08 + normalizedIntensity * 0.1, 0.06, 0.2) * byExposure(exposure, 1, 0.7, 0.4, 0)
+        : 0;
 
-  // Crisp icy hailstone impacts when the v1.8 hail phenomenon is active.
+  // Crisp icy hailstone impacts when the hail phenomenon is active.
   const hailGain =
-    phenomenaAudioEnabled && phenomenon === "hail" && !isSubterranean && !isUnderwater
+    phenomenaAudioEnabled && has("hail") && !isSubterranean && !isUnderwater && !isSpace
       ? clamp(0.22 + normalizedIntensity * 0.38, 0.18, 0.65) * byExposure(exposure, 1, 0.85, 0.6, 0)
       : 0;
 
-  // Dry autumn leaves skittering on wind gusts (in autumn OR whenever autumn-leaves phenomenon is active).
+  // Dry autumn leaves skittering on wind gusts.
   const autumnLeafMatch =
-    (phenomenaAudioEnabled && phenomenon === "autumn-leaves") ||
+    (phenomenaAudioEnabled && (has("autumn-leaves") || has("whirlwind"))) ||
     (state.season === "autumn" && !rainLike && !isSnow && windFactor >= 0.22);
   const autumnLeafGain =
-    autumnLeafMatch && !isSubterranean && !isUnderwater && exposure !== "indoor" && !isVehicle
-      ? clamp(0.1 + windFactor * 0.34 + (phenomenon === "autumn-leaves" ? 0.16 : 0), 0.1, 0.48) *
+    autumnLeafMatch && !isSubterranean && !isUnderwater && !isSpace && exposure !== "indoor" && !isVehicle
+      ? clamp(0.1 + windFactor * 0.34 + (has("autumn-leaves") ? 0.16 : 0), 0.1, 0.48) *
         byExposure(exposure, 1, 0.7, 0, 0)
       : 0;
 
-  // Subtle wood/shutter/branch/hull creaks during indoor storms, nautical decks, cozy interiors, or windy winter.
+  // Subtle wood/shutter/branch/hull creaks.
   const indoorStormCreak =
     (exposure === "indoor" || isVehicle) && (isStorm || windFactor >= 0.52)
       ? clamp(0.14 + windFactor * 0.24 + (isStorm ? 0.1 : 0), 0.12, 0.44)
       : 0;
   const winterBranchCreak =
-    (exposure === "outdoor" || exposure === "sheltered") &&
+    (exposure === "outdoor" || exposure === "sheltered" || isCanopy) &&
     (isSnow || (state.season === "winter" && isFreezing)) &&
     windFactor >= 0.3
-      ? clamp(0.1 + windFactor * 0.22, 0.08, 0.34) * (biome === "forest" ? 1.25 : 1)
+      ? clamp(0.1 + windFactor * 0.22, 0.08, 0.34) * (biome === "forest" || isCanopy ? 1.25 : 1)
       : 0;
   const nauticalHullCreak =
     biome === "nautical" && !isUnderwater ? clamp(0.16 + windFactor * 0.22 + (isStorm ? 0.12 : 0), 0.14, 0.46) : 0;
   const cozySettleCreak =
-    biome === "cozy-interior" && exposure === "indoor" ? 0.09 : 0;
+    (biome === "cozy-interior" || biome === "tavern") && exposure === "indoor" ? 0.09 : 0;
   const carriageCreak = vehicleKind === "carriage" ? 0.2 : 0;
   const creakGain = Math.max(indoorStormCreak, winterBranchCreak, nauticalHullCreak, cozySettleCreak, carriageCreak);
 
-  // --- Biome beds (coastal surf/foghorn, woodland brook, urban hum, cozy clock) -
+  // --- Biome beds with continuous Day/Dawn/Dusk/Night diurnal adaptation ------
+  const diurnalNightScale = clamp(0.35 + diurnal.night * 0.65 + diurnal.twilight * 0.4, 0.35, 1.15);
+  const diurnalDayScale = clamp(0.45 + diurnal.daylight * 0.55 + diurnal.twilight * 0.25, 0.4, 1.05);
+
   const surfGain =
-    waterEnabled && (biome === "coastal" || biome === "nautical") && !isSubterranean && !isUnderwater
+    waterEnabled && (biome === "coastal" || biome === "nautical") && !isSubterranean && !isUnderwater && !isSpace
       ? clamp(0.18 + windFactor * 0.22 + (isStorm ? 0.16 : 0) + normalizedIntensity * 0.08, 0.16, 0.62) *
         byExposure(exposure, 1, 0.76, 0.34, 0)
       : 0;
   const foghornGain =
-    waterEnabled && (biome === "coastal" || biome === "nautical") && isFog && !isSubterranean && !isUnderwater
-      ? clamp(0.2 + normalizedIntensity * 0.16, 0.16, 0.38) * byExposure(exposure, 1, 0.85, 0.55, 0)
+    waterEnabled && (biome === "coastal" || biome === "nautical") && (isFog || diurnal.night > 0.75) && !isSubterranean && !isUnderwater && !isSpace
+      ? clamp((isFog ? 0.2 + normalizedIntensity * 0.16 : 0.14), 0.12, 0.38) * byExposure(exposure, 1, 0.85, 0.55, 0)
       : 0;
   const brookGain =
-    waterEnabled && biome === "water" && !isSubterranean && !isUnderwater
+    waterEnabled && biome === "water" && !isSubterranean && !isUnderwater && !isSpace
       ? clamp(0.16 + normalizedIntensity * 0.12 + (rainLike ? 0.08 : 0), 0.14, 0.38) *
         byExposure(exposure, 1, 0.75, 0.26, 0)
       : 0;
   const urbanHumGain =
-    biome === "urban" && !isSubterranean && !isUnderwater
-      ? clamp(0.16 + (rainLike ? 0.08 : 0) + (state.palette === "night" ? -0.03 : 0.04), 0.1, 0.32) *
+    biome === "urban" && !isSubterranean && !isUnderwater && !isSpace
+      ? clamp(0.14 + (rainLike ? 0.08 : 0) + (diurnal.daylight * 0.07) - (diurnal.isLateNight ? 0.05 : 0), 0.08, 0.32) *
         byExposure(exposure, 1, 0.78, 0.36, 0)
       : 0;
+
+  // Festival plaza: quiet setup at dawn, lively fair by day, swelling evening celebration at dusk/night!
+  const festivalDiurnal =
+    diurnal.phase === "dawn"
+      ? 0.42
+      : diurnal.isLateNight
+        ? 0.55
+        : diurnal.phase === "dusk" || diurnal.phase === "night"
+          ? 1.08
+          : 0.88;
+  const festivalCrowdGain =
+    biome === "festival" && !isSubterranean && !isUnderwater && !isSpace
+      ? clamp((0.24 + normalizedIntensity * 0.16) * festivalDiurnal, 0.1, 0.46) *
+        byExposure(exposure, 1, 0.82, 0.42, 0)
+      : 0;
+
+  // Era-neutral entertainment district: quiet dawn -> light daytime promenade -> lively warm evening bustle!
+  const nightlifeDiurnal =
+    diurnal.phase === "dawn"
+      ? 0.24
+      : diurnal.daylight > 0.65
+        ? 0.36
+        : diurnal.phase === "dusk"
+          ? 0.85
+          : 1.08;
+  const nightlifePulseGain =
+    biome === "entertainment" && !isSubterranean && !isUnderwater && !isSpace
+      ? clamp((0.26 + normalizedIntensity * 0.18) * nightlifeDiurnal, 0.08, 0.48) *
+        byExposure(exposure, 1, 0.85, 0.52, 0)
+      : 0;
+
+  // Tavern / Cafe: relaxed sunlit cafe by day -> rich bustling evening tavern at dusk/night!
+  const tavernDiurnal = diurnal.daylight > 0.6 ? 0.68 : diurnal.isLateNight ? 0.52 : 1.08;
+  const tavernGain =
+    biome === "tavern" && !isUnderwater && !isSpace
+      ? clamp((0.22 + normalizedIntensity * 0.14) * tavernDiurnal, 0.12, 0.42) *
+        (exposure === "indoor" ? 1 : exposure === "sheltered" ? 0.72 : 0.48)
+      : 0;
+
+  // Market / Bazaar: bustling open-air daytime square -> cozy night market -> quiet late night!
+  const marketDiurnal =
+    diurnal.isLateNight
+      ? 0.18
+      : diurnal.phase === "dawn"
+        ? 0.46
+        : diurnal.daylight > 0.5
+          ? 1.05
+          : 0.82;
+  const marketGain =
+    biome === "market" && !isSubterranean && !isUnderwater && !isSpace
+      ? clamp((0.24 + normalizedIntensity * 0.15) * marketDiurnal, 0.08, 0.44) *
+        byExposure(exposure, 1, 0.78, 0.36, 0)
+      : 0;
+
+  // Starship / Space station hull warp hum & life-support air
+  const starshipHullGain =
+    (biome === "starship" || isSpace) && !isUnderwater
+      ? clamp(0.28 + normalizedIntensity * 0.16, 0.24, 0.48)
+      : 0;
+
+  // Swamp / Marsh wetland bed (louder & richer at dusk/night)
+  const swampGain =
+    biome === "swamp" && !isSubterranean && !isUnderwater && !isSpace
+      ? clamp((0.22 + normalizedIntensity * 0.14) * diurnalNightScale, 0.12, 0.42) *
+        byExposure(exposure, 1, 0.78, 0.32, 0)
+      : 0;
+
+  // Cathedral / Ruins echoing hall draft (more resonant & atmospheric at night)
+  const cathedralDraftGain =
+    biome === "cathedral" && !isUnderwater && !isSpace
+      ? clamp((0.22 + normalizedIntensity * 0.14) * (0.75 + diurnal.night * 0.35), 0.14, 0.42)
+      : 0;
+
+  // Industrial / Cyberpunk transformer hum & vent bed
+  const industrialHumGain =
+    biome === "industrial" && !isUnderwater && !isSpace
+      ? clamp((0.22 + normalizedIntensity * 0.16) * (0.85 + diurnal.daylight * 0.2), 0.14, 0.42) *
+        byExposure(exposure, 1, 0.86, 0.56, 0.65)
+      : 0;
+
   const clockLocationMatch = /\b(library|study|manor|parlor|parlour|mansion|clock|study room|hall)\b/i.test(
     `${state.location} ${state.summary}`,
   );
   const clockTickGain =
     biome === "cozy-interior" && exposure === "indoor" && !isStorm && clockLocationMatch ? 0.16 : 0;
 
-  // Fog condensation drips off leaves/eaves, or post-rain leaf drips under a rainbow.
+  // Fog condensation drips off leaves/eaves, or post-rain leaf drips under canopy/rainbow.
   const condensationDripGain =
-    (isFog || phenomenon === "rainbow") && (exposure === "outdoor" || exposure === "sheltered")
+    (isFog || has("rainbow") || isCanopy || has("leaf-canopy")) && (exposure === "outdoor" || exposure === "sheltered" || isCanopy)
       ? clamp(
           (isFog ? 0.14 + normalizedIntensity * 0.16 : 0.08 + normalizedIntensity * 0.08),
           0.08,
           0.32,
-        ) * (biome === "forest" ? 1.2 : 1)
+        ) * (biome === "forest" || isCanopy ? 1.25 : 1)
       : 0;
 
   // --- Ambient air / room bed & deep rumbles ----------------------------------
@@ -645,17 +915,17 @@ export function resolveSoundscapeProfile(
     ? byExposure(exposure, 0.05, 0.045, 0.032, 0.05) +
       (isFog ? 0.02 : 0) +
       (isSnow ? 0.012 : 0) +
-      (phenomenon === "ashfall" ? 0.03 : 0) +
-      (phenomenon === "heat-haze" ? 0.022 : 0)
+      (has("ashfall") || has("wildfire-haze") ? 0.03 : 0) +
+      (has("heat-haze") ? 0.022 : 0)
     : 0;
   const airBedToneHz =
-    exposure === "indoor" || isVehicle
+    exposure === "indoor" || isVehicle || isSpace
       ? 210
       : isSubterranean
         ? 130
-        : phenomenon === "ashfall"
+        : has("ashfall") || has("wildfire-haze")
           ? 280
-          : phenomenon === "heat-haze"
+          : has("heat-haze")
             ? 1250
             : isFog
               ? 360
@@ -669,43 +939,44 @@ export function resolveSoundscapeProfile(
 
   const cavernRumbleGain = isSubterranean ? 0.18 + (isStorm ? 0.06 : 0) : 0;
   const volcanicRumbleGain =
-    phenomenaAudioEnabled && phenomenon === "ashfall" && !isUnderwater
+    phenomenaAudioEnabled && (has("ashfall") || has("wildfire-haze")) && !isUnderwater && !isSpace
       ? clamp(0.14 + normalizedIntensity * 0.22, 0.12, 0.38) * byExposure(exposure, 1, 0.85, 0.6, 0.9)
       : 0;
 
   // --- Phenomena & cozy hearth ------------------------------------------------
   const emberCrackleGain =
-    hearthMode !== "off" && phenomenaAudioEnabled && phenomenon === "embers" && !isUnderwater
+    hearthMode !== "off" && phenomenaAudioEnabled && (has("embers") || has("wildfire-haze")) && !isUnderwater && !isSpace
       ? clamp((0.18 + normalizedIntensity * 0.32) * (exposure === "indoor" ? 0.55 : 1), 0.12, 0.58)
       : 0;
   const cozyHearthLocation =
-    biome === "cozy-interior" &&
-    /\b(tavern|inn|cottage|hearth|fireplace|chalet|cabin|lodge)\b/i.test(`${state.location} ${state.summary}`);
+    (biome === "cozy-interior" || biome === "tavern") &&
+    /\b(tavern|inn|cottage|hearth|fireplace|chalet|cabin|lodge|pub|mead)\b/i.test(`${state.location} ${state.summary}`);
   const winterHearthGain =
-    hearthMode === "off" || isUnderwater
+    hearthMode === "off" || isUnderwater || isSpace
       ? 0
       : hearthMode === "on"
         ? 0.28
-        : exposure === "indoor" && phenomenon !== "embers" && (state.season === "winter" || isFreezing || cozyHearthLocation)
+        : exposure === "indoor" && !has("embers") && (state.season === "winter" || isFreezing || cozyHearthLocation || (biome === "tavern" && diurnal.night > 0.35))
           ? 0.22
           : 0;
 
-  const shimmerStyle: ShimmerStyle =
-    phenomenaAudioEnabled &&
-    !isSubterranean &&
-    !isUnderwater &&
-    (phenomenon === "aurora" ||
-      phenomenon === "fireflies" ||
-      phenomenon === "blossoms" ||
-      phenomenon === "eclipse" ||
-      phenomenon === "blood-moon" ||
-      phenomenon === "meteor-shower" ||
-      phenomenon === "rainbow")
-      ? phenomenon
+  const shimmerPriority: ShimmerStyle[] = [
+    "aurora",
+    "eclipse",
+    "blood-moon",
+    "fireflies",
+    "blossoms",
+    "meteor-shower",
+    "rainbow",
+  ];
+  const matchedShimmer =
+    phenomenaAudioEnabled && !isSubterranean && !isUnderwater && !isSpace
+      ? shimmerPriority.find((style) => style !== "none" && has(style as Parameters<typeof has>[0])) ?? "none"
       : "none";
+  const shimmerStyle: ShimmerStyle = matchedShimmer;
 
   const eclipseDroneGain =
-    (shimmerStyle === "eclipse" || shimmerStyle === "blood-moon")
+    shimmerStyle === "eclipse" || shimmerStyle === "blood-moon"
       ? clamp((0.14 + normalizedIntensity * 0.12) * byExposure(exposure, 1, 0.85, 0.5, 0), 0.08, 0.28)
       : 0;
 
@@ -737,27 +1008,33 @@ export function resolveSoundscapeProfile(
             ? 0.18 + normalizedIntensity * 0.28
             : 0;
   const windChimeGain =
-    shimmerStyle === "blossoms" && !isSubterranean && !isUnderwater
-      ? clamp(0.1 + windFactor * 0.18 + normalizedIntensity * 0.08, 0.08, 0.32) * byExposure(exposure, 1, 0.85, 0.4, 0)
+    shimmerStyle === "blossoms" &&
+    !isSubterranean &&
+    !isUnderwater &&
+    !isSpace
+      ? clamp(0.1 + windFactor * 0.18 + normalizedIntensity * 0.08, 0.08, 0.32) *
+        byExposure(exposure, 1, 0.85, 0.4, 0)
       : 0;
 
-  // --- Wildlife (gated by `wildlifeEnabled`) ----------------------------------
+  // --- Wildlife (gated by `wildlifeEnabled`, diurnal-aware) -------------------
   const season = state.season;
-  const isEclipse = phenomenon === "eclipse";
+  const isEclipse = has("eclipse");
   const wildlifeBlocked =
     !wildlifeEnabled ||
     isUnderwater ||
-    phenomenon === "sandstorm" ||
-    phenomenon === "ashfall" ||
-    phenomenon === "hail" ||
+    isSpace ||
+    has("sandstorm") ||
+    has("ashfall") ||
+    has("hail") ||
+    has("wildfire-haze") ||
     windFactor > 0.8 ||
     rainLike ||
     isSnow;
-  const isNight = state.palette === "night" || state.palette === "dusk" || isEclipse;
-  const isDay = (state.palette === "dawn" || state.palette === "day") && !isEclipse;
+  const isNight = diurnal.phase === "night" || diurnal.phase === "dusk" || isEclipse;
+  const isDay = (diurnal.phase === "dawn" || diurnal.phase === "day") && !isEclipse;
   const calmSkyScale = condition === "clear" ? 1 : condition === "cloudy" ? 0.85 : isFog ? 0.55 : 0;
-  const wildlifeExposure = isUnderwater ? 0 : byExposure(exposure, 1, 0.65, 0.2, 0);
-  const desertWildlifeScale = biome === "desert" ? 0.35 : 1;
+  const wildlifeExposure = isUnderwater || isSpace ? 0 : byExposure(exposure, 1, 0.68, 0.2, 0);
+  const desertWildlifeScale = biome === "desert" ? 0.35 : biome === "industrial" || biome === "entertainment" ? 0.2 : 1;
 
   const cricketSeason = season === "summer" ? 0.2 : season === "autumn" ? 0.15 : season === "spring" ? 0.1 : 0;
   const cricketGain =
@@ -766,21 +1043,22 @@ export function resolveSoundscapeProfile(
         calmSkyScale *
         wildlifeExposure *
         desertWildlifeScale *
-        (phenomenon === "fireflies" ? 1.3 : 1)
+        (has("fireflies") || biome === "swamp" ? 1.35 : 1)
       : 0;
 
   const birdSeason = season === "spring" ? 0.2 : season === "summer" ? 0.17 : season === "autumn" ? 0.09 : 0.04;
-  const rainbowBirdBoost = phenomenon === "rainbow" && !isEclipse ? 1.25 : 1;
+  const rainbowBirdBoost = has("rainbow") && !isEclipse ? 1.25 : 1;
   const birdGain =
-    !wildlifeBlocked && isDay && phenomenon !== "embers"
+    !wildlifeBlocked && isDay && !has("embers")
       ? birdSeason *
         calmSkyScale *
         wildlifeExposure *
         desertWildlifeScale *
         rainbowBirdBoost *
-        (state.palette === "dawn" ? 1.35 : 1)
+        (diurnal.phase === "dawn" ? 1.35 : 1) *
+        (isCanopy ? 1.2 : 1)
       : 0;
-  const dawnChorus = birdGain > 0 && state.palette === "dawn";
+  const dawnChorus = birdGain > 0 && diurnal.phase === "dawn";
 
   // Distant coastal gulls during daytime (non-stormy, non-eclipse).
   const gullGain =
@@ -788,49 +1066,58 @@ export function resolveSoundscapeProfile(
     (biome === "coastal" || biome === "nautical") &&
     isDay &&
     !isStorm &&
-    phenomenon !== "sandstorm" &&
-    phenomenon !== "ashfall" &&
-    phenomenon !== "hail" &&
+    !has("sandstorm") &&
+    !has("ashfall") &&
+    !has("hail") &&
     !isSubterranean &&
-    !isUnderwater
-      ? 0.18 * wildlifeExposure * (rainLike ? 0.5 : 1)
+    !isUnderwater &&
+    !isSpace
+      ? 0.18 * wildlifeExposure * diurnalDayScale * (rainLike ? 0.5 : 1)
       : 0;
 
-  // Nocturnal owl hoots in autumn, winter, forest nights, or under a blood moon when calm/foggy.
-  const owlHabitat = season === "autumn" || season === "winter" || biome === "forest" || phenomenon === "blood-moon";
+  // Nocturnal owl hoots in autumn, winter, forest/swamp/canopy nights, or under a blood moon.
+  const owlHabitat =
+    season === "autumn" ||
+    season === "winter" ||
+    biome === "forest" ||
+    biome === "swamp" ||
+    isCanopy ||
+    has("blood-moon");
   const owlGain =
-    !wildlifeBlocked && isNight && owlHabitat && phenomenon !== "embers"
-      ? 0.18 * (isFog ? 1.15 : calmSkyScale) * wildlifeExposure * (biome === "forest" ? 1.2 : 1)
+    !wildlifeBlocked && isNight && owlHabitat && !has("embers")
+      ? 0.18 * (isFog ? 1.15 : calmSkyScale) * wildlifeExposure * (biome === "forest" || biome === "swamp" ? 1.2 : 1)
       : 0;
 
-  // Warm spring/summer nocturnal frogs & peepers (love water & damp/light-rain air!).
+  // Warm spring/summer nocturnal frogs & peepers (boosted in swamp/water!).
   const frogBlocked =
     !wildlifeEnabled ||
     isUnderwater ||
+    isSpace ||
     isStorm ||
     isSnow ||
-    phenomenon === "sandstorm" ||
-    phenomenon === "ashfall" ||
-    phenomenon === "embers" ||
-    phenomenon === "hail" ||
+    has("sandstorm") ||
+    has("ashfall") ||
+    has("embers") ||
+    has("hail") ||
     windFactor > 0.7;
-  const frogWarmSeason = season === "spring" || season === "summer";
-  const frogTrigger = biome === "water" || condition === "rain" || isFog || (frogWarmSeason && state.palette === "dusk");
+  const frogWarmSeason = season === "spring" || season === "summer" || biome === "swamp";
+  const frogTrigger =
+    biome === "water" || biome === "swamp" || condition === "rain" || isFog || (frogWarmSeason && diurnal.phase === "dusk");
   const frogGain =
     !frogBlocked && isNight && frogWarmSeason && frogTrigger
-      ? 0.17 * wildlifeExposure * (biome === "water" ? 1.35 : condition === "rain" ? 1.15 : 0.9)
+      ? 0.17 * wildlifeExposure * (biome === "swamp" ? 1.55 : biome === "water" ? 1.35 : condition === "rain" ? 1.15 : 0.9)
       : 0;
 
   // Hot-afternoon cicadas on clear/cloudy summer days (>= 78F), hot late-spring days (>= 80F), or heat-haze.
-  const cicadaSeasonMatch = (season === "summer" && isHot) || (season === "spring" && isHotSpring) || phenomenon === "heat-haze";
+  const cicadaSeasonMatch = (season === "summer" && isHot) || (season === "spring" && isHotSpring) || has("heat-haze");
   const cicadaGain =
     !wildlifeBlocked &&
     cicadaSeasonMatch &&
     isDay &&
-    state.palette === "day" &&
+    diurnal.phase === "day" &&
     (condition === "clear" || condition === "cloudy") &&
-    phenomenon !== "embers"
-      ? 0.16 * wildlifeExposure * (biome === "forest" ? 1.2 : 1) * (phenomenon === "heat-haze" ? 1.25 : 1)
+    !has("embers")
+      ? 0.16 * wildlifeExposure * (biome === "forest" || isCanopy ? 1.2 : 1) * (has("heat-haze") ? 1.25 : 1)
       : 0;
 
   const caveDripGain = isSubterranean ? 0.22 + (rainLike ? 0.14 : 0) : 0;
@@ -838,12 +1125,12 @@ export function resolveSoundscapeProfile(
   // --- Thunder & distant storm rumble between flashes -------------------------
   const thunderPresetScale = mixPreset === "asmr" ? 0.45 : mixPreset === "cinematic" ? 1.25 : mixPreset === "study" ? 0.55 : 1;
   const thunderGainScale =
-    isStorm && !isUnderwater
+    isStorm && !isUnderwater && !isSpace
       ? clamp((0.45 + normalizedIntensity * 0.48) * byExposure(exposure, 1, 0.88, 0.58, 0.18) * thunderPresetScale, 0, 1)
       : 0;
-  const thunderProximity = isStorm && !isUnderwater ? clamp(0.2 + normalizedIntensity * 0.6, 0, 1) : 0;
+  const thunderProximity = isStorm && !isUnderwater && !isSpace ? clamp(0.2 + normalizedIntensity * 0.6, 0, 1) : 0;
   const stormRumbleGain =
-    isStorm && !isUnderwater
+    isStorm && !isUnderwater && !isSpace
       ? clamp(
           (0.24 + normalizedIntensity * 0.28) *
             byExposure(exposure, 1, 0.85, 0.55, 0.2) *
@@ -851,7 +1138,7 @@ export function resolveSoundscapeProfile(
           0,
           0.65,
         )
-      : condition === "rain" && normalizedIntensity >= 0.72 && !isUnderwater
+      : condition === "rain" && normalizedIntensity >= 0.72 && !isUnderwater && !isSpace
         ? clamp(0.14 * byExposure(exposure, 1, 0.8, 0.45, 0.15), 0, 0.22)
         : 0;
 
@@ -860,9 +1147,11 @@ export function resolveSoundscapeProfile(
   const asmrSharpScale = mixPreset === "asmr" ? 0 : 1;
   const asmrHearthScale = mixPreset === "asmr" ? 1.25 : 1;
   const reverbWet = clamp(
-    EXPOSURE_REVERB_WET[exposure] * (mixPreset === "cinematic" ? 1.2 : 1),
+    EXPOSURE_REVERB_WET[exposure] *
+      (acousticSpace === "hall-cathedral" ? 1.65 : acousticSpace === "alley-plaza" ? 1.25 : 1) *
+      (mixPreset === "cinematic" ? 1.2 : 1),
     0,
-    0.75,
+    0.78,
   );
 
   return {
@@ -872,6 +1161,10 @@ export function resolveSoundscapeProfile(
     mixPreset,
     vehicleKind,
     reverbKind,
+    acousticSpace,
+    daylightFactor: round3(diurnal.daylight),
+    microEventsEnabled,
+    worldChimesEnabled,
     wildlifeEnabled,
     warmthEnabled,
     masterGain: round3(volume),
@@ -912,6 +1205,14 @@ export function resolveSoundscapeProfile(
     bubbleGain: round3(bubbleGain * ambienceVolume),
     vehicleCabinGain: round3(vehicleCabinGain * ambienceVolume),
     urbanHumGain: round3(urbanHumGain * ambienceVolume),
+    festivalCrowdGain: round3(festivalCrowdGain * ambienceVolume * studyWildlifeScale),
+    nightlifePulseGain: round3(nightlifePulseGain * ambienceVolume),
+    tavernGain: round3(tavernGain * ambienceVolume * studyWildlifeScale),
+    marketGain: round3(marketGain * ambienceVolume * studyWildlifeScale),
+    starshipHullGain: round3(starshipHullGain * ambienceVolume),
+    swampGain: round3(swampGain * ambienceVolume),
+    cathedralDraftGain: round3(cathedralDraftGain * ambienceVolume),
+    industrialHumGain: round3(industrialHumGain * ambienceVolume),
     clockTickGain: round3(clockTickGain * ambienceVolume * studyWildlifeScale * asmrSharpScale),
     eclipseDroneGain: round3(eclipseDroneGain * ambienceVolume),
     stormRumbleGain: round3(stormRumbleGain * thunderVolume),
@@ -1007,28 +1308,51 @@ function createNoiseBuffer(ctx: AudioContext, seconds: number, mode: NoiseMode, 
   return buffer;
 }
 
-/** Procedural stereo impulse response: early reflections + darkening exponential tail. */
-function createImpulseResponse(ctx: AudioContext, seconds: number): AudioBuffer {
+/** Procedural stereo impulse response tailored to distinct spatial acoustics. */
+function createImpulseResponse(
+  ctx: AudioContext,
+  seconds: number,
+  space: SoundscapeAcousticSpace = "open-air",
+): AudioBuffer {
   const length = Math.max(1, Math.floor(ctx.sampleRate * seconds));
   const buffer = ctx.createBuffer(2, length, ctx.sampleRate);
+  const decayExp =
+    space === "hall-cathedral"
+      ? 1.9
+      : space === "cavern"
+        ? 2.1
+        : space === "metal-hull"
+          ? 2.4
+          : space === "cozy-room"
+            ? 3.2
+            : 2.6;
+  const airDamp = space === "cavern" ? 0.55 : space === "metal-hull" ? 0.96 : 0.92;
   for (let channel = 0; channel < 2; channel += 1) {
     const data = buffer.getChannelData(channel);
     let smoothed = 0;
     let energy = 0;
     for (let index = 0; index < length; index += 1) {
       const t = index / length;
-      // High frequencies decay faster than lows, like real air absorption.
-      const alpha = 0.92 - 0.82 * t;
+      const alpha = Math.max(0.05, airDamp - 0.82 * t);
       smoothed += alpha * (Math.random() * 2 - 1 - smoothed);
-      const value = smoothed * Math.pow(1 - t, 2.6);
+      const value = smoothed * Math.pow(1 - t, decayExp);
       data[index] = value;
       energy += value * value;
     }
-    for (let reflection = 0; reflection < 9; reflection += 1) {
-      const at = Math.floor(ctx.sampleRate * (0.008 + Math.random() * 0.075));
-      if (at < length) data[at] = (data[at] ?? 0) + (Math.random() < 0.5 ? -1 : 1) * (0.25 + Math.random() * 0.35) * Math.sqrt(energy / length) * 20;
+    const reflCount = space === "alley-plaza" ? 14 : space === "metal-hull" ? 16 : 9;
+    const baseRms = Math.sqrt(energy / length);
+    for (let reflection = 0; reflection < reflCount; reflection += 1) {
+      const delaySec =
+        space === "alley-plaza"
+          ? 0.045 + reflection * 0.028 + Math.random() * 0.02
+          : space === "metal-hull"
+            ? 0.004 + reflection * 0.009
+            : 0.008 + Math.random() * 0.075;
+      const at = Math.floor(ctx.sampleRate * delaySec);
+      if (at < length) {
+        data[at] = (data[at] ?? 0) + (Math.random() < 0.5 ? -1 : 1) * (0.25 + Math.random() * 0.35) * baseRms * 20;
+      }
     }
-    // Normalize to unit energy so the wet return sits at a predictable level.
     let total = 0;
     for (let index = 0; index < length; index += 1) total += data[index]! * data[index]!;
     const scale = total > 0 ? 1 / Math.sqrt(total) : 1;
@@ -1384,10 +1708,20 @@ type BranchKey =
   | "underwater"
   | "vehicle"
   | "urban"
+  | "festivalCrowd"
+  | "nightlifePulse"
+  | "tavern"
+  | "market"
+  | "starshipHull"
+  | "swamp"
+  | "cathedralDraft"
+  | "industrialHum"
   | "nightMeadow"
   | "thunderDistant"
   | "eclipseDrone"
-  | "customTrack";
+  | "customTrack"
+  | "customTrack1"
+  | "customTrack2";
 type ThunderDistanceBucket = "close" | "mid" | "far";
 
 interface LoopBranch {
@@ -1425,9 +1759,8 @@ interface SoundscapeGraph {
   occlusion: BiquadFilterNode;
   wetOcclusion: BiquadFilterNode;
   reverbSend: GainNode;
-  roomConvolver: ConvolverNode | null;
-  wideConvolver: ConvolverNode | null;
-  activeReverbKind: SoundscapeReverbKind | null;
+  spaceConvolvers: Partial<Record<SoundscapeAcousticSpace, ConvolverNode>>;
+  activeAcousticSpace: SoundscapeAcousticSpace | null;
   reverbStopTimer: number | null;
   reverbReturn: GainNode;
   /** Outside-world sounds: passes through wall occlusion. */
@@ -1534,6 +1867,23 @@ interface SoundscapeGraph {
   urbanGain: GainNode;
   urbanFilter: BiquadFilterNode;
 
+  festivalCrowdGain: GainNode;
+  festivalCrowdFilter: BiquadFilterNode;
+  nightlifePulseGain: GainNode;
+  nightlifePulseFilter: BiquadFilterNode;
+  tavernGain: GainNode;
+  tavernFilter: BiquadFilterNode;
+  marketGain: GainNode;
+  marketFilter: BiquadFilterNode;
+  starshipHullGain: GainNode;
+  starshipHullFilter: BiquadFilterNode;
+  swampGain: GainNode;
+  swampFilter: BiquadFilterNode;
+  cathedralDraftGain: GainNode;
+  cathedralDraftFilter: BiquadFilterNode;
+  industrialHumGain: GainNode;
+  industrialHumFilter: BiquadFilterNode;
+
   clockTickGain: GainNode;
 
   eclipseDroneGain: GainNode;
@@ -1541,9 +1891,9 @@ interface SoundscapeGraph {
 
   nightMeadowGain: GainNode;
 
-  customTrackGain: GainNode;
-  customTrackRoomGain: GainNode;
-  customTrackExtGain: GainNode;
+  customTrackGains: [GainNode, GainNode, GainNode];
+  customTrackRoomGains: [GainNode, GainNode, GainNode];
+  customTrackExtGains: [GainNode, GainNode, GainNode];
 
   cricketGain: GainNode;
   birdGain: GainNode;
@@ -1581,7 +1931,8 @@ type GeneratorKey =
   | "clockTick"
   | "condensation"
   | "creak"
-  | "stormRumble";
+  | "stormRumble"
+  | "microEvent";
 
 const GENERATOR_KEYS: GeneratorKey[] = [
   "gust",
@@ -1610,6 +1961,7 @@ const GENERATOR_KEYS: GeneratorKey[] = [
   "condensation",
   "creak",
   "stormRumble",
+  "microEvent",
 ];
 
 /**
@@ -1632,9 +1984,9 @@ export class WeatherSoundscape {
   private lastExposure: WeatherExposure | null = null;
   private ducked = false;
   private duckEnabled = true;
-  private customTrackConfig: CustomAmbientTrackConfig | null = null;
-  private customTrackBuffer: AudioBuffer | null = null;
-  private pendingCustomTrackBase64: string | null = null;
+  private customTrackConfigs: (CustomAmbientTrackConfig | null)[] = [null, null, null];
+  private customTrackBuffers: (AudioBuffer | null)[] = [null, null, null];
+  private pendingCustomTrackBase64s: (string | null)[] = [null, null, null];
   private clockTickParity = 0;
   private appliedWindCenter = 0;
   private requestSampleCb?: (key: SoundscapeSampleKey) => void;
@@ -1668,6 +2020,7 @@ export class WeatherSoundscape {
     condensation: 0,
     creak: 0,
     stormRumble: 0,
+    microEvent: 0,
   };
   private crickets: CricketVoice[] = [];
   private destroyed = false;
@@ -1691,35 +2044,55 @@ export class WeatherSoundscape {
     }
   }
 
-  /** Updates per-chat custom ambient track settings (volume, enable, routing). */
-  setCustomTrackConfig(config: CustomAmbientTrackConfig | null): void {
-    this.customTrackConfig = config;
+  private customTrackBranchKey(slot: CustomAmbientTrackSlot): BranchKey {
+    return slot === 1 ? "customTrack1" : slot === 2 ? "customTrack2" : "customTrack";
+  }
+
+  /** Updates per-chat custom ambient track settings for a slot (defaults to slot 0). */
+  setCustomTrackConfig(config: CustomAmbientTrackConfig | null, slot: CustomAmbientTrackSlot = 0): void {
+    const targetSlot: CustomAmbientTrackSlot = config?.slot ?? slot;
+    this.customTrackConfigs[targetSlot] = config ? { ...config, slot: targetSlot } : null;
     if (!config) {
-      this.customTrackBuffer = null;
-      this.pendingCustomTrackBase64 = null;
+      this.customTrackBuffers[targetSlot] = null;
+      this.pendingCustomTrackBase64s[targetSlot] = null;
     }
     const g = this.graph;
     if (!g || this.destroyed) return;
     this.applyCustomTrackState(g, g.ctx.currentTime);
   }
 
-  /** Supplies base64 audio bytes for the active chat's custom ambient track. */
-  provideCustomTrackAudio(base64: string | null): void {
+  /** Updates all 3 per-chat custom ambient soundboard slots at once. */
+  setCustomTracksConfig(tracks: (CustomAmbientTrackConfig | null)[]): void {
+    for (const slot of [0, 1, 2] as const) {
+      const cfg = tracks[slot] ?? null;
+      this.customTrackConfigs[slot] = cfg ? { ...cfg, slot } : null;
+      if (!cfg) {
+        this.customTrackBuffers[slot] = null;
+        this.pendingCustomTrackBase64s[slot] = null;
+      }
+    }
+    const g = this.graph;
+    if (!g || this.destroyed) return;
+    this.applyCustomTrackState(g, g.ctx.currentTime);
+  }
+
+  /** Supplies base64 audio bytes for a chat's custom ambient track slot (defaults to slot 0). */
+  provideCustomTrackAudio(base64: string | null, slot: CustomAmbientTrackSlot = 0): void {
     if (this.destroyed) return;
     if (!base64) {
-      this.customTrackBuffer = null;
-      this.pendingCustomTrackBase64 = null;
+      this.customTrackBuffers[slot] = null;
+      this.pendingCustomTrackBase64s[slot] = null;
       if (this.graph) this.applyCustomTrackState(this.graph, this.graph.ctx.currentTime);
       return;
     }
     if (!this.graph) {
-      this.pendingCustomTrackBase64 = base64;
+      this.pendingCustomTrackBase64s[slot] = base64;
       return;
     }
-    void this.decodeAndInstallCustomTrack(base64);
+    void this.decodeAndInstallCustomTrack(base64, slot);
   }
 
-  private async decodeAndInstallCustomTrack(base64: string): Promise<void> {
+  private async decodeAndInstallCustomTrack(base64: string, slot: CustomAmbientTrackSlot = 0): Promise<void> {
     const g = this.graph;
     if (this.destroyed || !g || typeof g.ctx.decodeAudioData !== "function") return;
     try {
@@ -1728,32 +2101,32 @@ export class WeatherSoundscape {
       for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
       const decoded = await g.ctx.decodeAudioData(bytes.buffer.slice(0));
       if (this.destroyed || this.graph !== g) return;
-      this.customTrackBuffer = decoded;
-      if (g.branches.customTrack.active) {
-        this.stopBranchNow(g.branches.customTrack);
+      this.customTrackBuffers[slot] = decoded;
+      const bKey = this.customTrackBranchKey(slot);
+      if (g.branches[bKey].active) {
+        this.stopBranchNow(g.branches[bKey]);
       }
       this.applyCustomTrackState(g, g.ctx.currentTime);
     } catch {
-      if (!this.destroyed) this.customTrackBuffer = null;
+      if (!this.destroyed) this.customTrackBuffers[slot] = null;
     }
   }
 
   private applyCustomTrackState(g: SoundscapeGraph, now: number): void {
-    const active = Boolean(
-      this.lastProfile?.active &&
-        this.customTrackConfig?.enabled &&
-        this.customTrackBuffer &&
-        (this.customTrackConfig.volume ?? 0) > 0.001,
-    );
-    const vol = active ? clamp(this.customTrackConfig!.volume, 0, 1) * 0.85 : 0;
-    const isRoom = (this.customTrackConfig?.routing ?? "room") === "room";
-    try {
-      g.customTrackGain.gain.setTargetAtTime(vol, now, 0.45);
-      g.customTrackRoomGain.gain.setTargetAtTime(isRoom ? 1 : 0, now, 0.35);
-      g.customTrackExtGain.gain.setTargetAtTime(isRoom ? 0 : 1, now, 0.35);
-      this.syncBranchActive(g, "customTrack", active);
-    } catch {
-      // Ignore automation errors
+    for (const slot of [0, 1, 2] as const) {
+      const cfg = this.customTrackConfigs[slot];
+      const buf = this.customTrackBuffers[slot];
+      const active = Boolean(this.lastProfile?.active && cfg?.enabled && buf && (cfg.volume ?? 0) > 0.001);
+      const vol = active ? clamp(cfg!.volume, 0, 1) * 0.85 : 0;
+      const isRoom = (cfg?.routing ?? "room") === "room";
+      try {
+        g.customTrackGains[slot].gain.setTargetAtTime(vol, now, 0.45);
+        g.customTrackRoomGains[slot].gain.setTargetAtTime(isRoom ? 1 : 0, now, 0.35);
+        g.customTrackExtGains[slot].gain.setTargetAtTime(isRoom ? 0 : 1, now, 0.35);
+        this.syncBranchActive(g, this.customTrackBranchKey(slot), active);
+      } catch {
+        // Ignore automation errors
+      }
     }
   }
 
@@ -1870,6 +2243,38 @@ export class WeatherSoundscape {
       case "thunder_distant":
         g.thunderDistantGain.gain.setTargetAtTime(profile.stormRumbleGain * 0.85, now, 0.7);
         swap("thunderDistant", profile.stormRumbleGain > 0.0005);
+        break;
+      case "festival_crowd":
+        g.festivalCrowdGain.gain.setTargetAtTime(profile.festivalCrowdGain * 0.95, now, 0.55);
+        swap("festivalCrowd", profile.festivalCrowdGain > 0.0005);
+        break;
+      case "nightlife_pulse":
+        g.nightlifePulseGain.gain.setTargetAtTime(profile.nightlifePulseGain * 0.92, now, 0.55);
+        swap("nightlifePulse", profile.nightlifePulseGain > 0.0005);
+        break;
+      case "tavern_ambience":
+        g.tavernGain.gain.setTargetAtTime(profile.tavernGain * 0.92, now, 0.55);
+        swap("tavern", profile.tavernGain > 0.0005);
+        break;
+      case "market_plaza":
+        g.marketGain.gain.setTargetAtTime(profile.marketGain * 0.92, now, 0.55);
+        swap("market", profile.marketGain > 0.0005);
+        break;
+      case "starship_hull":
+        g.starshipHullGain.gain.setTargetAtTime(profile.starshipHullGain * 0.95, now, 0.55);
+        swap("starshipHull", profile.starshipHullGain > 0.0005);
+        break;
+      case "swamp_night":
+        g.swampGain.gain.setTargetAtTime(profile.swampGain * 0.9, now, 0.55);
+        swap("swamp", profile.swampGain > 0.0005);
+        break;
+      case "cathedral_draft":
+        g.cathedralDraftGain.gain.setTargetAtTime(profile.cathedralDraftGain * 0.9, now, 0.55);
+        swap("cathedralDraft", profile.cathedralDraftGain > 0.0005);
+        break;
+      case "industrial_hum":
+        g.industrialHumGain.gain.setTargetAtTime(profile.industrialHumGain * 0.88, now, 0.55);
+        swap("industrialHum", profile.industrialHumGain > 0.0005);
         break;
     }
   }
@@ -2003,6 +2408,14 @@ export class WeatherSoundscape {
       if (profile.stormRumbleGain > 0.0005) {
         this.ensureSampleRequested("thunder_distant");
       }
+      if (profile.festivalCrowdGain > 0.0005) this.ensureSampleRequested("festival_crowd");
+      if (profile.nightlifePulseGain > 0.0005) this.ensureSampleRequested("nightlife_pulse");
+      if (profile.tavernGain > 0.0005) this.ensureSampleRequested("tavern_ambience");
+      if (profile.marketGain > 0.0005) this.ensureSampleRequested("market_plaza");
+      if (profile.starshipHullGain > 0.0005) this.ensureSampleRequested("starship_hull");
+      if (profile.swampGain > 0.0005) this.ensureSampleRequested("swamp_night");
+      if (profile.cathedralDraftGain > 0.0005) this.ensureSampleRequested("cathedral_draft");
+      if (profile.industrialHumGain > 0.0005) this.ensureSampleRequested("industrial_hum");
 
       g.windGain.gain.setTargetAtTime(profile.windGain, now, layer);
       g.whistleGain.gain.setTargetAtTime(profile.windWhistleGain * 3, now, layer);
@@ -2050,6 +2463,51 @@ export class WeatherSoundscape {
       g.vehicleFilter.frequency.setTargetAtTime(vehicleTone, now, 0.8);
 
       g.urbanGain.gain.setTargetAtTime(profile.urbanHumGain * 0.65, now, 1.0);
+      g.festivalCrowdGain.gain.setTargetAtTime(
+        profile.festivalCrowdGain * (this.sampleBuffers.has("festival_crowd") ? 0.95 : 0.48),
+        now,
+        1.0,
+      );
+      g.nightlifePulseGain.gain.setTargetAtTime(
+        profile.nightlifePulseGain * (this.sampleBuffers.has("nightlife_pulse") ? 0.92 : 0.52),
+        now,
+        1.0,
+      );
+      g.nightlifePulseFilter.frequency.setTargetAtTime(
+        profile.exposure === "indoor" || profile.exposure === "vehicle" ? 190 : profile.daylightFactor > 0.6 ? 620 : 380,
+        now,
+        0.9,
+      );
+      g.tavernGain.gain.setTargetAtTime(
+        profile.tavernGain * (this.sampleBuffers.has("tavern_ambience") ? 0.92 : 0.45),
+        now,
+        1.0,
+      );
+      g.marketGain.gain.setTargetAtTime(
+        profile.marketGain * (this.sampleBuffers.has("market_plaza") ? 0.92 : 0.46),
+        now,
+        1.0,
+      );
+      g.starshipHullGain.gain.setTargetAtTime(
+        profile.starshipHullGain * (this.sampleBuffers.has("starship_hull") ? 0.95 : 0.58),
+        now,
+        1.1,
+      );
+      g.swampGain.gain.setTargetAtTime(
+        profile.swampGain * (this.sampleBuffers.has("swamp_night") ? 0.9 : 0.48),
+        now,
+        1.1,
+      );
+      g.cathedralDraftGain.gain.setTargetAtTime(
+        profile.cathedralDraftGain * (this.sampleBuffers.has("cathedral_draft") ? 0.9 : 0.52),
+        now,
+        1.1,
+      );
+      g.industrialHumGain.gain.setTargetAtTime(
+        profile.industrialHumGain * (this.sampleBuffers.has("industrial_hum") ? 0.88 : 0.52),
+        now,
+        1.0,
+      );
       g.clockTickGain.gain.setTargetAtTime(profile.clockTickGain * 0.55, now, 0.6);
       g.eclipseDroneGain.gain.setTargetAtTime(profile.eclipseDroneGain * 0.35, now, 1.4);
       g.eclipseDroneFilter.frequency.setTargetAtTime(profile.shimmerStyle === "blood-moon" ? 210 : 155, now, 1.2);
@@ -2091,7 +2549,7 @@ export class WeatherSoundscape {
         hasRainWindowSample &&
         ((indoor && profile.rainWashGain > 0.0005) ||
           (profile.exposure === "sheltered" && profile.shelteredRoofGain > 0.0005));
-      this.syncReverbActive(g, profile.reverbWet > 0.001, profile.reverbKind);
+      this.syncReverbActive(g, profile.reverbWet > 0.001, profile.acousticSpace);
       this.syncBranchActive(g, "rainWash", profile.rainWashGain > 0.0005);
       this.syncBranchActive(
         g,
@@ -2114,6 +2572,14 @@ export class WeatherSoundscape {
       this.syncBranchActive(g, "underwater", profile.underwaterGain > 0.0005);
       this.syncBranchActive(g, "vehicle", profile.vehicleCabinGain > 0.0005);
       this.syncBranchActive(g, "urban", profile.urbanHumGain > 0.0005);
+      this.syncBranchActive(g, "festivalCrowd", profile.festivalCrowdGain > 0.0005);
+      this.syncBranchActive(g, "nightlifePulse", profile.nightlifePulseGain > 0.0005);
+      this.syncBranchActive(g, "tavern", profile.tavernGain > 0.0005);
+      this.syncBranchActive(g, "market", profile.marketGain > 0.0005);
+      this.syncBranchActive(g, "starshipHull", profile.starshipHullGain > 0.0005);
+      this.syncBranchActive(g, "swamp", profile.swampGain > 0.0005);
+      this.syncBranchActive(g, "cathedralDraft", profile.cathedralDraftGain > 0.0005);
+      this.syncBranchActive(g, "industrialHum", profile.industrialHumGain > 0.0005);
       this.syncBranchActive(g, "nightMeadow", profile.cricketGain > 0.0005 && hasNightMeadowSample);
       this.syncBranchActive(g, "thunderDistant", profile.stormRumbleGain > 0.0005 && hasThunderDistantSample);
       this.syncBranchActive(g, "eclipseDrone", profile.eclipseDroneGain > 0.0005);
@@ -2177,6 +2643,183 @@ export class WeatherSoundscape {
       this.disposeOnEnd(source, [panner.node, out]);
     } catch {
       // Ignore transient WebAudio scheduling errors on backgrounded tabs.
+    }
+  }
+
+  /**
+   * Stereo-panned firework burst synced directly to WebGL firework detonations:
+   * subtle distant whistle -> distance-delayed chesty boom -> crisp crackle tail.
+   */
+  triggerFireworkAudio(
+    panX01 = 0.5,
+    distance01 = 0.4,
+    style: "chrysanthemum" | "willow" | "crackle" = "chrysanthemum",
+  ): void {
+    const profile = this.lastProfile;
+    if (this.destroyed || !profile || !profile.active || profile.exposure === "underwater" || profile.exposure === "space") {
+      return;
+    }
+    if (!this.ensureGraph() || !this.graph) return;
+    const g = this.graph;
+    const ctx = g.ctx;
+    if (ctx.state === "suspended") {
+      void ctx.resume().catch(() => {});
+    }
+    try {
+      const dist = clamp(distance01, 0.1, 1);
+      const pan = clamp((panX01 - 0.5) * 1.4, -0.82, 0.82);
+      const tBurst = ctx.currentTime + 0.06 + dist * 0.42;
+      const loudness = clamp(0.32 * (1 - dist * 0.45), 0.12, 0.36);
+      const panner = this.createPanner(pan);
+
+      // 1. Chesty shell burst thump (low-passed punchy noise + sub-sine thump)
+      const boomNoise = ctx.createBufferSource();
+      boomNoise.buffer = g.brown;
+      const boomFilter = ctx.createBiquadFilter();
+      boomFilter.type = "lowpass";
+      boomFilter.frequency.setValueAtTime(520 - dist * 240, tBurst);
+      boomFilter.frequency.exponentialRampToValueAtTime(90, tBurst + 0.65);
+      const boomGain = ctx.createGain();
+      boomGain.gain.setValueAtTime(0.0001, tBurst);
+      boomGain.gain.linearRampToValueAtTime(loudness * 1.35, tBurst + 0.014);
+      boomGain.gain.exponentialRampToValueAtTime(0.0001, tBurst + 0.72 + dist * 0.3);
+
+      boomNoise.connect(boomFilter);
+      boomFilter.connect(boomGain);
+      boomGain.connect(panner.node);
+      panner.node.connect(g.wetBus);
+      boomNoise.start(tBurst, Math.random() * 4);
+      boomNoise.stop(tBurst + 1.05);
+      this.disposeOnEnd(boomNoise, [boomFilter, boomGain, panner.node]);
+
+      // 2. Sub-bass chest resonance
+      const subOsc = ctx.createOscillator();
+      subOsc.type = "sine";
+      subOsc.frequency.setValueAtTime(108, tBurst);
+      subOsc.frequency.exponentialRampToValueAtTime(42, tBurst + 0.38);
+      const subGain = ctx.createGain();
+      subGain.gain.setValueAtTime(0.0001, tBurst);
+      subGain.gain.linearRampToValueAtTime(loudness * 0.72, tBurst + 0.012);
+      subGain.gain.exponentialRampToValueAtTime(0.0001, tBurst + 0.42);
+      subOsc.connect(subGain);
+      subGain.connect(g.wetBus);
+      subOsc.start(tBurst);
+      subOsc.stop(tBurst + 0.45);
+      this.disposeOnEnd(subOsc, [subGain]);
+
+      // 3. Sparkling crackle tail (heavier for crackle & willow shells)
+      const crackleCount = style === "crackle" ? 9 : style === "willow" ? 6 : 4;
+      for (let i = 0; i < crackleCount; i += 1) {
+        const tc = tBurst + 0.14 + i * 0.055 + Math.random() * 0.09;
+        const cSrc = ctx.createBufferSource();
+        cSrc.buffer = g.white;
+        const cFilter = ctx.createBiquadFilter();
+        cFilter.type = "bandpass";
+        cFilter.frequency.value = rand(2400, 5600);
+        cFilter.Q.value = 3.2;
+        const cGain = ctx.createGain();
+        cGain.gain.setValueAtTime(0.0001, tc);
+        cGain.gain.linearRampToValueAtTime(loudness * rand(0.18, 0.42), tc + 0.004);
+        cGain.gain.exponentialRampToValueAtTime(0.0001, tc + rand(0.025, 0.06));
+        const cPan = this.createPanner(clamp(pan + rand(-0.22, 0.22), -0.9, 0.9));
+        cSrc.connect(cFilter);
+        cFilter.connect(cGain);
+        cGain.connect(cPan.node);
+        cPan.node.connect(g.bus);
+        cSrc.start(tc, Math.random() * 1.4);
+        cSrc.stop(tc + 0.075);
+        this.disposeOnEnd(cSrc, [cFilter, cGain, cPan.node]);
+      }
+    } catch {
+      // Ignore transient scheduling errors
+    }
+  }
+
+  /** Ethereal high-altitude crystalline sweep synced to bright meteor bolide streaks. */
+  triggerBolideAudio(panX01 = 0.5): void {
+    const profile = this.lastProfile;
+    if (this.destroyed || !profile || !profile.active || profile.exposure === "underground" || profile.exposure === "underwater") {
+      return;
+    }
+    if (!this.ensureGraph() || !this.graph) return;
+    const g = this.graph;
+    const ctx = g.ctx;
+    if (ctx.state !== "running") return;
+    try {
+      const t0 = ctx.currentTime + 0.04;
+      const pan = clamp((panX01 - 0.5) * 1.3, -0.78, 0.78);
+      const osc = ctx.createOscillator();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(1760, t0);
+      osc.frequency.exponentialRampToValueAtTime(880, t0 + 0.75);
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(0.075, t0 + 0.14);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.85);
+      const panner = this.createPanner(pan);
+      osc.connect(gain);
+      gain.connect(panner.node);
+      panner.node.connect(g.wetBus);
+      osc.start(t0);
+      osc.stop(t0 + 0.88);
+      this.disposeOnEnd(osc, [gain, panner.node]);
+    } catch {
+      // Ignore transient scheduling errors
+    }
+  }
+
+  /** Soft distant clocktower / temple bell chime synced to story clock hour transitions. */
+  triggerWorldChime(hour24: number): void {
+    const profile = this.lastProfile;
+    if (
+      this.destroyed ||
+      !profile ||
+      !profile.active ||
+      !profile.worldChimesEnabled ||
+      profile.exposure === "underwater" ||
+      profile.exposure === "space"
+    ) {
+      return;
+    }
+    const chimeBiome =
+      profile.biome === "cathedral" ||
+      profile.biome === "urban" ||
+      profile.biome === "festival" ||
+      profile.biome === "market" ||
+      profile.biome === "entertainment";
+    if (!chimeBiome) return;
+    if (!this.ensureGraph() || !this.graph) return;
+    const g = this.graph;
+    const ctx = g.ctx;
+    if (ctx.state !== "running") return;
+    try {
+      // Keep it tasteful: 1–3 gentle distant tolls regardless of hour
+      const strikes = Math.max(1, Math.min(3, (hour24 % 12 || 12) <= 3 ? (hour24 % 12 || 12) : 2));
+      const baseFreq = profile.biome === "festival" ? 392 : profile.biome === "cathedral" ? 261.63 : 329.63;
+      const pan = rand(-0.42, 0.42);
+      for (let i = 0; i < strikes; i += 1) {
+        const t = ctx.currentTime + 0.1 + i * 1.45;
+        const partials = [1, 2.0, 2.756];
+        const weights = [0.1, 0.042, 0.02];
+        for (let pIdx = 0; pIdx < partials.length; pIdx += 1) {
+          const osc = ctx.createOscillator();
+          osc.type = "sine";
+          osc.frequency.value = baseFreq * partials[pIdx]!;
+          const gain = ctx.createGain();
+          gain.gain.setValueAtTime(0.0001, t);
+          gain.gain.linearRampToValueAtTime(weights[pIdx]!, t + 0.025);
+          gain.gain.exponentialRampToValueAtTime(0.0001, t + 2.6 - pIdx * 0.55);
+          const panner = this.createPanner(pan);
+          osc.connect(gain);
+          gain.connect(panner.node);
+          panner.node.connect(g.wetBus);
+          osc.start(t);
+          osc.stop(t + 2.7);
+          this.disposeOnEnd(osc, [gain, panner.node]);
+        }
+      }
+    } catch {
+      // Ignore transient errors
     }
   }
 
@@ -2402,9 +3045,130 @@ export class WeatherSoundscape {
       if (p.cricketGain > 0) {
         this.runCrickets(now, horizon);
       }
+      if (p.microEventsEnabled) {
+        this.runInterval("microEvent", now, horizon, (t) => this.scheduleMicroEvent(t, p));
+      }
     } catch {
       // Never let a scheduling hiccup break the scheduler loop.
     }
+  }
+
+  /**
+   * Living World sparse non-musical ambient micro-events so long scenes breathe organically:
+   * passing rain-splash vehicle (urban/industrial), distant glass clink (tavern/market),
+   * banner/awning flutter (festival/entertainment), industrial steam vent, or hull air-cycle.
+   */
+  private scheduleMicroEvent(t: number, p: SoundscapeProfile): number {
+    const g = this.graph;
+    if (!g || p.mixPreset === "asmr") return rand(18, 32);
+    const ctx = g.ctx;
+    try {
+      if ((p.biome === "urban" || p.biome === "industrial") && p.rainWashGain > 0.1) {
+        // Passing vehicle tire splash panning across wet street
+        const src = ctx.createBufferSource();
+        src.buffer = g.pink;
+        const flt = ctx.createBiquadFilter();
+        flt.type = "bandpass";
+        flt.frequency.setValueAtTime(420, t);
+        flt.frequency.exponentialRampToValueAtTime(1100, t + 1.1);
+        flt.frequency.exponentialRampToValueAtTime(360, t + 2.3);
+        flt.Q.value = 1.4;
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(0.0001, t);
+        gain.gain.linearRampToValueAtTime(0.09, t + 1.05);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + 2.4);
+        const dir = Math.random() < 0.5 ? -1 : 1;
+        const pan = this.createPanner(-0.75 * dir);
+        pan.pan?.linearRampToValueAtTime(0.75 * dir, t + 2.3);
+        src.connect(flt);
+        flt.connect(gain);
+        gain.connect(pan.node);
+        pan.node.connect(g.bus);
+        src.start(t, Math.random() * 4);
+        src.stop(t + 2.5);
+        this.disposeOnEnd(src, [flt, gain, pan.node]);
+      } else if (p.biome === "tavern" || p.biome === "market") {
+        // Gentle ceramic/glass clink in warm interior or bazaar
+        const freq = rand(2100, 3400);
+        const osc = ctx.createOscillator();
+        osc.type = "sine";
+        osc.frequency.value = freq;
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(0.0001, t);
+        gain.gain.linearRampToValueAtTime(0.032, t + 0.006);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.19);
+        const pan = this.createPanner(rand(-0.55, 0.55));
+        osc.connect(gain);
+        gain.connect(pan.node);
+        pan.node.connect(g.nearBus);
+        osc.start(t);
+        osc.stop(t + 0.22);
+        this.disposeOnEnd(osc, [gain, pan.node]);
+      } else if (p.biome === "festival" || p.biome === "entertainment") {
+        // Era-neutral soft banner/awning breeze flutter & warm distant crowd swell
+        const src = ctx.createBufferSource();
+        src.buffer = g.pink;
+        const flt = ctx.createBiquadFilter();
+        flt.type = "bandpass";
+        flt.frequency.value = rand(460, 820);
+        flt.Q.value = 1.6;
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(0.0001, t);
+        gain.gain.linearRampToValueAtTime(0.045, t + 0.35);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + 1.4);
+        const pan = this.createPanner(rand(-0.6, 0.6));
+        src.connect(flt);
+        flt.connect(gain);
+        gain.connect(pan.node);
+        pan.node.connect(g.wetBus);
+        src.start(t, Math.random() * 4);
+        src.stop(t + 1.5);
+        this.disposeOnEnd(src, [flt, gain, pan.node]);
+      } else if (p.biome === "industrial") {
+        // Distant pressurized steam vent hiss
+        const src = ctx.createBufferSource();
+        src.buffer = g.white;
+        const flt = ctx.createBiquadFilter();
+        flt.type = "bandpass";
+        flt.frequency.value = rand(1800, 3200);
+        flt.Q.value = 1.8;
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(0.0001, t);
+        gain.gain.linearRampToValueAtTime(0.055, t + 0.18);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + 1.35);
+        const pan = this.createPanner(rand(-0.65, 0.65));
+        src.connect(flt);
+        flt.connect(gain);
+        gain.connect(pan.node);
+        pan.node.connect(g.wetBus);
+        src.start(t, Math.random());
+        src.stop(t + 1.42);
+        this.disposeOnEnd(src, [flt, gain, pan.node]);
+      } else if (p.biome === "starship" || p.exposure === "space") {
+        // Subtle non-musical pressurized life-support air circulation whoosh
+        const src = ctx.createBufferSource();
+        src.buffer = g.brown;
+        const flt = ctx.createBiquadFilter();
+        flt.type = "bandpass";
+        flt.frequency.value = rand(180, 320);
+        flt.Q.value = 1.2;
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(0.0001, t);
+        gain.gain.linearRampToValueAtTime(0.035, t + 0.45);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + 1.8);
+        const pan = this.createPanner(rand(-0.45, 0.45));
+        src.connect(flt);
+        flt.connect(gain);
+        gain.connect(pan.node);
+        pan.node.connect(g.nearBus);
+        src.start(t, Math.random() * 4);
+        src.stop(t + 1.9);
+        this.disposeOnEnd(src, [flt, gain, pan.node]);
+      }
+    } catch {
+      // Ignore transient micro-event errors
+    }
+    return rand(15, 32);
   }
 
   /** Runs a periodic generator; `step` schedules at `t` and returns the wait until the next step. */
@@ -3304,26 +4068,24 @@ export class WeatherSoundscape {
   // Graph construction
   // --------------------------------------------------------------------------
 
-  private syncReverbActive(g: SoundscapeGraph, active: boolean, kind: SoundscapeReverbKind): void {
-    const getConvolver = (target: SoundscapeReverbKind): ConvolverNode => {
-      if (target === "room") {
-        if (!g.roomConvolver) {
-          const conv = g.ctx.createConvolver();
-          conv.normalize = false;
-          conv.buffer = createImpulseResponse(g.ctx, 0.45);
-          conv.connect(g.reverbReturn);
-          g.roomConvolver = conv;
-        }
-        return g.roomConvolver;
-      }
-      if (!g.wideConvolver) {
-        const conv = g.ctx.createConvolver();
-        conv.normalize = false;
-        conv.buffer = createImpulseResponse(g.ctx, 1.5);
-        conv.connect(g.reverbReturn);
-        g.wideConvolver = conv;
-      }
-      return g.wideConvolver;
+  private syncReverbActive(g: SoundscapeGraph, active: boolean, space: SoundscapeAcousticSpace): void {
+    const spaceDurations: Record<SoundscapeAcousticSpace, number> = {
+      "cozy-room": 0.45,
+      "open-air": 1.35,
+      "alley-plaza": 1.1,
+      "metal-hull": 0.82,
+      cavern: 2.15,
+      "hall-cathedral": 2.75,
+    };
+    const getConvolver = (target: SoundscapeAcousticSpace): ConvolverNode => {
+      const existing = g.spaceConvolvers[target];
+      if (existing) return existing;
+      const conv = g.ctx.createConvolver();
+      conv.normalize = false;
+      conv.buffer = createImpulseResponse(g.ctx, spaceDurations[target] ?? 1.2, target);
+      conv.connect(g.reverbReturn);
+      g.spaceConvolvers[target] = conv;
+      return conv;
     };
 
     if (active) {
@@ -3331,9 +4093,9 @@ export class WeatherSoundscape {
         window.clearTimeout(g.reverbStopTimer);
         g.reverbStopTimer = null;
       }
-      if (g.activeReverbKind !== kind) {
-        if (g.activeReverbKind !== null) {
-          const prev = g.activeReverbKind === "room" ? g.roomConvolver : g.wideConvolver;
+      if (g.activeAcousticSpace !== space) {
+        if (g.activeAcousticSpace !== null) {
+          const prev = g.spaceConvolvers[g.activeAcousticSpace];
           if (prev) {
             try {
               g.reverbSend.disconnect(prev);
@@ -3342,18 +4104,18 @@ export class WeatherSoundscape {
             }
           }
         }
-        g.reverbSend.connect(getConvolver(kind));
-        g.activeReverbKind = kind;
+        g.reverbSend.connect(getConvolver(space));
+        g.activeAcousticSpace = space;
       }
       return;
     }
 
-    if (g.activeReverbKind !== null && g.reverbStopTimer === null) {
+    if (g.activeAcousticSpace !== null && g.reverbStopTimer === null) {
       g.reverbStopTimer = window.setTimeout(() => {
         g.reverbStopTimer = null;
         if (this.destroyed || !this.graph || this.graph !== g) return;
         if ((this.lastProfile?.reverbWet ?? 0) > 0.001) return;
-        const current = g.activeReverbKind === "room" ? g.roomConvolver : g.wideConvolver;
+        const current = g.activeAcousticSpace ? g.spaceConvolvers[g.activeAcousticSpace] : null;
         if (current) {
           try {
             g.reverbSend.disconnect(current);
@@ -3361,7 +4123,7 @@ export class WeatherSoundscape {
             // Already disconnected
           }
         }
-        g.activeReverbKind = null;
+        g.activeAcousticSpace = null;
       }, BRANCH_IDLE_STOP_MS);
     }
   }
@@ -3575,6 +4337,54 @@ export class WeatherSoundscape {
         startLoop(g.brown, 0.74, g.urbanFilter);
         startLoop(g.pink, 0.88, g.urbanFilter);
         break;
+      case "festivalCrowd": {
+        const s = this.sampleBuffers.get("festival_crowd");
+        if (s) startSampleLoop(s, g.festivalCrowdGain);
+        else startLoop(g.pink, 0.92, g.festivalCrowdFilter);
+        break;
+      }
+      case "nightlifePulse": {
+        const s = this.sampleBuffers.get("nightlife_pulse");
+        if (s) startSampleLoop(s, g.nightlifePulseFilter);
+        else startLoop(g.brown, 0.78, g.nightlifePulseFilter);
+        break;
+      }
+      case "tavern": {
+        const s = this.sampleBuffers.get("tavern_ambience");
+        if (s) startSampleLoop(s, g.tavernGain);
+        else startLoop(g.pink, 0.85, g.tavernFilter);
+        break;
+      }
+      case "market": {
+        const s = this.sampleBuffers.get("market_plaza");
+        if (s) startSampleLoop(s, g.marketGain);
+        else startLoop(g.pink, 0.96, g.marketFilter);
+        break;
+      }
+      case "starshipHull": {
+        const s = this.sampleBuffers.get("starship_hull");
+        if (s) startSampleLoop(s, g.starshipHullGain);
+        else startLoop(g.brown, 0.62, g.starshipHullFilter);
+        break;
+      }
+      case "swamp": {
+        const s = this.sampleBuffers.get("swamp_night");
+        if (s) startSampleLoop(s, g.swampGain);
+        else startLoop(g.pink, 0.82, g.swampFilter);
+        break;
+      }
+      case "cathedralDraft": {
+        const s = this.sampleBuffers.get("cathedral_draft");
+        if (s) startSampleLoop(s, g.cathedralDraftGain);
+        else startLoop(g.brown, 0.68, g.cathedralDraftFilter);
+        break;
+      }
+      case "industrialHum": {
+        const s = this.sampleBuffers.get("industrial_hum");
+        if (s) startSampleLoop(s, g.industrialHumGain);
+        else startLoop(g.brown, 0.74, g.industrialHumFilter);
+        break;
+      }
       case "nightMeadow": {
         const meadowSample = this.sampleBuffers.get("night_meadow");
         if (meadowSample) {
@@ -3606,8 +4416,20 @@ export class WeatherSoundscape {
         break;
       }
       case "customTrack": {
-        if (this.customTrackBuffer) {
-          startSampleLoop(this.customTrackBuffer, g.customTrackGain);
+        if (this.customTrackBuffers[0]) {
+          startSampleLoop(this.customTrackBuffers[0], g.customTrackGains[0]);
+        }
+        break;
+      }
+      case "customTrack1": {
+        if (this.customTrackBuffers[1]) {
+          startSampleLoop(this.customTrackBuffers[1], g.customTrackGains[1]);
+        }
+        break;
+      }
+      case "customTrack2": {
+        if (this.customTrackBuffers[2]) {
+          startSampleLoop(this.customTrackBuffers[2], g.customTrackGains[2]);
         }
         break;
       }
@@ -3842,6 +4664,38 @@ export class WeatherSoundscape {
       const urbanFilter = filterNode("lowpass", 260, 0.65);
       chain(urbanFilter, urbanGain, bus);
 
+      const festivalCrowdGain = gainNode(0);
+      const festivalCrowdFilter = filterNode("bandpass", 620, 0.7);
+      chain(festivalCrowdFilter, festivalCrowdGain, bus);
+
+      const nightlifePulseGain = gainNode(0);
+      const nightlifePulseFilter = filterNode("lowpass", 380, 0.75);
+      chain(nightlifePulseFilter, nightlifePulseGain, bus);
+
+      const tavernGain = gainNode(0);
+      const tavernFilter = filterNode("bandpass", 480, 0.7);
+      chain(tavernFilter, tavernGain, nearBus);
+
+      const marketGain = gainNode(0);
+      const marketFilter = filterNode("bandpass", 760, 0.65);
+      chain(marketFilter, marketGain, bus);
+
+      const starshipHullGain = gainNode(0);
+      const starshipHullFilter = filterNode("lowpass", 180, 0.8);
+      chain(starshipHullFilter, starshipHullGain, nearBus);
+
+      const swampGain = gainNode(0);
+      const swampFilter = filterNode("lowpass", 820, 0.65);
+      chain(swampFilter, swampGain, bus);
+
+      const cathedralDraftGain = gainNode(0);
+      const cathedralDraftFilter = filterNode("bandpass", 340, 0.9);
+      chain(cathedralDraftFilter, cathedralDraftGain, wetBus);
+
+      const industrialHumGain = gainNode(0);
+      const industrialHumFilter = filterNode("lowpass", 420, 0.75);
+      chain(industrialHumFilter, industrialHumGain, bus);
+
       const clockTickGain = gainNode(0);
       clockTickGain.connect(nearBus);
 
@@ -3852,12 +4706,14 @@ export class WeatherSoundscape {
       const nightMeadowGain = gainNode(0);
       nightMeadowGain.connect(bus);
 
-      // ---- Per-chat custom ambient track (routable to room or exterior bus) ----
-      const customTrackGain = gainNode(0);
-      const customTrackRoomGain = gainNode(1);
-      const customTrackExtGain = gainNode(0);
-      chain(customTrackGain, customTrackRoomGain, nearBus);
-      chain(customTrackGain, customTrackExtGain, bus);
+      // ---- 3-slot Per-chat custom soundboard mixer (routable to room or exterior bus) ----
+      const customTrackGains: [GainNode, GainNode, GainNode] = [gainNode(0), gainNode(0), gainNode(0)];
+      const customTrackRoomGains: [GainNode, GainNode, GainNode] = [gainNode(1), gainNode(1), gainNode(1)];
+      const customTrackExtGains: [GainNode, GainNode, GainNode] = [gainNode(0), gainNode(0), gainNode(0)];
+      for (const s of [0, 1, 2] as const) {
+        chain(customTrackGains[s], customTrackRoomGains[s], nearBus);
+        chain(customTrackGains[s], customTrackExtGains[s], bus);
+      }
 
       // ---- Wildlife and cave ----
       const cricketGain = gainNode(0);
@@ -3888,9 +4744,8 @@ export class WeatherSoundscape {
         occlusion,
         wetOcclusion,
         reverbSend,
-        roomConvolver: null,
-        wideConvolver: null,
-        activeReverbKind: null,
+        spaceConvolvers: {},
+        activeAcousticSpace: null,
         reverbStopTimer: null,
         reverbReturn,
         bus,
@@ -3979,13 +4834,29 @@ export class WeatherSoundscape {
         vehicleFilter,
         urbanGain,
         urbanFilter,
+        festivalCrowdGain,
+        festivalCrowdFilter,
+        nightlifePulseGain,
+        nightlifePulseFilter,
+        tavernGain,
+        tavernFilter,
+        marketGain,
+        marketFilter,
+        starshipHullGain,
+        starshipHullFilter,
+        swampGain,
+        swampFilter,
+        cathedralDraftGain,
+        cathedralDraftFilter,
+        industrialHumGain,
+        industrialHumFilter,
         clockTickGain,
         eclipseDroneGain,
         eclipseDroneFilter,
         nightMeadowGain,
-        customTrackGain,
-        customTrackRoomGain,
-        customTrackExtGain,
+        customTrackGains,
+        customTrackRoomGains,
+        customTrackExtGains,
         cricketGain,
         birdGain,
         gullGain,
@@ -4011,10 +4882,20 @@ export class WeatherSoundscape {
           underwater: emptyBranch(),
           vehicle: emptyBranch(),
           urban: emptyBranch(),
+          festivalCrowd: emptyBranch(),
+          nightlifePulse: emptyBranch(),
+          tavern: emptyBranch(),
+          market: emptyBranch(),
+          starshipHull: emptyBranch(),
+          swamp: emptyBranch(),
+          cathedralDraft: emptyBranch(),
+          industrialHum: emptyBranch(),
           nightMeadow: emptyBranch(),
           thunderDistant: emptyBranch(),
           eclipseDrone: emptyBranch(),
           customTrack: emptyBranch(),
+          customTrack1: emptyBranch(),
+          customTrack2: emptyBranch(),
         },
       };
       this.appliedWindCenter = 0;
@@ -4024,10 +4905,12 @@ export class WeatherSoundscape {
         }
         this.pendingBase64.clear();
       }
-      if (this.pendingCustomTrackBase64) {
-        const queued = this.pendingCustomTrackBase64;
-        this.pendingCustomTrackBase64 = null;
-        void this.decodeAndInstallCustomTrack(queued);
+      for (const slot of [0, 1, 2] as const) {
+        const queued = this.pendingCustomTrackBase64s[slot];
+        if (queued) {
+          this.pendingCustomTrackBase64s[slot] = null;
+          void this.decodeAndInstallCustomTrack(queued, slot);
+        }
       }
       return true;
     } catch {

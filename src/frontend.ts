@@ -6,11 +6,19 @@ import type {
 } from "lumiverse-spindle-types";
 import {
   destroyAtmosphereEngine,
+  setAtmosphereBolideListener,
+  setAtmosphereFireworkListener,
   setAtmosphereParallax,
+  setAtmospherePointer,
   triggerAtmosphereLightning,
   updateAtmosphereEngine,
 } from "./atmosphere-engine";
-import { buildPresetWeatherState, matchWeatherScenePreset, WEATHER_SCENE_PRESETS } from "./presets";
+import {
+  buildPresetWeatherState,
+  matchWeatherScenePreset,
+  WEATHER_PRESET_CATEGORIES,
+  WEATHER_SCENE_PRESETS,
+} from "./presets";
 import { resolveRainProfile } from "./fx-utils";
 import { clampMobileHudPosition, isMobileHudLayout, resolveHudPresentation } from "./mobile-layout";
 import { resolveSceneTokens } from "./scene-tokens";
@@ -19,9 +27,12 @@ import { WeatherSoundscape, type SoundscapeProfile } from "./soundscape";
 import { conditionIcon, conditionIconLabel } from "./weather-icons";
 import {
   formatSolarHour,
+  isTimePhasePalette,
   resolveHudTimePhase as sharedResolveHudTimePhase,
   resolveLunarPhase,
   resolveSolarArc,
+  timeForDiurnalPhase,
+  type SolarPhase,
 } from "./time-utils";
 import {
   DEFAULT_PREFS,
@@ -98,6 +109,7 @@ type HudCallbacks = {
   onLockCurrentScene(): void;
   onResumeStory(): void;
   onApplyPreset(presetId: string): void;
+  onSetDiurnalPhase(phase: SolarPhase): void;
   onStepTime(step: WeatherTimeStep): void;
   onApplyForecastDay(entry: ForecastEntry): void;
   onChangeLayerMode(mode: WeatherPrefs["layerMode"]): void;
@@ -499,9 +511,64 @@ function createHudWidget(
     presetsSection.className = "weather-hud-drawer-section";
     const presetsLabel = document.createElement("span");
     presetsLabel.className = "weather-hud-section-label";
-    presetsLabel.textContent = "Scene";
+    presetsLabel.textContent = "Scene & Time of Day";
+
+    const diurnalRow = document.createElement("div");
+    diurnalRow.className = "weather-hud-pill-row";
+    for (const phase of ["dawn", "day", "dusk", "night"] as const) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "weather-hud-pill-btn";
+      btn.textContent = phase.charAt(0).toUpperCase() + phase.slice(1);
+      btn.title = `Switch scene time to ${phase}`;
+      protectInteractive(btn);
+      btn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        callbacks.onSetDiurnalPhase(phase);
+      });
+      diurnalRow.appendChild(btn);
+    }
+
+    let hudPresetCategory: string = "festivals";
+    const catRow = document.createElement("div");
+    catRow.className = "weather-hud-pill-row";
+    const catBtns = new Map<string, HTMLButtonElement>();
     const presetGrid = document.createElement("div");
     presetGrid.className = "weather-hud-preset-grid";
+    const presetButtonMeta: Array<{ btn: HTMLButtonElement; category: string }> = [];
+
+    const applyHudCat = (cat: string) => {
+      hudPresetCategory = cat;
+      for (const [id, b] of catBtns) {
+        b.dataset.active = String(id === cat);
+        b.setAttribute("aria-pressed", String(id === cat));
+      }
+      for (const entry of presetButtonMeta) {
+        entry.btn.hidden = entry.category !== cat;
+      }
+    };
+
+    const shortCatLabels: Record<string, string> = {
+      festivals: "Festivals",
+      weather: "Weather",
+      interiors: "Cozy",
+      fantasy: "Fantasy",
+      scifi: "Sci-Fi",
+    };
+    for (const cat of WEATHER_PRESET_CATEGORIES) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "weather-hud-pill-btn";
+      b.textContent = shortCatLabels[cat.id] ?? cat.label;
+      b.title = cat.label;
+      protectInteractive(b);
+      b.addEventListener("click", (event) => {
+        event.stopPropagation();
+        applyHudCat(cat.id);
+      });
+      catBtns.set(cat.id, b);
+      catRow.appendChild(b);
+    }
 
     for (const preset of WEATHER_SCENE_PRESETS) {
       const button = document.createElement("button");
@@ -515,10 +582,14 @@ function createHudWidget(
         callbacks.onApplyPreset(preset.id);
       });
       presetButtons.set(preset.id, button);
+      presetButtonMeta.push({ btn: button, category: preset.category });
       presetGrid.appendChild(button);
     }
+    applyHudCat(hudPresetCategory);
 
     presetsSection.appendChild(presetsLabel);
+    presetsSection.appendChild(diurnalRow);
+    presetsSection.appendChild(catRow);
     presetsSection.appendChild(presetGrid);
 
     forecastSection = document.createElement("div");
@@ -1102,6 +1173,7 @@ function syncHudState(
   hud.root.dataset.season = state ? displayState.season : "unknown";
   hud.root.dataset.exposure = exposure;
   hud.root.dataset.phenomenon = phenomenon;
+  hud.root.dataset.biome = displayState.biome ?? "auto";
   hud.root.dataset.lunarPhase = lunar.phase;
 
   const hasPhenomenon = Boolean(state && phenomenon !== "none");
@@ -1453,7 +1525,10 @@ export function setup(ctx: SpindleFrontendContext) {
     locationsVisited: [],
   };
   let currentCustomTrack: CustomAmbientTrackConfig | null = null;
-  let loadedCustomTrackChatId: string | null = null;
+  let currentCustomTracks: (CustomAmbientTrackConfig | null)[] = [null, null, null];
+  const loadedCustomTrackSlots = new Set<string>();
+  let lastChimeChatId: string | null = null;
+  let lastChimeHour: number | null = null;
   let lastSoundProfile: SoundscapeProfile | null = null;
   // The route can contain a character UUID, so only Lumiverse's active-chat state
   // and CHAT_SWITCHED events are authoritative for chat-scoped weather storage.
@@ -1794,6 +1869,12 @@ export function setup(ctx: SpindleFrontendContext) {
       onApplyPreset: (presetId) => {
         applyPreset(presetId);
       },
+      onSetDiurnalPhase: (phase) => {
+        const base = currentState ?? makeDefaultWeatherState();
+        const nextTime = timeForDiurnalPhase(phase, base.date, currentWorldConfig.latitude);
+        const nextPalette = isTimePhasePalette(base.palette) ? phase : base.palette;
+        sendManualState({ ...base, time: nextTime, palette: nextPalette, source: "manual" });
+      },
       onStepTime: (step) => {
         if (!activeChatId) return;
         sendToBackend(ctx, { type: "step_time", chatId: activeChatId, step });
@@ -1947,18 +2028,33 @@ export function setup(ctx: SpindleFrontendContext) {
     const showBack = showEffects && !!backFx.host && (layerMode === "back" || layerMode === "both");
     const showFront = showEffects && !!frontFx.host && (layerMode === "front" || layerMode === "both");
 
-    if (
-      activeChatId &&
-      currentCustomTrack?.enabled &&
-      currentPrefs.soundEnabled &&
-      soundVisible &&
-      loadedCustomTrackChatId !== activeChatId
-    ) {
-      loadedCustomTrackChatId = activeChatId;
-      sendToBackend(ctx, { type: "load_custom_track", chatId: activeChatId });
+    if (activeChatId && currentPrefs.soundEnabled && soundVisible) {
+      for (const slot of [0, 1, 2] as const) {
+        const track = currentCustomTracks[slot];
+        const key = `${activeChatId}:${slot}`;
+        if (track?.enabled && !loadedCustomTrackSlots.has(key)) {
+          loadedCustomTrackSlots.add(key);
+          sendToBackend(ctx, { type: "load_custom_track", chatId: activeChatId, slot });
+        }
+      }
     }
 
     lastSoundProfile = soundscape.sync(currentState, currentPrefs, soundVisible);
+
+    // Clock-synced world chimes when story hour changes within the same chat
+    if (activeChatId && currentState && currentPrefs.soundEnabled && soundVisible) {
+      const hour = parseHourFromTimeString(currentState.time);
+      if (hour !== null) {
+        if (lastChimeChatId === activeChatId && lastChimeHour !== null && lastChimeHour !== hour) {
+          soundscape.triggerWorldChime(hour);
+        }
+        lastChimeChatId = activeChatId;
+        lastChimeHour = hour;
+      }
+    } else if (!activeChatId) {
+      lastChimeChatId = null;
+      lastChimeHour = null;
+    }
 
     if (hud) {
       hud.root.dataset.permission = permissionWarning ? "limited" : "ok";
@@ -1984,6 +2080,7 @@ export function setup(ctx: SpindleFrontendContext) {
         locationMemory: currentLocationMemory,
         almanac: currentAlmanac,
         customTrack: currentCustomTrack,
+        customTracks: currentCustomTracks,
         soundProfile: lastSoundProfile,
         efficiencyMode: efficiencyModeActive,
       },
@@ -2040,15 +2137,22 @@ export function setup(ctx: SpindleFrontendContext) {
   };
   const onPointerMove = (event: PointerEvent) => {
     if (event.pointerType === "touch") return;
-    if (currentPrefs.parallaxEnabled === false || getReducedMotion() || currentPrefs.pauseEffects) return;
+    if (getReducedMotion() || currentPrefs.pauseEffects) return;
     const now = performance.now();
     if (now - lastPointerPushMs < 32) return;
     lastPointerPushMs = now;
     const w = Math.max(1, window.innerWidth);
     const h = Math.max(1, window.innerHeight);
+    if (currentPrefs.interactiveFxEnabled !== false) {
+      setAtmospherePointer(event.clientX / w, event.clientY / h, true);
+    }
+    if (currentPrefs.parallaxEnabled === false) return;
     pointerNormX = clamp((event.clientX / w - 0.5) * 2, -1, 1);
     pointerNormY = clamp((event.clientY / h - 0.5) * 2, -1, 1);
     pushParallax();
+  };
+  const onPointerLeave = () => {
+    setAtmospherePointer(0.5, 0.5, false);
   };
   const onScrollParallax = (event: Event) => {
     if (currentPrefs.parallaxEnabled === false || getReducedMotion() || currentPrefs.pauseEffects) return;
@@ -2070,7 +2174,14 @@ export function setup(ctx: SpindleFrontendContext) {
     });
   };
   window.addEventListener("pointermove", onPointerMove, { passive: true });
+  window.addEventListener("pointerleave", onPointerLeave, { passive: true });
   document.addEventListener("scroll", onScrollParallax, { passive: true, capture: true });
+  setAtmosphereFireworkListener((panX, dist, style) => {
+    soundscape.triggerFireworkAudio(panX, dist, style);
+  });
+  setAtmosphereBolideListener((panX) => {
+    soundscape.triggerBolideAudio(panX);
+  });
 
   // Automatic TTS & media playback ducking: smoothly lowers soundscape while speech plays
   let activeSpeechCount = 0;
@@ -2114,7 +2225,11 @@ export function setup(ctx: SpindleFrontendContext) {
     }
     pendingScrollTarget = null;
     window.removeEventListener("pointermove", onPointerMove);
+    window.removeEventListener("pointerleave", onPointerLeave);
     document.removeEventListener("scroll", onScrollParallax, true);
+    setAtmosphereFireworkListener(null);
+    setAtmosphereBolideListener(null);
+    setAtmospherePointer(0.5, 0.5, false);
     document.removeEventListener("play", onMediaPlay, true);
     document.removeEventListener("pause", onMediaStop, true);
     document.removeEventListener("ended", onMediaStop, true);
@@ -2182,22 +2297,28 @@ export function setup(ctx: SpindleFrontendContext) {
         soundscape.provideSample(message.key, message.base64);
         break;
 
-      case "custom_track_config":
+      case "custom_track_config": {
         if (message.chatId !== activeChatId && message.chatId !== null) break;
-        currentCustomTrack = message.track;
-        if (!message.track) {
-          loadedCustomTrackChatId = null;
-          soundscape.provideCustomTrackAudio(null);
+        currentCustomTracks = message.tracks ?? [message.track, null, null];
+        currentCustomTrack = currentCustomTracks[0] ?? null;
+        for (const slot of [0, 1, 2] as const) {
+          if (!currentCustomTracks[slot]) {
+            if (activeChatId) loadedCustomTrackSlots.delete(`${activeChatId}:${slot}`);
+            soundscape.provideCustomTrackAudio(null, slot);
+          }
         }
-        soundscape.setCustomTrackConfig(currentCustomTrack);
+        soundscape.setCustomTracksConfig(currentCustomTracks);
         updateScene();
         break;
+      }
 
-      case "custom_track_audio":
+      case "custom_track_audio": {
         if (message.chatId !== activeChatId && message.chatId !== null) break;
-        soundscape.provideCustomTrackAudio(message.base64);
+        const slot = message.slot ?? 0;
+        soundscape.provideCustomTrackAudio(message.base64, slot);
         updateScene();
         break;
+      }
 
       case "extraction_status":
         if (message.chatId !== activeChatId) break;
@@ -2269,9 +2390,12 @@ export function setup(ctx: SpindleFrontendContext) {
     activeChatId = chatId;
     currentState = null;
     currentCustomTrack = null;
-    loadedCustomTrackChatId = null;
-    soundscape.setCustomTrackConfig(null);
-    soundscape.provideCustomTrackAudio(null);
+    currentCustomTracks = [null, null, null];
+    loadedCustomTrackSlots.clear();
+    lastChimeChatId = null;
+    lastChimeHour = null;
+    soundscape.setCustomTracksConfig([null, null, null]);
+    for (const slot of [0, 1, 2] as const) soundscape.provideCustomTrackAudio(null, slot);
     backendWarning = null;
     queueFxRootAttach();
     activeChatRequestId += 1;
@@ -2304,14 +2428,17 @@ export function setup(ctx: SpindleFrontendContext) {
     currentLocationMemory = [];
     currentAlmanac = { entries: [], daysElapsed: 0, firstDate: null, locationsVisited: [] };
     currentCustomTrack = null;
-    loadedCustomTrackChatId = null;
+    currentCustomTracks = [null, null, null];
+    loadedCustomTrackSlots.clear();
+    lastChimeChatId = null;
+    lastChimeHour = null;
     extractionStatus = "idle";
     extractionDetail = undefined;
     migrationStatus = "idle";
     migrationDetail = undefined;
     backendWarning = null;
-    soundscape.setCustomTrackConfig(null);
-    soundscape.provideCustomTrackAudio(null);
+    soundscape.setCustomTracksConfig([null, null, null]);
+    for (const slot of [0, 1, 2] as const) soundscape.provideCustomTrackAudio(null, slot);
     settingsUI.clearError();
     updateScene();
   });

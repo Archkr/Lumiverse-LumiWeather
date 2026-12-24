@@ -1061,6 +1061,42 @@ export const WEATHER_HUD_CSS = `${STUDIO_DRAWER_CSS}
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
+.weather-hud-pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.weather-hud-pill-btn {
+  appearance: none;
+  flex: 1 1 auto;
+  min-height: 26px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(242, 246, 255, 0.78);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.weather-hud-pill-btn:hover {
+  background: rgba(255, 255, 255, 0.13);
+  color: #ffffff;
+}
+
+.weather-hud-pill-btn[data-active="true"],
+.weather-hud-pill-btn[aria-pressed="true"] {
+  background: rgba(139, 124, 246, 0.28);
+  border-color: rgba(167, 154, 255, 0.55);
+  color: #ffffff;
+}
+
 .weather-hud-chip,
 .weather-hud-preset {
   min-height: 35px;
@@ -1358,33 +1394,599 @@ export const WEATHER_HUD_CSS = `${STUDIO_DRAWER_CSS}
 }
 
 
-/* Phenomenon HUD accents for v1.8 phenomena */
+/* =========================================================================
+   Mood Palettes, Exposures & Full Phenomenon HUD Themes (with Day/Night!)
+   ========================================================================= */
+
+/* Mood Palettes (2.0) */
+.weather-hud-widget[data-palette="festival"] {
+  --weather-hud-shell-top: #261436;
+  --weather-hud-shell-mid: #4a2138;
+  --weather-hud-shell-bottom: #1b0e24;
+  --weather-hud-aura-primary: rgba(255, 186, 86, 0.36);
+  --weather-hud-aura-secondary: rgba(242, 92, 74, 0.28);
+  --weather-hud-aura-soft: rgba(255, 214, 146, 0.14);
+  --weather-hud-accent: #ffbf69;
+  --weather-hud-icon-bg: rgba(255, 186, 92, 0.18);
+  --weather-hud-icon-color: #ffebc2;
+  --weather-hud-line: rgba(255, 192, 112, 0.26);
+}
+.weather-hud-widget[data-palette="festival"][data-time-phase="day"],
+.weather-hud-widget[data-palette="festival"][data-time-phase="dawn"] {
+  --weather-hud-shell-top: #374878;
+  --weather-hud-shell-mid: #6b4e6e;
+  --weather-hud-shell-bottom: #2b2944;
+  --weather-hud-aura-primary: rgba(255, 212, 128, 0.4);
+  --weather-hud-aura-secondary: rgba(245, 128, 96, 0.28);
+  --weather-hud-accent: #ffd082;
+  --weather-hud-icon-bg: rgba(255, 210, 128, 0.2);
+  --weather-hud-icon-color: #fff3d4;
+}
+
+.weather-hud-widget[data-palette="neon"] {
+  --weather-hud-shell-top: #110b2e;
+  --weather-hud-shell-mid: #24134a;
+  --weather-hud-shell-bottom: #09081b;
+  --weather-hud-aura-primary: rgba(255, 56, 196, 0.36);
+  --weather-hud-aura-secondary: rgba(34, 224, 255, 0.3);
+  --weather-hud-aura-soft: rgba(186, 116, 255, 0.14);
+  --weather-hud-accent: #ff6bd6;
+  --weather-hud-icon-bg: rgba(255, 78, 206, 0.18);
+  --weather-hud-icon-color: #8cf3ff;
+  --weather-hud-line: rgba(96, 228, 255, 0.26);
+}
+.weather-hud-widget[data-palette="neon"][data-time-phase="day"] {
+  --weather-hud-shell-top: #223b66;
+  --weather-hud-shell-mid: #3a4f7c;
+  --weather-hud-shell-bottom: #182746;
+  --weather-hud-aura-primary: rgba(114, 232, 255, 0.32);
+  --weather-hud-aura-secondary: rgba(232, 134, 238, 0.22);
+  --weather-hud-accent: #7ce8ff;
+  --weather-hud-icon-color: #e4faff;
+}
+
+.weather-hud-widget[data-palette="golden-hour"] {
+  --weather-hud-shell-top: #323b62;
+  --weather-hud-shell-mid: #734c48;
+  --weather-hud-shell-bottom: #261a24;
+  --weather-hud-aura-primary: rgba(255, 204, 108, 0.42);
+  --weather-hud-aura-secondary: rgba(246, 138, 72, 0.3);
+  --weather-hud-accent: #ffca6e;
+  --weather-hud-icon-bg: rgba(255, 204, 112, 0.2);
+  --weather-hud-icon-color: #fff0c6;
+  --weather-hud-line: rgba(255, 204, 128, 0.26);
+}
+
+.weather-hud-widget[data-palette="twilight"] {
+  --weather-hud-shell-top: #141842;
+  --weather-hud-shell-mid: #342663;
+  --weather-hud-shell-bottom: #10102b;
+  --weather-hud-aura-primary: rgba(188, 138, 255, 0.34);
+  --weather-hud-aura-secondary: rgba(222, 112, 166, 0.26);
+  --weather-hud-accent: #c8a2ff;
+  --weather-hud-icon-bg: rgba(188, 144, 255, 0.17);
+  --weather-hud-icon-color: #efe2ff;
+  --weather-hud-line: rgba(196, 156, 255, 0.24);
+}
+
+.weather-hud-widget[data-palette="ethereal"] {
+  --weather-hud-shell-top: #11243a;
+  --weather-hud-shell-mid: #24385a;
+  --weather-hud-shell-bottom: #0d1629;
+  --weather-hud-aura-primary: rgba(98, 240, 224, 0.34);
+  --weather-hud-aura-secondary: rgba(176, 142, 255, 0.28);
+  --weather-hud-accent: #7bf2e3;
+  --weather-hud-icon-bg: rgba(110, 242, 226, 0.17);
+  --weather-hud-icon-color: #dcfffb;
+  --weather-hud-line: rgba(122, 242, 228, 0.24);
+}
+
+.weather-hud-widget[data-palette="noir"] {
+  --weather-hud-shell-top: #13171e;
+  --weather-hud-shell-mid: #232a35;
+  --weather-hud-shell-bottom: #0b0e13;
+  --weather-hud-aura-primary: rgba(198, 210, 226, 0.22);
+  --weather-hud-aura-secondary: rgba(124, 138, 158, 0.18);
+  --weather-hud-accent: #cfd8e6;
+  --weather-hud-icon-bg: rgba(212, 222, 236, 0.14);
+  --weather-hud-icon-color: #f0f4fa;
+  --weather-hud-line: rgba(204, 216, 232, 0.2);
+}
+
+/* Spatial Exposure Themes (with Diurnal Variations) */
+.weather-hud-widget[data-exposure="underwater"] {
+  --weather-hud-shell-top: #08334c;
+  --weather-hud-shell-mid: #0d526e;
+  --weather-hud-shell-bottom: #062135;
+  --weather-hud-aura-primary: rgba(88, 234, 246, 0.36);
+  --weather-hud-aura-secondary: rgba(34, 178, 212, 0.3);
+  --weather-hud-accent: #67e8f9;
+  --weather-hud-icon-bg: rgba(94, 234, 246, 0.18);
+  --weather-hud-icon-color: #d8fbff;
+  --weather-hud-line: rgba(103, 232, 249, 0.26);
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(ellipse 38% 18% at 24% 12%, rgba(120, 244, 255, 0.22), transparent 72%),
+    radial-gradient(circle 4px at 78% 72%, rgba(186, 250, 255, 0.42) 0 55%, transparent 100%),
+    radial-gradient(circle 3px at 66% 36%, rgba(186, 250, 255, 0.34) 0 55%, transparent 100%);
+}
+.weather-hud-widget[data-exposure="underwater"][data-time-phase="night"] {
+  --weather-hud-shell-top: #041226;
+  --weather-hud-shell-mid: #072242;
+  --weather-hud-shell-bottom: #020b18;
+  --weather-hud-aura-primary: rgba(52, 236, 222, 0.34);
+  --weather-hud-aura-secondary: rgba(68, 128, 242, 0.28);
+  --weather-hud-accent: #45f0df;
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(circle 5px at 22% 62%, rgba(68, 248, 232, 0.42), transparent 70%),
+    radial-gradient(circle 4px at 74% 34%, rgba(92, 186, 255, 0.38), transparent 70%),
+    radial-gradient(circle 3px at 48% 82%, rgba(68, 248, 232, 0.36), transparent 70%);
+}
+
+.weather-hud-widget[data-exposure="space"] {
+  --weather-hud-shell-top: #060918;
+  --weather-hud-shell-mid: #111636;
+  --weather-hud-shell-bottom: #04050e;
+  --weather-hud-aura-primary: rgba(154, 174, 255, 0.34);
+  --weather-hud-aura-secondary: rgba(196, 98, 236, 0.26);
+  --weather-hud-accent: #a5b4fc;
+  --weather-hud-icon-bg: rgba(154, 174, 255, 0.16);
+  --weather-hud-icon-color: #e0e7ff;
+  --weather-hud-line: rgba(165, 180, 252, 0.24);
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(circle 1.5px at 18% 24%, rgba(255, 255, 255, 0.72) 0 60%, transparent 100%),
+    radial-gradient(circle 1.4px at 72% 18%, rgba(206, 224, 255, 0.65) 0 60%, transparent 100%),
+    radial-gradient(circle 1.6px at 84% 74%, rgba(255, 232, 255, 0.62) 0 60%, transparent 100%),
+    linear-gradient(128deg, transparent 20%, rgba(176, 86, 226, 0.16) 50%, rgba(56, 198, 236, 0.14) 76%, transparent 94%);
+}
+
+.weather-hud-widget[data-exposure="canopy"] {
+  --weather-hud-shell-top: #172e21;
+  --weather-hud-shell-mid: #23442e;
+  --weather-hud-shell-bottom: #102017;
+  --weather-hud-aura-primary: rgba(186, 242, 126, 0.32);
+  --weather-hud-aura-secondary: rgba(96, 196, 128, 0.26);
+  --weather-hud-accent: #86efac;
+  --weather-hud-icon-bg: rgba(134, 239, 172, 0.16);
+  --weather-hud-icon-color: #dcfce7;
+  --weather-hud-line: rgba(134, 239, 172, 0.24);
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(circle 14px at 26% 24%, rgba(255, 244, 168, 0.2), transparent 72%),
+    radial-gradient(circle 18px at 74% 38%, rgba(196, 248, 148, 0.18), transparent 74%);
+}
+.weather-hud-widget[data-exposure="canopy"][data-time-phase="night"] {
+  --weather-hud-shell-top: #0c1b18;
+  --weather-hud-shell-mid: #142a26;
+  --weather-hud-shell-bottom: #081211;
+  --weather-hud-aura-primary: rgba(148, 198, 248, 0.28);
+  --weather-hud-accent: #93c5fd;
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(circle 16px at 30% 24%, rgba(186, 218, 255, 0.18), transparent 72%),
+    radial-gradient(circle 14px at 76% 42%, rgba(148, 208, 242, 0.14), transparent 72%);
+}
+
+.weather-hud-widget[data-exposure="underground"] {
+  --weather-hud-shell-top: #191d26;
+  --weather-hud-shell-mid: #242a36;
+  --weather-hud-shell-bottom: #10131a;
+  --weather-hud-aura-primary: rgba(112, 204, 214, 0.22);
+  --weather-hud-aura-secondary: rgba(92, 118, 148, 0.2);
+  --weather-hud-accent: #93c5cd;
+}
+
+.weather-hud-widget[data-exposure="indoor"] {
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(ellipse at 50% 106%, rgba(255, 166, 78, 0.22), transparent 56%),
+    linear-gradient(125deg, rgba(255, 255, 255, 0.06) 0%, transparent 32%);
+}
+
+.weather-hud-widget[data-exposure="vehicle"][data-time-phase="night"] {
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(ellipse 22px 8px at 24% 36%, rgba(255, 198, 108, 0.26), transparent 72%),
+    radial-gradient(ellipse 26px 9px at 78% 62%, rgba(186, 224, 255, 0.22), transparent 72%),
+    linear-gradient(112deg, rgba(255, 255, 255, 0.06) 0%, transparent 35%);
+}
+
+/* Full Phenomenon HUD Themes (v1.8 upgraded + all 17 new 2.0 phenomena!) */
 .weather-hud-widget[data-phenomenon="autumn-leaves"] {
-  --weather-hud-accent: #f39a4b;
+  --weather-hud-shell-top: #38211b;
+  --weather-hud-shell-mid: #563022;
+  --weather-hud-shell-bottom: #231411;
+  --weather-hud-aura-primary: rgba(246, 154, 72, 0.38);
+  --weather-hud-aura-secondary: rgba(218, 76, 48, 0.28);
+  --weather-hud-accent: #f6a354;
+  --weather-hud-icon-bg: rgba(246, 154, 72, 0.18);
+  --weather-hud-icon-color: #ffe2bd;
+  --weather-hud-line: rgba(246, 162, 86, 0.26);
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(ellipse 7px 4px at 22% 28%, rgba(242, 114, 52, 0.42) 0 60%, transparent 100%),
+    radial-gradient(ellipse 6px 4px at 76% 64%, rgba(252, 186, 76, 0.38) 0 60%, transparent 100%),
+    radial-gradient(ellipse 6px 3.5px at 62% 22%, rgba(214, 68, 44, 0.36) 0 60%, transparent 100%);
 }
 
 .weather-hud-widget[data-phenomenon="meteor-shower"] {
+  --weather-hud-shell-top: #0b1630;
+  --weather-hud-shell-mid: #16284d;
+  --weather-hud-shell-bottom: #070e20;
+  --weather-hud-aura-primary: rgba(154, 214, 255, 0.34);
+  --weather-hud-aura-secondary: rgba(120, 148, 255, 0.24);
   --weather-hud-accent: #9dd8ff;
+  --weather-hud-icon-bg: rgba(157, 216, 255, 0.17);
+  --weather-hud-icon-color: #e4f4ff;
+  --weather-hud-line: rgba(157, 216, 255, 0.24);
+  --weather-hud-phenomenon-overlay:
+    linear-gradient(146deg, transparent 22%, rgba(214, 240, 255, 0.22) 25%, transparent 28%),
+    linear-gradient(146deg, transparent 66%, rgba(164, 216, 255, 0.18) 68%, transparent 71%),
+    radial-gradient(circle 2px at 26% 24%, rgba(255, 255, 255, 0.72), transparent 100%);
 }
 
 .weather-hud-widget[data-phenomenon="rainbow"] {
+  --weather-hud-shell-top: #1c3554;
+  --weather-hud-shell-mid: #2d4c6e;
+  --weather-hud-shell-bottom: #14243b;
+  --weather-hud-aura-primary: rgba(142, 229, 198, 0.32);
+  --weather-hud-aura-secondary: rgba(246, 178, 126, 0.26);
   --weather-hud-accent: #8ee5c6;
+  --weather-hud-icon-bg: rgba(142, 229, 198, 0.17);
+  --weather-hud-icon-color: #e2fff4;
+  --weather-hud-line: rgba(162, 232, 214, 0.25);
+  --weather-hud-phenomenon-overlay:
+    linear-gradient(125deg, transparent 18%, rgba(255, 112, 132, 0.12) 32%, rgba(255, 212, 102, 0.12) 44%, rgba(102, 232, 184, 0.14) 56%, rgba(122, 182, 255, 0.13) 68%, transparent 82%);
+}
+.weather-hud-widget[data-phenomenon="rainbow"][data-time-phase="night"] {
+  --weather-hud-shell-top: #111c30;
+  --weather-hud-shell-mid: #1d2d48;
+  --weather-hud-shell-bottom: #0b1322;
+  --weather-hud-accent: #d8e6ff;
+  --weather-hud-phenomenon-overlay:
+    linear-gradient(125deg, transparent 22%, rgba(206, 224, 255, 0.16) 48%, rgba(176, 206, 246, 0.12) 64%, transparent 82%);
 }
 
 .weather-hud-widget[data-phenomenon="eclipse"] {
+  --weather-hud-shell-top: #0b0e1e;
+  --weather-hud-shell-mid: #1c1f38;
+  --weather-hud-shell-bottom: #120d1a;
+  --weather-hud-aura-primary: rgba(255, 194, 108, 0.4);
+  --weather-hud-aura-secondary: rgba(212, 108, 72, 0.28);
   --weather-hud-accent: #ffbf69;
+  --weather-hud-icon-bg: rgba(255, 191, 105, 0.18);
+  --weather-hud-icon-color: #ffe9c4;
+  --weather-hud-line: rgba(255, 196, 116, 0.28);
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(circle 22px at 82% 24%, rgba(8, 10, 20, 0.92) 0 58%, rgba(255, 206, 132, 0.56) 66%, transparent 94%);
 }
 
 .weather-hud-widget[data-phenomenon="blood-moon"] {
-  --weather-hud-accent: #ef5b5b;
+  --weather-hud-shell-top: #260d16;
+  --weather-hud-shell-mid: #441620;
+  --weather-hud-shell-bottom: #16080e;
+  --weather-hud-aura-primary: rgba(239, 78, 78, 0.42);
+  --weather-hud-aura-secondary: rgba(164, 34, 46, 0.32);
+  --weather-hud-accent: #f87171;
+  --weather-hud-icon-bg: rgba(239, 91, 91, 0.2);
+  --weather-hud-icon-color: #ffd6d6;
+  --weather-hud-line: rgba(248, 113, 113, 0.28);
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(circle 28px at 84% 22%, rgba(242, 68, 68, 0.36) 0 50%, transparent 82%);
 }
 
 .weather-hud-widget[data-phenomenon="heat-haze"] {
+  --weather-hud-shell-top: #422b18;
+  --weather-hud-shell-mid: #633e1f;
+  --weather-hud-shell-bottom: #2a1b10;
+  --weather-hud-aura-primary: rgba(255, 190, 96, 0.42);
+  --weather-hud-aura-secondary: rgba(242, 132, 54, 0.3);
   --weather-hud-accent: #ffb35c;
+  --weather-hud-icon-bg: rgba(255, 179, 92, 0.2);
+  --weather-hud-icon-color: #ffebd0;
+  --weather-hud-line: rgba(255, 184, 104, 0.28);
+  --weather-hud-phenomenon-overlay:
+    linear-gradient(180deg, transparent 48%, rgba(255, 188, 96, 0.22) 100%);
 }
 
 .weather-hud-widget[data-phenomenon="hail"] {
+  --weather-hud-shell-top: #1c2c40;
+  --weather-hud-shell-mid: #2c415c;
+  --weather-hud-shell-bottom: #121d2c;
+  --weather-hud-aura-primary: rgba(196, 228, 255, 0.32);
+  --weather-hud-aura-secondary: rgba(124, 174, 224, 0.26);
   --weather-hud-accent: #c4e4ff;
+  --weather-hud-icon-bg: rgba(196, 228, 255, 0.17);
+  --weather-hud-icon-color: #eef7ff;
+  --weather-hud-line: rgba(196, 228, 255, 0.25);
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(circle 2.5px at 22% 32%, rgba(226, 244, 255, 0.52) 0 60%, transparent 100%),
+    radial-gradient(circle 2.2px at 64% 68%, rgba(210, 236, 255, 0.46) 0 60%, transparent 100%),
+    radial-gradient(circle 2.4px at 82% 28%, rgba(232, 248, 255, 0.48) 0 60%, transparent 100%);
+}
+
+/* 2.0 Festivals, Districts, Natural, Dramatic, Fantasy & Sci-Fi Phenomenon Themes */
+.weather-hud-widget[data-phenomenon="fireworks"] {
+  --weather-hud-shell-top: #161030;
+  --weather-hud-shell-mid: #2b1846;
+  --weather-hud-shell-bottom: #0d0a1e;
+  --weather-hud-aura-primary: rgba(255, 206, 94, 0.42);
+  --weather-hud-aura-secondary: rgba(255, 92, 138, 0.32);
+  --weather-hud-accent: #ffd166;
+  --weather-hud-icon-bg: rgba(255, 209, 102, 0.2);
+  --weather-hud-icon-color: #fff2c4;
+  --weather-hud-line: rgba(255, 204, 112, 0.28);
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(circle 20px at 24% 26%, rgba(255, 214, 96, 0.32) 0 22%, rgba(255, 118, 86, 0.16) 52%, transparent 82%),
+    radial-gradient(circle 18px at 78% 22%, rgba(92, 234, 255, 0.28) 0 20%, rgba(196, 112, 255, 0.16) 50%, transparent 80%),
+    radial-gradient(circle 14px at 56% 74%, rgba(255, 108, 166, 0.26) 0 24%, transparent 76%);
+}
+.weather-hud-widget[data-phenomenon="fireworks"][data-time-phase="day"] {
+  --weather-hud-shell-top: #2f4d82;
+  --weather-hud-shell-mid: #4c6aa2;
+  --weather-hud-shell-bottom: #253860;
+  --weather-hud-accent: #ffe08a;
+}
+
+.weather-hud-widget[data-phenomenon="sky-lanterns"] {
+  --weather-hud-shell-top: #261634;
+  --weather-hud-shell-mid: #4a2334;
+  --weather-hud-shell-bottom: #190e22;
+  --weather-hud-aura-primary: rgba(255, 184, 82, 0.42);
+  --weather-hud-aura-secondary: rgba(244, 104, 56, 0.32);
+  --weather-hud-accent: #ffb85c;
+  --weather-hud-icon-bg: rgba(255, 184, 92, 0.2);
+  --weather-hud-icon-color: #ffedc8;
+  --weather-hud-line: rgba(255, 186, 98, 0.28);
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(ellipse 7px 10px at 20% 62%, rgba(255, 208, 112, 0.46) 0 48%, rgba(255, 134, 56, 0.22) 76%, transparent 100%),
+    radial-gradient(ellipse 6px 9px at 74% 34%, rgba(255, 198, 98, 0.42) 0 48%, rgba(255, 122, 48, 0.18) 76%, transparent 100%),
+    radial-gradient(ellipse 5px 8px at 54% 78%, rgba(255, 214, 128, 0.36) 0 48%, transparent 100%);
+}
+.weather-hud-widget[data-phenomenon="sky-lanterns"][data-time-phase="day"] {
+  --weather-hud-shell-top: #35588c;
+  --weather-hud-shell-mid: #537ab0;
+  --weather-hud-shell-bottom: #27406a;
+  --weather-hud-accent: #ffd480;
+}
+
+.weather-hud-widget[data-phenomenon="festival-lights"] {
+  --weather-hud-shell-top: #2c172e;
+  --weather-hud-shell-mid: #4e2432;
+  --weather-hud-shell-bottom: #1d0f20;
+  --weather-hud-aura-primary: rgba(255, 196, 96, 0.4);
+  --weather-hud-aura-secondary: rgba(242, 96, 86, 0.3);
+  --weather-hud-accent: #ffc76e;
+  --weather-hud-icon-bg: rgba(255, 196, 102, 0.2);
+  --weather-hud-icon-color: #fff0cc;
+  --weather-hud-line: rgba(255, 196, 112, 0.28);
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(circle 10px at 14% 12%, rgba(255, 206, 102, 0.38), transparent 72%),
+    radial-gradient(circle 10px at 38% 18%, rgba(255, 118, 88, 0.34), transparent 72%),
+    radial-gradient(circle 10px at 64% 16%, rgba(255, 224, 132, 0.36), transparent 72%),
+    radial-gradient(circle 10px at 88% 12%, rgba(255, 146, 112, 0.34), transparent 72%);
+}
+.weather-hud-widget[data-phenomenon="festival-lights"][data-time-phase="day"] {
+  --weather-hud-shell-top: #3c4c7a;
+  --weather-hud-shell-mid: #6a4d68;
+  --weather-hud-shell-bottom: #2c2a44;
+  --weather-hud-accent: #ffd486;
+}
+
+.weather-hud-widget[data-phenomenon="neon-haze"] {
+  --weather-hud-shell-top: #120a2c;
+  --weather-hud-shell-mid: #28124e;
+  --weather-hud-shell-bottom: #09071a;
+  --weather-hud-aura-primary: rgba(255, 52, 194, 0.42);
+  --weather-hud-aura-secondary: rgba(28, 228, 255, 0.36);
+  --weather-hud-accent: #ff62d4;
+  --weather-hud-icon-bg: rgba(34, 226, 255, 0.16);
+  --weather-hud-icon-color: #9cf6ff;
+  --weather-hud-line: rgba(255, 86, 208, 0.3);
+  --weather-hud-phenomenon-overlay:
+    linear-gradient(118deg, transparent 14%, rgba(28, 228, 255, 0.18) 34%, transparent 46%),
+    linear-gradient(242deg, transparent 18%, rgba(255, 52, 194, 0.2) 38%, transparent 52%),
+    linear-gradient(180deg, transparent 68%, rgba(255, 62, 192, 0.22) 100%);
+}
+
+.weather-hud-widget[data-phenomenon="confetti"] {
+  --weather-hud-shell-top: #2a204a;
+  --weather-hud-shell-mid: #402c68;
+  --weather-hud-shell-bottom: #1b1534;
+  --weather-hud-aura-primary: rgba(244, 114, 232, 0.36);
+  --weather-hud-aura-secondary: rgba(56, 214, 248, 0.3);
+  --weather-hud-accent: #f48ce8;
+  --weather-hud-icon-bg: rgba(244, 140, 232, 0.18);
+  --weather-hud-icon-color: #ffe8fc;
+  --weather-hud-line: rgba(244, 152, 236, 0.26);
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(ellipse 5px 3px at 18% 28%, rgba(255, 92, 142, 0.56) 0 60%, transparent 100%),
+    radial-gradient(ellipse 5px 3px at 42% 64%, rgba(255, 216, 72, 0.54) 0 60%, transparent 100%),
+    radial-gradient(ellipse 5px 3px at 72% 24%, rgba(62, 226, 255, 0.54) 0 60%, transparent 100%),
+    radial-gradient(ellipse 5px 3px at 84% 72%, rgba(112, 246, 152, 0.5) 0 60%, transparent 100%);
+}
+
+.weather-hud-widget[data-phenomenon="god-rays"] {
+  --weather-hud-shell-top: #2f4368;
+  --weather-hud-shell-mid: #536076;
+  --weather-hud-shell-bottom: #222b3e;
+  --weather-hud-aura-primary: rgba(255, 226, 134, 0.42);
+  --weather-hud-aura-secondary: rgba(255, 198, 108, 0.28);
+  --weather-hud-accent: #ffe082;
+  --weather-hud-icon-bg: rgba(255, 224, 130, 0.2);
+  --weather-hud-icon-color: #fff6d4;
+  --weather-hud-line: rgba(255, 224, 142, 0.28);
+  --weather-hud-phenomenon-overlay:
+    linear-gradient(128deg, rgba(255, 236, 162, 0.24) 0%, transparent 32%, rgba(255, 228, 148, 0.18) 46%, transparent 72%);
+}
+.weather-hud-widget[data-phenomenon="god-rays"][data-time-phase="night"] {
+  --weather-hud-shell-top: #101c34;
+  --weather-hud-shell-mid: #1c2e4f;
+  --weather-hud-shell-bottom: #0a1224;
+  --weather-hud-accent: #c8e0ff;
+  --weather-hud-phenomenon-overlay:
+    linear-gradient(128deg, rgba(196, 224, 255, 0.22) 0%, transparent 34%, rgba(164, 204, 255, 0.16) 50%, transparent 74%);
+}
+
+.weather-hud-widget[data-phenomenon="pollen"] {
+  --weather-hud-shell-top: #37432a;
+  --weather-hud-shell-mid: #525934;
+  --weather-hud-shell-bottom: #232a1c;
+  --weather-hud-aura-primary: rgba(252, 224, 102, 0.38);
+  --weather-hud-aura-secondary: rgba(186, 222, 106, 0.26);
+  --weather-hud-accent: #fde068;
+  --weather-hud-icon-bg: rgba(253, 224, 104, 0.18);
+  --weather-hud-icon-color: #fff8ce;
+  --weather-hud-line: rgba(250, 224, 118, 0.26);
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(circle 6px at 24% 34%, rgba(255, 234, 132, 0.4), transparent 72%),
+    radial-gradient(circle 5px at 72% 62%, rgba(255, 226, 112, 0.36), transparent 72%),
+    radial-gradient(circle 4px at 58% 22%, rgba(255, 242, 158, 0.34), transparent 72%);
+}
+
+.weather-hud-widget[data-phenomenon="diamond-dust"] {
+  --weather-hud-shell-top: #1c3554;
+  --weather-hud-shell-mid: #2f547a;
+  --weather-hud-shell-bottom: #122238;
+  --weather-hud-aura-primary: rgba(186, 238, 255, 0.42);
+  --weather-hud-aura-secondary: rgba(146, 204, 255, 0.32);
+  --weather-hud-accent: #a8e4ff;
+  --weather-hud-icon-bg: rgba(168, 228, 255, 0.2);
+  --weather-hud-icon-color: #f0fbff;
+  --weather-hud-line: rgba(186, 234, 255, 0.3);
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(circle 3px at 22% 28%, rgba(255, 255, 255, 0.85) 0 40%, rgba(168, 232, 255, 0.35) 70%, transparent 100%),
+    radial-gradient(circle 3px at 76% 42%, rgba(255, 255, 255, 0.82) 0 40%, rgba(214, 196, 255, 0.34) 70%, transparent 100%),
+    radial-gradient(circle 2.5px at 54% 76%, rgba(255, 255, 255, 0.78) 0 40%, rgba(168, 242, 255, 0.32) 70%, transparent 100%);
+}
+
+.weather-hud-widget[data-phenomenon="leaf-canopy"] {
+  --weather-hud-shell-top: #1a3322;
+  --weather-hud-shell-mid: #294c31;
+  --weather-hud-shell-bottom: #112217;
+  --weather-hud-aura-primary: rgba(154, 236, 134, 0.36);
+  --weather-hud-aura-secondary: rgba(246, 224, 118, 0.26);
+  --weather-hud-accent: #86efac;
+  --weather-hud-icon-bg: rgba(134, 239, 172, 0.18);
+  --weather-hud-icon-color: #e2fce9;
+  --weather-hud-line: rgba(146, 238, 168, 0.25);
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(circle 16px at 24% 24%, rgba(255, 242, 162, 0.24), transparent 72%),
+    radial-gradient(circle 18px at 78% 58%, rgba(142, 238, 152, 0.2), transparent 74%);
+}
+
+.weather-hud-widget[data-phenomenon="monsoon"] {
+  --weather-hud-shell-top: #0f2030;
+  --weather-hud-shell-mid: #1a354a;
+  --weather-hud-shell-bottom: #09131e;
+  --weather-hud-aura-primary: rgba(88, 188, 236, 0.34);
+  --weather-hud-aura-secondary: rgba(56, 136, 186, 0.28);
+  --weather-hud-accent: #67c8f8;
+  --weather-hud-icon-bg: rgba(103, 200, 248, 0.18);
+  --weather-hud-icon-color: #dbf4ff;
+  --weather-hud-line: rgba(108, 198, 242, 0.26);
+  --weather-hud-phenomenon-overlay:
+    repeating-linear-gradient(-24deg, transparent 0 10px, rgba(162, 222, 255, 0.08) 10px 12px, transparent 12px 24px);
+}
+
+.weather-hud-widget[data-phenomenon="wildfire-haze"] {
+  --weather-hud-shell-top: #331d15;
+  --weather-hud-shell-mid: #562c1a;
+  --weather-hud-shell-bottom: #1f100c;
+  --weather-hud-aura-primary: rgba(246, 124, 52, 0.42);
+  --weather-hud-aura-secondary: rgba(214, 72, 28, 0.34);
+  --weather-hud-accent: #fb923c;
+  --weather-hud-icon-bg: rgba(251, 146, 60, 0.2);
+  --weather-hud-icon-color: #ffdfc2;
+  --weather-hud-line: rgba(248, 138, 68, 0.28);
+  --weather-hud-phenomenon-overlay:
+    linear-gradient(180deg, rgba(142, 76, 38, 0.16) 0%, transparent 45%, rgba(255, 96, 32, 0.3) 100%);
+}
+
+.weather-hud-widget[data-phenomenon="whirlwind"] {
+  --weather-hud-shell-top: #332920;
+  --weather-hud-shell-mid: #4d3c2d;
+  --weather-hud-shell-bottom: #211a14;
+  --weather-hud-aura-primary: rgba(232, 184, 122, 0.34);
+  --weather-hud-aura-secondary: rgba(182, 136, 86, 0.26);
+  --weather-hud-accent: #eab87c;
+  --weather-hud-icon-bg: rgba(234, 184, 124, 0.18);
+  --weather-hud-icon-color: #ffecd2;
+  --weather-hud-line: rgba(234, 186, 128, 0.25);
+  --weather-hud-phenomenon-overlay:
+    repeating-radial-gradient(ellipse at 50% 54%, transparent 0 18px, rgba(238, 194, 136, 0.08) 18px 21px, transparent 21px 40px);
+}
+
+.weather-hud-widget[data-phenomenon="will-o-wisps"] {
+  --weather-hud-shell-top: #101e2e;
+  --weather-hud-shell-mid: #1b2c44;
+  --weather-hud-shell-bottom: #09121e;
+  --weather-hud-aura-primary: rgba(52, 240, 220, 0.38);
+  --weather-hud-aura-secondary: rgba(158, 114, 255, 0.32);
+  --weather-hud-accent: #4ef2e0;
+  --weather-hud-icon-bg: rgba(78, 242, 224, 0.17);
+  --weather-hud-icon-color: #d6fff9;
+  --weather-hud-line: rgba(94, 238, 226, 0.26);
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(circle 12px at 22% 38%, rgba(62, 248, 228, 0.36), transparent 72%),
+    radial-gradient(circle 14px at 78% 66%, rgba(168, 118, 255, 0.34), transparent 74%),
+    radial-gradient(circle 9px at 64% 20%, rgba(82, 244, 236, 0.28), transparent 72%);
+}
+
+.weather-hud-widget[data-phenomenon="arcane-aether"] {
+  --weather-hud-shell-top: #1a1236;
+  --weather-hud-shell-mid: #2f1f5c;
+  --weather-hud-shell-bottom: #100b24;
+  --weather-hud-aura-primary: rgba(182, 118, 255, 0.4);
+  --weather-hud-aura-secondary: rgba(78, 232, 255, 0.32);
+  --weather-hud-accent: #c492ff;
+  --weather-hud-icon-bg: rgba(186, 128, 255, 0.19);
+  --weather-hud-icon-color: #f0e4ff;
+  --weather-hud-line: rgba(188, 140, 255, 0.28);
+  --weather-hud-phenomenon-overlay:
+    linear-gradient(135deg, transparent 22%, rgba(92, 234, 255, 0.16) 46%, rgba(192, 122, 255, 0.18) 64%, transparent 86%),
+    radial-gradient(circle 8px at 28% 72%, rgba(122, 242, 255, 0.36), transparent 72%),
+    radial-gradient(circle 9px at 76% 28%, rgba(202, 138, 255, 0.36), transparent 72%);
+}
+
+.weather-hud-widget[data-phenomenon="spores"] {
+  --weather-hud-shell-top: #0f2628;
+  --weather-hud-shell-mid: #1a3e3c;
+  --weather-hud-shell-bottom: #09181a;
+  --weather-hud-aura-primary: rgba(74, 242, 186, 0.36);
+  --weather-hud-aura-secondary: rgba(56, 198, 214, 0.28);
+  --weather-hud-accent: #5ef2c0;
+  --weather-hud-icon-bg: rgba(94, 242, 192, 0.17);
+  --weather-hud-icon-color: #d8ffef;
+  --weather-hud-line: rgba(96, 240, 194, 0.25);
+  --weather-hud-phenomenon-overlay:
+    radial-gradient(circle 8px at 18% 66%, rgba(96, 248, 196, 0.36), transparent 72%),
+    radial-gradient(circle 10px at 74% 34%, rgba(68, 232, 212, 0.34), transparent 74%),
+    radial-gradient(circle 6px at 48% 22%, rgba(142, 255, 206, 0.32), transparent 72%);
+}
+
+.weather-hud-widget[data-phenomenon="cosmic-nebula"] {
+  --weather-hud-shell-top: #0d0a24;
+  --weather-hud-shell-mid: #231444;
+  --weather-hud-shell-bottom: #060514;
+  --weather-hud-aura-primary: rgba(214, 96, 242, 0.4);
+  --weather-hud-aura-secondary: rgba(54, 212, 242, 0.34);
+  --weather-hud-accent: #d896ff;
+  --weather-hud-icon-bg: rgba(210, 128, 255, 0.18);
+  --weather-hud-icon-color: #f4e6ff;
+  --weather-hud-line: rgba(204, 134, 255, 0.28);
+  --weather-hud-phenomenon-overlay:
+    linear-gradient(128deg, transparent 10%, rgba(214, 86, 226, 0.22) 42%, rgba(48, 212, 242, 0.18) 68%, transparent 92%),
+    radial-gradient(circle 1.5px at 20% 24%, rgba(255, 255, 255, 0.78), transparent 100%),
+    radial-gradient(circle 1.5px at 80% 72%, rgba(226, 244, 255, 0.72), transparent 100%);
+}
+
+.weather-hud-widget[data-phenomenon="acid-rain"] {
+  --weather-hud-shell-top: #0d2220;
+  --weather-hud-shell-mid: #163932;
+  --weather-hud-shell-bottom: #081514;
+  --weather-hud-aura-primary: rgba(58, 246, 174, 0.38);
+  --weather-hud-aura-secondary: rgba(34, 214, 228, 0.28);
+  --weather-hud-accent: #42f5b3;
+  --weather-hud-icon-bg: rgba(66, 245, 179, 0.17);
+  --weather-hud-icon-color: #d6fff0;
+  --weather-hud-line: rgba(74, 242, 184, 0.28);
+  --weather-hud-phenomenon-overlay:
+    repeating-linear-gradient(-18deg, transparent 0 12px, rgba(66, 245, 179, 0.1) 12px 14px, transparent 14px 28px);
 }
 
 `;

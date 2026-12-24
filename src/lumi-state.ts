@@ -1,5 +1,6 @@
 import { serializeForecast } from "./forecast-utils";
-import { formatSolarHour, resolveLunarPhase, resolveSolarArc } from "./time-utils";
+import { getActivePhenomena } from "./shared";
+import { formatSolarHour, resolveDiurnalState, resolveLunarPhase, resolveSolarArc } from "./time-utils";
 import type { WeatherState, WeatherWorldConfig } from "./types";
 import { buildWeatherVisualTags } from "./visual-tags";
 import { DEFAULT_WORLD_CONFIG, formatWorldDate } from "./world-config";
@@ -181,6 +182,9 @@ export function makeWeatherLumiStateSnapshot(
         season: state.season,
         exposure: state.exposure ?? "outdoor",
         phenomenon: state.phenomenon ?? "none",
+        phenomena: getActivePhenomena(state).join(", ") || "none",
+        biome: state.biome ?? "auto",
+        diurnalPhase: resolveDiurnalState(state.palette, state.date, state.time, worldConfig.latitude).phase,
         lunarPhase: lunar.phase,
         moonIllumination: lunar.illumination,
         visualTags: buildWeatherVisualTags(state),

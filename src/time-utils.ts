@@ -449,6 +449,160 @@ export function lunarPhaseFromFraction(cycleFraction: number): LunarPhaseName {
   return "waning-crescent";
 }
 
+export interface DiurnalState {
+  phase: SolarPhase;
+  /** 0 at deep night, 1 at full midday daylight. */
+  daylight: number;
+  /** 0 away from twilight, 1 at peak dawn/dusk golden-hour transition. */
+  twilight: number;
+  /** 0 at midday, 1 at deep night. */
+  night: number;
+  /** Decimal hour [0..24). */
+  hour: number;
+  /** True during quiet post-midnight hours (00:00-04:59). */
+  isLateNight: boolean;
+}
+
+const PHASE_DEFAULT_HOURS: Record<SolarPhase, number> = {
+  dawn: 6.25,
+  day: 13.0,
+  dusk: 19.25,
+  night: 22.5,
+};
+
+/**
+ * Resolves a continuous diurnal state (`phase`, `daylight`, `twilight`, `night`,
+ * `hour`, `isLateNight`) from a scene's palette, story date/time, and latitude.
+ * Explicit time-phase palettes (`dawn`, `day`, `dusk`, `night`) anchor the phase
+ * while mood/weather palettes (`festival`, `neon`, `storm`, `mist`, `snow`, etc.)
+ * track the story clock smoothly across the full 24-hour cycle.
+ */
+export function resolveDiurnalState(
+  palette: WeatherPalette,
+  dateValue: string,
+  timeValue: string,
+  latitude = DEFAULT_LATITUDE,
+): DiurnalState {
+  const arc = resolveSolarArc(dateValue, timeValue, latitude);
+  const parsedTs = parseStoryDateTime(dateValue, timeValue);
+  let hourDecimal: number;
+  if (parsedTs !== null) {
+    const d = new Date(parsedTs);
+    hourDecimal = d.getUTCHours() + d.getUTCMinutes() / 60 + d.getUTCSeconds() / 3600;
+  } else {
+    const coarseHour = parseHourFromTimeString(timeValue);
+    hourDecimal = coarseHour !== null ? coarseHour + 0.25 : PHASE_DEFAULT_HOURS[isTimePhasePalette(palette) ? (palette as SolarPhase) : "day"];
+  }
+
+  let phase: SolarPhase;
+  if (isTimePhasePalette(palette)) {
+    phase = palette as SolarPhase;
+  } else if (palette === "golden-hour") {
+    phase = hourDecimal < 12 ? "dawn" : "dusk";
+  } else if (palette === "twilight") {
+    phase = hourDecimal < 12 ? "dawn" : "dusk";
+  } else if (parsedTs !== null) {
+    phase = arc.phase;
+  } else {
+    phase = phaseFromHour(parseHourFromTimeString(timeValue));
+  }
+
+  // Compute smooth daylight/twilight/night weights anchored to the resolved phase & clock.
+  let daylight = 0;
+  let twilight = 0;
+  let night = 0;
+
+  if (isTimePhasePalette(palette)) {
+    if (phase === "day") {
+      daylight = 1;
+      twilight = 0;
+      night = 0;
+    } else if (phase === "night") {
+      daylight = 0;
+      twilight = 0;
+      night = 1;
+    } else {
+      // dawn or dusk
+      daylight = 0.42;
+      twilight = 1;
+      night = 0.35;
+    }
+  } else if (arc.polar === "day") {
+    daylight = 0.92;
+    twilight = 0.22;
+    night = 0;
+  } else if (arc.polar === "night") {
+    daylight = 0;
+    twilight = 0.1;
+    night = 1;
+  } else {
+    const sunrise = arc.sunriseHour ?? 6;
+    const sunset = arc.sunsetHour ?? 18;
+    const smooth = (edge0: number, edge1: number, x: number): number => {
+      const t = Math.min(1, Math.max(0, (x - edge0) / Math.max(1e-4, edge1 - edge0)));
+      return t * t * (3 - 2 * t);
+    };
+    const riseBlend = smooth(sunrise - 1.1, sunrise + 1.2, hourDecimal);
+    const setBlend = 1 - smooth(sunset - 1.2, sunset + 1.1, hourDecimal);
+    daylight = Number(Math.min(1, Math.max(0, riseBlend * setBlend)).toFixed(3));
+    const dawnGlow = Math.exp(-Math.pow((hourDecimal - sunrise) / 1.15, 2));
+    const duskGlow = Math.exp(-Math.pow((hourDecimal - sunset) / 1.15, 2));
+    twilight = Number(Math.min(1, Math.max(dawnGlow, duskGlow)).toFixed(3));
+    night = Number(Math.min(1, Math.max(0, 1 - daylight - twilight * 0.42)).toFixed(3));
+
+    if (palette === "golden-hour" || palette === "twilight") {
+      twilight = Math.max(twilight, 0.88);
+      daylight = palette === "golden-hour" ? Math.max(daylight, 0.55) : Math.min(daylight, 0.35);
+      night = palette === "twilight" ? Math.max(night, 0.45) : Math.min(night, 0.25);
+    }
+  }
+
+  const isLateNight = (hourDecimal >= 0 && hourDecimal < 5) && phase === "night";
+
+  return {
+    phase,
+    daylight,
+    twilight,
+    night,
+    hour: Number(hourDecimal.toFixed(2)),
+    isLateNight,
+  };
+}
+
+/**
+ * Picks a natural representative clock string for a requested diurnal phase,
+ * respecting the story date and latitude's sunrise/sunset curve.
+ */
+export function timeForDiurnalPhase(
+  phase: SolarPhase,
+  dateValue: string,
+  latitude = DEFAULT_LATITUDE,
+): string {
+  const arc = resolveSolarArc(dateValue, "12:00 PM", latitude);
+  let targetHour: number;
+  switch (phase) {
+    case "dawn":
+      targetHour = arc.sunriseHour !== null ? arc.sunriseHour + 0.15 : 6.25;
+      break;
+    case "day":
+      targetHour = 13.5;
+      break;
+    case "dusk":
+      targetHour = arc.sunsetHour !== null ? arc.sunsetHour - 0.15 : 19.25;
+      break;
+    case "night":
+    default:
+      targetHour = arc.sunsetHour !== null ? Math.min(23.25, Math.max(21.25, arc.sunsetHour + 2.5)) : 22.25;
+      break;
+  }
+  const totalMinutes = ((Math.round(targetHour * 60) % 1440) + 1440) % 1440;
+  const h24 = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  const suffix = h24 >= 12 ? "PM" : "AM";
+  const h12 = h24 % 12 || 12;
+  return `${h12}:${pad2(mins)} ${suffix}`;
+}
+
 /**
  * Resolves the astronomical lunar phase and disc illumination for a story date.
  * Supports custom fantasy lunar periods and phase offsets for secondary moons.

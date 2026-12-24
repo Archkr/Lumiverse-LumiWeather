@@ -1,12 +1,14 @@
 import {
+  SOUNDSCAPE_BIOME_OVERRIDES,
   WEATHER_CONDITIONS,
   WEATHER_EXPOSURES,
   WEATHER_PALETTES,
   WEATHER_PHENOMENA,
   WEATHER_SEASONS,
+  getActivePhenomena,
 } from "./shared";
 import { formatForecastEntry } from "./forecast-utils";
-import { formatSolarHour, resolveLunarPhase, resolveSolarArc } from "./time-utils";
+import { resolveDiurnalState, resolveLunarPhase, resolveSolarArc } from "./time-utils";
 import type { WeatherState, WeatherWorldConfig } from "./types";
 import { DEFAULT_WORLD_CONFIG, formatWorldDate, normalizeLocationKey } from "./world-config";
 
@@ -34,7 +36,10 @@ export function buildSensoryCues(
 
   const cues: string[] = [];
   const exposure = current.exposure ?? "outdoor";
-  const phenomenon = current.phenomenon ?? "none";
+  const activePhenomena = getActivePhenomena(current);
+  const prevPhenomena = previous ? getActivePhenomena(previous) : [];
+  const diurnal = resolveDiurnalState(current.palette, current.date, current.time, worldConfig.latitude);
+  const isNight = diurnal.phase === "night" || diurnal.night >= 0.55;
 
   // 1. Transition diff when something notable shifted since the prior turn
   if (previous) {
@@ -54,11 +59,11 @@ export function buildSensoryCues(
     if ((previous.exposure ?? "outdoor") !== exposure) {
       shifts.push(`moved from ${previous.exposure ?? "outdoor"} to ${exposure}`);
     }
-    if ((previous.phenomenon ?? "none") !== phenomenon) {
+    if (prevPhenomena.join(",") !== activePhenomena.join(",")) {
       shifts.push(
-        phenomenon === "none"
-          ? `${previous.phenomenon} subsided`
-          : `${phenomenon} began`,
+        activePhenomena.length === 0
+          ? `${prevPhenomena.join(", ")} subsided`
+          : `${activePhenomena.join(", ")} began`,
       );
     }
     if (previous.palette !== current.palette && previous.condition === current.condition) {
@@ -69,19 +74,39 @@ export function buildSensoryCues(
     }
   }
 
-  // 2. Concise atmospheric cues grounded in exposure, condition, moon, and phenomenon
+  // 2. Concise atmospheric cues grounded in exposure, condition, diurnal phase, moon, and stacked phenomena
   const sensory: string[] = [];
   if (exposure === "underwater") {
-    sensory.push("submerged beneath shimmering water with muted acoustics and drifting currents");
+    sensory.push(
+      isNight
+        ? "submerged in dark abyssal water lit by drifting bioluminescent plankton and muted currents"
+        : "submerged beneath shimmering sunlit water with muted acoustics and drifting currents",
+    );
+  } else if (exposure === "space") {
+    sensory.push("inside a starship viewport gazing out at deep starlight over a calm hull hum");
+  } else if (exposure === "canopy") {
+    sensory.push(
+      isNight
+        ? "beneath a leafy overhead canopy with silver moonbeams filtering through the branches"
+        : "beneath a lush overhead canopy with dappled sunlight swaying through the leaves",
+    );
   } else if (exposure === "underground") {
     sensory.push("sheltered underground where surface sky and precipitation are unseen");
   } else if (exposure === "vehicle") {
     if (current.condition === "rain" || current.condition === "storm") {
-      sensory.push("rain streaks horizontally across the moving cabin windows");
+      sensory.push(
+        isNight
+          ? "rain and passing streetlamp bokeh streak horizontally across the moving cabin windows"
+          : "rain streaks horizontally across the moving cabin windows",
+      );
     } else if (current.condition === "snow") {
       sensory.push("snow sweeps past the moving cabin glass");
     } else {
-      sensory.push("passing landscape visible through the cabin windows");
+      sensory.push(
+        isNight
+          ? "nighttime lights streak past the moving cabin windows"
+          : "passing landscape visible through the cabin windows",
+      );
     }
   } else if (exposure === "indoor") {
     if (current.condition === "rain" || current.condition === "storm") {
@@ -101,26 +126,46 @@ export function buildSensoryCues(
     }
   }
 
-  if (phenomenon === "autumn-leaves") sensory.push("crimson and amber leaves tumble on the breeze");
-  else if (phenomenon === "blossoms") sensory.push("blossom petals drift through the air");
-  else if (phenomenon === "aurora") sensory.push("luminous aurora ribbons shimmer overhead");
-  else if (phenomenon === "meteor-shower") sensory.push("occasional shooting stars streak across the night sky");
-  else if (phenomenon === "rainbow") sensory.push("a rainbow arches faintly through the clearing mist");
-  else if (phenomenon === "eclipse") sensory.push("eerie eclipse twilight dims the sky beneath a glowing solar corona");
-  else if (phenomenon === "blood-moon") sensory.push("a crimson blood moon casts an eerie scarlet glow");
-  else if (phenomenon === "heat-haze") sensory.push("radiant heat shimmers across the horizon");
-  else if (phenomenon === "hail") sensory.push("icy hail pellets clatter sharply against surfaces");
-  else if (phenomenon === "embers") sensory.push("glowing embers rise through the air");
-  else if (phenomenon === "ashfall") sensory.push("pale volcanic ash drifts down through hazy air");
-  else if (phenomenon === "fireflies") sensory.push("softly glowing fireflies weave through the air");
-  else if (phenomenon === "sandstorm") sensory.push("blowing grit and ochre dust choke visibility");
+  for (const phen of activePhenomena) {
+    if (phen === "autumn-leaves") sensory.push("crimson and amber leaves tumble on the breeze");
+    else if (phen === "blossoms") sensory.push("blossom petals drift through the air");
+    else if (phen === "aurora") sensory.push("luminous aurora ribbons shimmer overhead");
+    else if (phen === "meteor-shower") sensory.push("occasional shooting stars streak across the sky");
+    else if (phen === "rainbow") sensory.push(isNight ? "a pale silver moonbow arches through the night mist" : "a rainbow arches faintly through the clearing mist");
+    else if (phen === "eclipse") sensory.push("eerie eclipse twilight dims the sky beneath a glowing solar corona");
+    else if (phen === "blood-moon") sensory.push("a crimson blood moon casts an eerie scarlet glow");
+    else if (phen === "heat-haze") sensory.push("radiant heat shimmers across the horizon");
+    else if (phen === "hail") sensory.push("icy hail pellets clatter sharply against surfaces");
+    else if (phen === "embers") sensory.push("glowing embers rise through the air");
+    else if (phen === "ashfall") sensory.push("pale volcanic ash drifts down through hazy air");
+    else if (phen === "fireflies") sensory.push(isNight ? "softly glowing fireflies weave through the night air" : "sunlit golden pollen and butterflies drift lazily");
+    else if (phen === "sandstorm") sensory.push("blowing grit and ochre dust choke visibility");
+    else if (phen === "fireworks") sensory.push(isNight ? "vibrant fireworks burst overhead with rolling celebratory booms" : "daylight festival smoke shells and streamers pop overhead");
+    else if (phen === "sky-lanterns") sensory.push(isNight ? "warm candlelit paper lanterns drift upward into the night sky" : "colorful festival kites and paper balloons drift overhead");
+    else if (phen === "festival-lights") sensory.push(isNight ? "glowing festival lantern garlands warm the bustling plaza" : "colorful bunting and streamers flutter overhead");
+    else if (phen === "neon-haze") sensory.push(isNight ? "electric neon signage and sweeping spotlights glow through the night mist" : "bright signs and lively city energy hum across the district");
+    else if (phen === "confetti") sensory.push("colorful confetti and ribbons tumble through the celebratory air");
+    else if (phen === "god-rays") sensory.push(isNight ? "silver moonbeams pierce through the night mist" : "warm golden sunbeams angle through the clouds");
+    else if (phen === "pollen") sensory.push("sunlit pollen and dandelion fluff drift slowly on the breeze");
+    else if (phen === "diamond-dust") sensory.push("sparkling frozen diamond-dust crystals glint in the crisp air");
+    else if (phen === "leaf-canopy") sensory.push("dappled light shifts gently through swaying overhead foliage");
+    else if (phen === "monsoon") sensory.push("wind-whipped sheets of monsoon rain drench the scene");
+    else if (phen === "wildfire-haze") sensory.push("thick ochre wildfire smoke hangs over a smoldering horizon");
+    else if (phen === "whirlwind") sensory.push("spiraling gusts whip dust and leaves into swirling eddies");
+    else if (phen === "will-o-wisps") sensory.push("spectral teal and violet wisps drift silently through the mist");
+    else if (phen === "arcane-aether") sensory.push("luminous crystalline aether motes drift upward with arcane energy");
+    else if (phen === "spores") sensory.push(isNight ? "bioluminescent fungal spores glow softly as they drift" : "fine woodland spores float through hazy air");
+    else if (phen === "cosmic-nebula") sensory.push("vivid cosmic nebula bands stretch across a glittering starfield");
+    else if (phen === "acid-rain") sensory.push("iridescent acid drizzle patters through glowing cyberpunk haze");
+  }
 
   if (
     exposure !== "underground" &&
     exposure !== "underwater" &&
-    current.palette === "night" &&
+    exposure !== "space" &&
+    diurnal.phase === "night" &&
     (current.condition === "clear" || current.condition === "cloudy") &&
-    phenomenon !== "blood-moon"
+    !activePhenomena.includes("blood-moon")
   ) {
     const lunar = resolveLunarPhase(current.date, current.time, worldConfig.lunarCycleDays);
     if (lunar.illumination >= 0.85) {
@@ -162,7 +207,8 @@ export function summarizeWeatherState(
     `Palette: ${state.palette}`,
     `Season: ${state.season}`,
     `Exposure: ${state.exposure ?? "outdoor"}`,
-    `Phenomenon: ${state.phenomenon ?? "none"}`,
+    `Phenomenon: ${getActivePhenomena(state).join(", ") || "none"}`,
+    ...(state.biome && state.biome !== "auto" ? [`Biome: ${state.biome}`] : []),
     `Lunar phase: ${lunar.label} (${Math.round(lunar.illumination * 100)}% illuminated)`,
   ];
   if (worldConfig.secondMoonEnabled) {
@@ -202,12 +248,14 @@ export function buildTrackerMacro(): string {
     `Allowed palettes: ${WEATHER_PALETTES.join(", ")}`,
     `Allowed seasons: ${WEATHER_SEASONS.join(", ")}`,
     `Allowed exposures: ${WEATHER_EXPOSURES.join(", ")}`,
-    `Allowed phenomena: ${WEATHER_PHENOMENA.join(", ")}`,
+    `Allowed phenomena (stack up to 3, comma-separated): ${WEATHER_PHENOMENA.join(", ")}`,
+    `Allowed biomes (optional): ${SOUNDSCAPE_BIOME_OVERRIDES.filter((b) => b !== "auto").join(", ")}`,
     "Use location, date, time, condition, summary, temperature, intensity, wind, windDirection, palette, and forecast.",
     "windDirection is where the wind comes from and must be one of: none, north, northeast, east, southeast, south, southwest, west, northwest.",
     "season is optional and, when present, is one of: spring, summer, autumn, winter.",
-    "exposure is optional (outdoor, sheltered, indoor, underground, underwater, vehicle) and tracks whether the active scene is in open air, under cover/porch/canopy, inside a building looking through windows, underground, submerged underwater, or inside a moving vehicle.",
-    `phenomenon is optional (${WEATHER_PHENOMENA.join(", ")}) for special atmospheric effects.`,
+    "exposure is optional (outdoor, sheltered, canopy, indoor, underground, underwater, vehicle, space) and tracks the physical shelter/framing of the scene.",
+    `phenomenon is optional (up to 3 comma-separated values from: ${WEATHER_PHENOMENA.join(", ")}) for atmospheric, festival, nightlife, arcane, or cosmic effects.`,
+    "biome is optional to guide ambient venue/world soundscapes (e.g. festival, entertainment, market, tavern, cathedral, swamp, industrial, starship, coastal, forest, urban).",
     "Include a non-empty forecast attribute in every weather-state tag, even when the visible narrative does not discuss future weather.",
     "Project the next three story calendar days by default, with at most five future days total. Use real YYYY-MM-DD calendar dates strictly after the date in this tag, in chronological order with no duplicate days.",
     "Separate forecast entries with a pipe and format each as date: condition, temperature, summary. Include a supported condition, a temperature with an F or C suffix, and a brief summary for each day; keep the scene's temperature unit.",

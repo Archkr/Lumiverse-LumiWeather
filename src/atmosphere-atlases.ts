@@ -411,6 +411,206 @@ function evalSpriteCell(cell: number, uvX: number, uvY: number, out: BakedPixel)
       out.a = alpha;
       return;
     }
+
+    case SPRITE_CELL.LANTERN: {
+      // Paper sky-lantern silhouette with warm glowing inner flame core & subtle ribs
+      const bx = px / 0.66;
+      const by = (py + 0.04) / 0.84;
+      const taper = 1 - smoothstep(0.15, 0.95, py) * 0.34;
+      const bodyDist = Math.hypot(bx / Math.max(0.42, taper), by);
+      const body = smoothstep(1.02, 0.84, bodyDist);
+      const flameDx = px * 2.2;
+      const flameDy = (py - 0.14) * 1.9;
+      const innerCore = Math.exp(-(flameDx * flameDx + flameDy * flameDy) * 3.8);
+      const halo = Math.exp(-r2 * 3.2) * 0.42;
+      const rib = 0.88 + 0.12 * Math.cos(px * 12.0);
+      const alpha = clamp(Math.max(body * 0.94, halo), 0, 1);
+      if (alpha <= 0.004) return;
+      out.r = clamp(innerCore * 0.95 + (1 - Math.abs(px)) * 0.25 * rib, 0, 1);
+      out.g = 0.5 + clamp(innerCore * 0.72, 0, 1) * 0.5;
+      out.b = clamp(0.68 + innerCore * 0.24, 0, 0.92);
+      out.a = alpha;
+      return;
+    }
+
+    case SPRITE_CELL.CONFETTI: {
+      // Crisp tumbling rectangular ribbon / confetti square with metallic specular fold
+      const rectX = smoothstep(0.76, 0.64, Math.abs(px));
+      const rectY = smoothstep(0.46, 0.34, Math.abs(py));
+      const shape = rectX * rectY;
+      if (shape <= 0.004) return;
+      const sheen = Math.exp(-Math.pow((px + py * 0.6) * 2.8, 2)) * 0.72;
+      out.r = clamp(0.55 + px * 0.35 + sheen * 0.3, 0, 1);
+      out.g = 0.5 + sheen * 0.42;
+      out.b = 0.18;
+      out.a = shape;
+      return;
+    }
+
+    case SPRITE_CELL.FIREWORK_SPARK: {
+      // Blazing firework shell spark with incandescent head and tapered plasma trail
+      const headX = (uvX - 0.84) * 7.8;
+      const headY = py * 2.8;
+      const head = Math.exp(-(headX * headX + headY * headY) * 2.2);
+      const tailLat = Math.exp(-(py * py) / Math.max(0.005, (0.16 + 0.36 * uvX) * (0.16 + 0.36 * uvX) * 0.32));
+      const tailLon = smoothstep(0.0, 0.72, uvX) * Math.pow(Math.max(0.0001, uvX), 1.35) * smoothstep(1.0, 0.82, uvX);
+      const alpha = clamp(head + tailLat * tailLon * 0.95, 0, 1);
+      if (alpha <= 0.004) return;
+      out.r = clamp(0.35 + uvX * 0.45 + head * 0.5, 0, 1);
+      out.g = 0.5 + clamp(head * 0.92, 0, 1) * 0.5;
+      out.b = 0.88;
+      out.a = alpha;
+      return;
+    }
+
+    case SPRITE_CELL.BOKEH_ORB: {
+      // Photographic out-of-focus bokeh circle with luminous edge ring
+      if (r2 >= 1) return;
+      const r = Math.sqrt(r2);
+      const disc = smoothstep(0.95, 0.78, r);
+      const ring = Math.exp(-Math.pow((r - 0.76) * 9.5, 2)) * 0.42;
+      const inner = (0.48 + 0.22 * (1 - r)) * disc;
+      const alpha = clamp(inner + ring * disc, 0, 1);
+      if (alpha <= 0.004) return;
+      out.r = clamp(0.55 + ring * 0.65, 0, 1);
+      out.g = 0.5 + ring * 0.35;
+      out.b = 0.78;
+      out.a = alpha;
+      return;
+    }
+
+    case SPRITE_CELL.WISP: {
+      // Ethereal will-o-wisp core with swirling inner ring and spectral aura
+      if (r2 >= 1) return;
+      const r = Math.sqrt(r2);
+      const core = Math.exp(-r2 * 12.0);
+      const halo = Math.exp(-r * 2.8) * 0.68 * smoothstep(1.0, 0.72, r);
+      const ring = Math.exp(-Math.pow((r - 0.48) * 8.0, 2)) * 0.34;
+      const alpha = clamp(core + halo + ring, 0, 1);
+      if (alpha <= 0.004) return;
+      out.r = clamp(core * 1.1 + ring * 0.5, 0, 1);
+      out.g = 0.5 + core * 0.42;
+      out.b = 0.84;
+      out.a = alpha;
+      return;
+    }
+
+    case SPRITE_CELL.SPORE: {
+      // Soft fuzzy bioluminescent fungal spore with delicate tendrils
+      if (r2 >= 1) return;
+      const r = Math.sqrt(r2);
+      const angle = Math.atan2(py, px);
+      const fuzz = 0.84 + 0.16 * Math.sin(angle * 7.0) * Math.cos(r * 6.0);
+      const body = smoothstep(0.86, 0.12, r / fuzz);
+      const core = Math.exp(-r2 * 16.0);
+      const alpha = clamp(body * 0.72 + core * 0.55, 0, 1);
+      if (alpha <= 0.004) return;
+      out.r = clamp(core * 0.8 + body * 0.4, 0, 1);
+      out.g = 0.5 + core * 0.32;
+      out.b = 0.72;
+      out.a = alpha;
+      return;
+    }
+
+    case SPRITE_CELL.AETHER_RUNE: {
+      // Crystalline arcane diamond glyph with subtle cross-facet glow
+      const diamond = Math.abs(px) * 1.15 + Math.abs(py) * 0.85;
+      const body = smoothstep(0.74, 0.52, diamond);
+      const innerCut = Math.exp(-Math.pow((diamond - 0.36) * 14.0, 2)) * 0.65;
+      const glow = Math.exp(-r2 * 5.2) * 0.46;
+      const alpha = clamp(Math.max(body * 0.88, glow), 0, 1);
+      if (alpha <= 0.004) return;
+      out.r = clamp(0.45 + innerCut * 0.7 + (1 - diamond) * 0.35, 0, 1);
+      out.g = 0.5 + innerCut * 0.48;
+      out.b = 0.82;
+      out.a = alpha;
+      return;
+    }
+
+    case SPRITE_CELL.POLLEN: {
+      // Sunlit dandelion seed / golden pollen fluff
+      if (r2 >= 1) return;
+      const r = Math.sqrt(r2);
+      const angle = Math.atan2(py, px);
+      const tuft = Math.pow(0.5 + 0.5 * Math.cos(angle * 10.0), 3.0) * smoothstep(0.92, 0.25, r) * 0.48;
+      const seed = Math.exp(-r2 * 18.0);
+      const halo = Math.exp(-r * 3.4) * 0.44 * smoothstep(1.0, 0.76, r);
+      const alpha = clamp(seed + tuft + halo, 0, 1);
+      if (alpha <= 0.004) return;
+      out.r = clamp(seed * 0.9 + halo * 0.5, 0, 1);
+      out.g = 0.5 + seed * 0.35;
+      out.b = 0.62;
+      out.a = alpha;
+      return;
+    }
+
+    case SPRITE_CELL.DIAMOND_GLINT: {
+      // Sharp 6-point prismatic diamond-dust ice glint
+      if (r2 >= 1) return;
+      const r = Math.sqrt(r2);
+      const core = Math.exp(-r2 * 36.0);
+      const s1 = Math.exp(-Math.abs(px) * 22.0) * Math.exp(-Math.abs(py) * 2.8);
+      const rx1 = px * 0.5 - py * 0.866;
+      const ry1 = px * 0.866 + py * 0.5;
+      const s2 = Math.exp(-Math.abs(rx1) * 22.0) * Math.exp(-Math.abs(ry1) * 2.8);
+      const rx2 = px * 0.5 + py * 0.866;
+      const ry2 = -px * 0.866 + py * 0.5;
+      const s3 = Math.exp(-Math.abs(rx2) * 22.0) * Math.exp(-Math.abs(ry2) * 2.8);
+      const alpha = clamp((core + (s1 + s2 + s3) * 0.58) * smoothstep(1.0, 0.76, r), 0, 1);
+      if (alpha <= 0.004) return;
+      out.r = clamp(core + (s1 + s2 + s3) * 0.38, 0, 1);
+      out.g = 0.5 + core * 0.5;
+      out.b = 0.88;
+      out.a = alpha;
+      return;
+    }
+
+    case SPRITE_CELL.KITE_BALLOON: {
+      // Daytime painted festival balloon / floating kite silhouette
+      const bx = px / 0.72;
+      const by = (py + 0.14) / 0.74;
+      const dome = smoothstep(1.0, 0.84, Math.hypot(bx, by));
+      const tail = smoothstep(0.08, 0.02, Math.abs(px - Math.sin(py * 10.0) * 0.08)) * smoothstep(0.45, 0.62, py) * smoothstep(0.98, 0.82, py);
+      const alpha = clamp(Math.max(dome, tail * 0.75), 0, 1);
+      if (alpha <= 0.004) return;
+      const spec = Math.exp(-((px + 0.24) * (px + 0.24) + (py + 0.34) * (py + 0.34)) * 14.0);
+      out.r = clamp(0.55 + (1 - Math.abs(px)) * 0.32 + spec * 0.3, 0, 1);
+      out.g = 0.5 + spec * 0.44;
+      out.b = 0.14;
+      out.a = alpha;
+      return;
+    }
+
+    case SPRITE_CELL.PLANKTON: {
+      // Tiny glowing nocturnal bioluminescent ocean plankton speck
+      if (r2 >= 1) return;
+      const r = Math.sqrt(r2);
+      const core = Math.exp(-r2 * 22.0);
+      const aura = Math.exp(-r * 3.8) * 0.62 * smoothstep(1.0, 0.75, r);
+      const alpha = clamp(core + aura, 0, 1);
+      if (alpha <= 0.004) return;
+      out.r = clamp(core * 1.15 + aura * 0.4, 0, 1);
+      out.g = 0.5 + core * 0.45;
+      out.b = 0.86;
+      out.a = alpha;
+      return;
+    }
+
+    case SPRITE_CELL.LEAF_SHADOW: {
+      // Soft dappled canopy leaf bokeh / komorebi silhouette
+      if (r2 >= 1) return;
+      const lx = px * 0.95;
+      const ly = py * 1.15;
+      const leaf = smoothstep(0.92, 0.28, Math.hypot(lx * 1.35, ly));
+      const softHalo = smoothstep(0.98, 0.4, Math.sqrt(r2)) * 0.45;
+      const alpha = clamp(Math.max(leaf * 0.82, softHalo), 0, 1);
+      if (alpha <= 0.004) return;
+      out.r = clamp(0.45 + (1 - Math.abs(ly)) * 0.45, 0, 1);
+      out.g = 0.5;
+      out.b = 0.42;
+      out.a = alpha;
+      return;
+    }
   }
 }
 

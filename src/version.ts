@@ -6,7 +6,7 @@
  * consumer. Keeping it in a side-effect-free module lets the guard test read it
  * without booting the backend, which calls `spindle.*` at import time.
  */
-export const EXTENSION_VERSION = "1.9.0";
+export const EXTENSION_VERSION = "2.0.0";
 export const EXTENSION_ID = "lumi_weather";
 export const LUMI_STATE_CONTRACT_CHANNEL = "contract.v1";
 export const LUMI_STATE_ENDPOINT_CHANNEL = "state.current";
@@ -22,8 +22,14 @@ export const LUMI_STATE_CAPABILITIES = [
   "lunar_phase",
   "exposure",
   "phenomenon",
+  "stacked_phenomena",
+  "diurnal_atmosphere",
+  "venue_biomes",
+  "mood_palettes",
   "visual_tags",
   "ambient_audio",
+  "multi_track_mixer",
+  "interactive_fx",
   "world_calendar",
   "climate_rules",
   "almanac",

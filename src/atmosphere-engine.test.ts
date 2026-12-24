@@ -177,7 +177,7 @@ describe("resolveAtmosphereUniformTarget", () => {
 
   test("exposes complete WebGL shader sources, noise-LUT FBM, baked sprite shader, and all 21 particle kinds", () => {
     expect(Object.keys(PARTICLE_KIND).length).toBe(21);
-    expect(Object.keys(SPRITE_CELL).length).toBe(20);
+    expect(Object.keys(SPRITE_CELL).length).toBe(32);
     expect(ATMOSPHERE_FRAGMENT_SHADER).toContain("fbm4");
     expect(ATMOSPHERE_FRAGMENT_SHADER).toContain("uniform sampler2D u_noiseTex;");
     expect(ATMOSPHERE_FRAGMENT_SHADER).toContain("uniform vec2 u_sunPos;");
