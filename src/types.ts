@@ -325,6 +325,7 @@ export type FrontendToBackend =
       isStreaming?: boolean;
     }
   | { type: "set_manual_state"; chatId?: string | null; state: Partial<WeatherState> }
+  | { type: "update_story_state"; chatId?: string | null; state: Partial<WeatherState> }
   | { type: "clear_manual_override"; chatId?: string | null }
   | { type: "save_prefs"; prefs: Partial<WeatherPrefs> }
   | { type: "refresh_connections" }

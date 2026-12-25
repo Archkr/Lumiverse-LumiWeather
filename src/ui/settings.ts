@@ -807,8 +807,8 @@ export function createSettingsUI(
   presetsBlock.append(presetsHead, filterStrip, presetGrid);
   scenePanel.appendChild(presetsBlock);
 
-  // Manual Scene Editor (Clean Hairline Disclosure)
-  const manualSection = makeDisclosure("Manual scene editor", false);
+  // Scene Editor (edits current story scene when unlocked, or locked manual scene)
+  const manualSection = makeDisclosure("Scene editor", false);
 
   const manualConditionSelect = track(
     createSelectControl(components, {
@@ -1020,7 +1020,6 @@ export function createSettingsUI(
       summary: summaryInput.value.trim() || undefined,
       forecast: decodedForecast.entries,
       intensity: manualIntensitySlider.getValue() / 100,
-      source: "manual",
     };
   };
 
@@ -1039,7 +1038,7 @@ export function createSettingsUI(
             return;
           }
           manualDraftDirty = false;
-          sendToBackend({ type: "set_manual_state", state: payload });
+          sendToBackend({ type: "set_manual_state", state: { ...payload, source: "manual" } });
         } else {
           manualDraftDirty = false;
           sendToBackend({ type: "clear_manual_override" });
@@ -1067,7 +1066,7 @@ export function createSettingsUI(
   renderManualPhenomenaChips();
 
   const manualActions = el("div", "lws-btn-row");
-  const applyManualBtn = el("button", "lws-btn lws-btn-primary", "Apply manual scene");
+  const applyManualBtn = el("button", "lws-btn lws-btn-primary", "Update story scene");
   applyManualBtn.type = "button";
   applyManualBtn.addEventListener("click", () => {
     explicitError = null;
@@ -1075,7 +1074,11 @@ export function createSettingsUI(
     const payload = collectManualState();
     if (!payload) return;
     manualDraftDirty = false;
-    sendToBackend({ type: "set_manual_state", state: payload });
+    if (currentState?.source === "manual") {
+      sendToBackend({ type: "set_manual_state", state: { ...payload, source: "manual" } });
+    } else {
+      sendToBackend({ type: "update_story_state", state: { ...payload, source: "story" } });
+    }
   });
   const resumeSyncBtn = el("button", "lws-btn", "Resume story sync");
   resumeSyncBtn.type = "button";
@@ -1088,7 +1091,11 @@ export function createSettingsUI(
   manualActions.append(applyManualBtn, resumeSyncBtn);
 
   manualSection.body.append(
-    makeSwitchRow("Manual override", manualOverrideSwitch, "Lock this chat to custom weather values."),
+    makeSwitchRow(
+      "Manual override",
+      manualOverrideSwitch,
+      "Freeze weather across turns. Leave off to edit the current story scene directly.",
+    ),
     manualGrid,
     makeField("Active phenomenon stack", manualPhenomenaChips),
     manualIntensitySlider.element,
@@ -2440,6 +2447,7 @@ export function createSettingsUI(
       manualSection.setMeta(isManual ? "Manual lock" : "Story sync", isManual ? "warning" : undefined);
       manualOverrideSwitch.setValue(isManual);
       manualOverrideSwitch.setDisabled(!chatAvailable);
+      applyManualBtn.textContent = isManual ? "Apply manual scene" : "Update story scene";
       applyManualBtn.disabled = !chatAvailable;
       resumeSyncBtn.disabled = !chatAvailable || !isManual;
       manualConditionSelect.setDisabled(!chatAvailable);

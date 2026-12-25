@@ -350,6 +350,21 @@ function hasSameForecast(left: ForecastEntry[], right: ForecastEntry[]): boolean
   });
 }
 
+function hasSamePhenomena(left: WeatherState, right: WeatherState): boolean {
+  const a = Array.isArray(left.phenomena) && left.phenomena.length > 0
+    ? left.phenomena
+    : left.phenomenon && left.phenomenon !== "none"
+      ? [left.phenomenon]
+      : [];
+  const b = Array.isArray(right.phenomena) && right.phenomena.length > 0
+    ? right.phenomena
+    : right.phenomenon && right.phenomenon !== "none"
+      ? [right.phenomenon]
+      : [];
+  if (a.length !== b.length) return false;
+  return a.every((item, index) => item === b[index]);
+}
+
 export function hasSameStoryScene(left: WeatherState | null, right: WeatherState | null): boolean {
   if (!left || !right) return left === right;
   return (
@@ -367,6 +382,8 @@ export function hasSameStoryScene(left: WeatherState | null, right: WeatherState
     left.seasonOverride === right.seasonOverride &&
     (left.exposure ?? "outdoor") === (right.exposure ?? "outdoor") &&
     (left.phenomenon ?? "none") === (right.phenomenon ?? "none") &&
+    hasSamePhenomena(left, right) &&
+    (left.biome ?? "auto") === (right.biome ?? "auto") &&
     left.source === right.source &&
     hasSameForecast(left.forecast, right.forecast)
   );
