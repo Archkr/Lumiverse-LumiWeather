@@ -1631,6 +1631,7 @@ export function setup(ctx: SpindleFrontendContext) {
       const message = payload as FrontendToBackend;
       if (
         message.type === "set_manual_state" ||
+        message.type === "update_story_state" ||
         message.type === "clear_manual_override" ||
         message.type === "extract_now" ||
         message.type === "migrate_chat_tags" ||

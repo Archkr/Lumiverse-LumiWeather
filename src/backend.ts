@@ -31,6 +31,7 @@ import {
   normalizePrefs,
   normalizeStoredWeatherState,
   applyManualWeatherState,
+  applyStoryWeatherState,
   normalizeWeatherTag,
 } from "./shared";
 import { selectEffectiveWeatherState } from "./state-utils";
@@ -1681,6 +1682,88 @@ spindle.onFrontendMessage(async (raw, userId) => {
           const revision = await bumpWeatherRevision(chatId);
           await publishWeatherState(chatId, nextState, revision, userId);
           send(userId, { type: "weather_state", chatId, state: nextState });
+        });
+        break;
+      }
+
+      case "update_story_state": {
+        const chatId = await resolveWeatherEditChatId(userId, message.chatId);
+        if (!chatId) {
+          send(userId, { type: "error", message: "Story weather update could not resolve an active chat." });
+          spindle.toast.warning("Open a chat before editing its weather scene.", {
+            title: "LumiWeather",
+            userId,
+          });
+          break;
+        }
+
+        cancelActiveExtraction(chatId);
+
+        await runSerialized(`chat:${chatId}`, async () => {
+          const previousStory = await loadStoryWeatherState(chatId);
+          const previousManual = await loadManualWeatherState(chatId);
+          const base = previousStory ?? previousManual ?? makeDefaultWeatherState();
+
+          let ordered: Awaited<ReturnType<typeof spindle.chat.getMessages>> = [];
+          try {
+            const rawMessages = await spindle.chat.getMessages(chatId);
+            ordered = rawMessages
+              .map((entry, originalIndex) => ({ entry, originalIndex }))
+              .sort((left, right) => {
+                const leftIndex = Number.isFinite(left.entry.index_in_chat) ? left.entry.index_in_chat : left.originalIndex;
+                const rightIndex = Number.isFinite(right.entry.index_in_chat) ? right.entry.index_in_chat : right.originalIndex;
+                return leftIndex - rightIndex || left.originalIndex - right.originalIndex;
+              })
+              .map(({ entry }) => entry);
+          } catch (error: unknown) {
+            spindle.log.warn(`LumiWeather could not read chat history for story scene edit: ${error instanceof Error ? error.message : String(error)}`);
+          }
+
+          let targetMessage: (typeof ordered)[number] | null = null;
+          for (let i = ordered.length - 1; i >= 0; i -= 1) {
+            const entry = ordered[i]!;
+            const role = entry.role ?? (entry.is_user ? "user" : "assistant");
+            if (role === "assistant") {
+              targetMessage = entry;
+              break;
+            }
+          }
+
+          const timestamp = (targetMessage ? resolveMessageTimestamp(targetMessage) : null) ?? Date.now();
+          const nextStory = applyStoryWeatherState(base, message.state, timestamp);
+
+          if (targetMessage?.id && typeof spindle.chat?.updateMessage === "function") {
+            try {
+              const nextMetadata = buildMessageWeatherMetadata(targetMessage.metadata, targetMessage.swipe_id, nextStory);
+              suppressedMetadataEdits.set(`${chatId}:${targetMessage.id}`, Date.now() + METADATA_EDIT_SUPPRESS_MS);
+              await spindle.chat.updateMessage(chatId, targetMessage.id, {
+                metadata: nextMetadata,
+                skipChunkRebuild: true,
+              });
+              targetMessage.metadata = nextMetadata;
+            } catch (error: unknown) {
+              suppressedMetadataEdits.delete(`${chatId}:${targetMessage.id}`);
+              spindle.log.warn(`LumiWeather could not save edited story metadata: ${error instanceof Error ? error.message : String(error)}`);
+            }
+          }
+
+          if (previousStory) previousStatesByChat.set(chatId, previousStory);
+          if (previousManual) await clearManualWeatherState(chatId);
+          await saveStoryWeatherState(chatId, nextStory);
+          clearProcessedChatTags(chatId);
+
+          const worldConfig = await loadWorldConfig(chatId);
+          const nextLocationMemory = await recordLocationForChat(chatId, nextStory);
+          const almanac = buildWeatherAlmanac(ordered, worldConfig);
+          almanacMetaByChat.set(chatId, { firstDate: almanac.firstDate, daysElapsed: almanac.daysElapsed });
+
+          const revision = await bumpWeatherRevision(chatId);
+          await publishWeatherState(chatId, nextStory, revision, userId);
+          if (getSession(userId).activeChatId === chatId) {
+            send(userId, { type: "world_config", chatId, config: worldConfig, locationMemory: nextLocationMemory });
+            send(userId, { type: "almanac", chatId, almanac });
+          }
+          send(userId, { type: "weather_state", chatId, state: nextStory });
         });
         break;
       }

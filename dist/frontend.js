@@ -12767,7 +12767,7 @@ function createSettingsUI(sendToBackend, options) {
   }
   presetsBlock.append(presetsHead, filterStrip, presetGrid);
   scenePanel.appendChild(presetsBlock);
-  const manualSection = makeDisclosure("Manual scene editor", false);
+  const manualSection = makeDisclosure("Scene editor", false);
   const manualConditionSelect = track(createSelectControl(components, {
     value: "clear",
     ariaLabel: "Condition",
@@ -12964,8 +12964,7 @@ function createSettingsUI(sendToBackend, options) {
       windDirection: manualWindDirectionSelect.getValue(),
       summary: summaryInput.value.trim() || undefined,
       forecast: decodedForecast.entries,
-      intensity: manualIntensitySlider.getValue() / 100,
-      source: "manual"
+      intensity: manualIntensitySlider.getValue() / 100
     };
   };
   const manualOverrideSwitch = track(createSwitchControl(components, {
@@ -12982,7 +12981,7 @@ function createSettingsUI(sendToBackend, options) {
           return;
         }
         manualDraftDirty = false;
-        sendToBackend({ type: "set_manual_state", state: payload });
+        sendToBackend({ type: "set_manual_state", state: { ...payload, source: "manual" } });
       } else {
         manualDraftDirty = false;
         sendToBackend({ type: "clear_manual_override" });
@@ -12993,7 +12992,7 @@ function createSettingsUI(sendToBackend, options) {
   manualGrid.append(makeField("Condition", manualConditionSelect.element), makeField("Palette", manualPaletteSelect.element), makeField("Season", manualSeasonSelect.element), makeField("Exposure", manualExposureSelect.element), makeField("Phenomena (up to 3)", manualPhenomenonSelect.element), makeField("Venue / Biome", manualBiomeSelect.element), makeField("Location", locationInput), makeField("Story date", dateInput), makeField("Story time", timeInput), makeField("Temperature", temperatureInput), makeField("Wind", windInput), makeField("Wind direction", manualWindDirectionSelect.element), makeField("Summary", summaryInput));
   renderManualPhenomenaChips();
   const manualActions = el("div", "lws-btn-row");
-  const applyManualBtn = el("button", "lws-btn lws-btn-primary", "Apply manual scene");
+  const applyManualBtn = el("button", "lws-btn lws-btn-primary", "Update story scene");
   applyManualBtn.type = "button";
   applyManualBtn.addEventListener("click", () => {
     explicitError = null;
@@ -13002,7 +13001,11 @@ function createSettingsUI(sendToBackend, options) {
     if (!payload)
       return;
     manualDraftDirty = false;
-    sendToBackend({ type: "set_manual_state", state: payload });
+    if (currentState?.source === "manual") {
+      sendToBackend({ type: "set_manual_state", state: { ...payload, source: "manual" } });
+    } else {
+      sendToBackend({ type: "update_story_state", state: { ...payload, source: "story" } });
+    }
   });
   const resumeSyncBtn = el("button", "lws-btn", "Resume story sync");
   resumeSyncBtn.type = "button";
@@ -13013,7 +13016,7 @@ function createSettingsUI(sendToBackend, options) {
     sendToBackend({ type: "clear_manual_override" });
   });
   manualActions.append(applyManualBtn, resumeSyncBtn);
-  manualSection.body.append(makeSwitchRow("Manual override", manualOverrideSwitch, "Lock this chat to custom weather values."), manualGrid, makeField("Active phenomenon stack", manualPhenomenaChips), manualIntensitySlider.element, makeField("Forecast outlook", forecastInput), el("p", "lws-hint", forecastTextHint()), manualActions);
+  manualSection.body.append(makeSwitchRow("Manual override", manualOverrideSwitch, "Freeze weather across turns. Leave off to edit the current story scene directly."), manualGrid, makeField("Active phenomenon stack", manualPhenomenaChips), manualIntensitySlider.element, makeField("Forecast outlook", forecastInput), el("p", "lws-hint", forecastTextHint()), manualActions);
   scenePanel.appendChild(manualSection.details);
   const savePrefs = (patch) => {
     sendToBackend({ type: "save_prefs", prefs: patch });
@@ -14045,6 +14048,7 @@ function createSettingsUI(sendToBackend, options) {
       manualSection.setMeta(isManual ? "Manual lock" : "Story sync", isManual ? "warning" : undefined);
       manualOverrideSwitch.setValue(isManual);
       manualOverrideSwitch.setDisabled(!chatAvailable);
+      applyManualBtn.textContent = isManual ? "Apply manual scene" : "Update story scene";
       applyManualBtn.disabled = !chatAvailable;
       resumeSyncBtn.disabled = !chatAvailable || !isManual;
       manualConditionSelect.setDisabled(!chatAvailable);
@@ -14311,7 +14315,7 @@ var LUMIWEATHER_GUIDE = {
     "LumiWeather tracks your story's **weather, date, time, astronomy, and location** per chat — driving a live WebGL2 atmosphere layer, an adaptive ambient soundscape, and cache-friendly prompt state.",
     "",
     "## Four Studio Tabs",
-    "- **Scene** — Inspect the live chat weather, step story time forward (`+15m`, `+1h`, `+6h`, `Next dawn`, `+1 day`), apply one-click presets, or lock a custom manual scene.",
+    "- **Scene** — Inspect the live chat weather, step story time forward (`+15m`, `+1h`, `+6h`, `Next dawn`, `+1 day`), apply one-click presets, edit the current story scene directly, or lock a custom manual scene.",
     "- **FX & Audio** — Tune visual layers, motion, parallax, and the multi-channel procedural + sampled soundscape mixer (including per-chat custom loops).",
     "- **Tracking** — Choose between **Background sidecar AI** (prompt-cache friendly, zero tags in prose) and **Legacy XML tags**, configure connection profiles/models, migrate old chats, and copy reference macros.",
     "- **World & Almanac** — Set hemisphere/latitude astronomy, custom calendars (Gregorian, Day Counter, Fantasy, Stardate), lunar cycles, climate rules, location memory, and browse the chat's Weather Chronicle.",
@@ -19412,7 +19416,7 @@ function setup(ctx) {
   }
   const settingsUI = createSettingsUI((payload) => {
     const message = payload;
-    if (message.type === "set_manual_state" || message.type === "clear_manual_override" || message.type === "extract_now" || message.type === "migrate_chat_tags" || message.type === "save_world_config" || message.type === "step_time" || message.type === "apply_forecast_day" || message.type === "request_almanac" || message.type === "clear_location_memory" || message.type === "upload_custom_track" || message.type === "update_custom_track" || message.type === "clear_custom_track" || message.type === "load_custom_track") {
+    if (message.type === "set_manual_state" || message.type === "update_story_state" || message.type === "clear_manual_override" || message.type === "extract_now" || message.type === "migrate_chat_tags" || message.type === "save_world_config" || message.type === "step_time" || message.type === "apply_forecast_day" || message.type === "request_almanac" || message.type === "clear_location_memory" || message.type === "upload_custom_track" || message.type === "update_custom_track" || message.type === "clear_custom_track" || message.type === "load_custom_track") {
       sendToBackend(ctx, { ...message, chatId: activeChatId });
       return;
     }

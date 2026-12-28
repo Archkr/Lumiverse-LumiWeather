@@ -931,9 +931,13 @@ export function normalizeStoredWeatherState(input: unknown): WeatherState {
   return state;
 }
 
-/** Apply a transport-safe manual patch while preserving untouched fields. */
-export function applyManualWeatherState(previous: WeatherState, patch: Partial<WeatherState>, now = Date.now()): WeatherState {
-  const merged: Record<string, unknown> = { ...previous, ...patch, updatedAt: now, source: "manual" };
+function applyWeatherStatePatch(
+  previous: WeatherState,
+  patch: Partial<WeatherState>,
+  source: "story" | "manual",
+  now = Date.now(),
+): WeatherState {
+  const merged: Record<string, unknown> = { ...previous, ...patch, updatedAt: now, source };
   // If caller explicitly patched `phenomenon` without `phenomena`, replace the active phenomena list cleanly.
   if (patch.phenomenon !== undefined && patch.phenomena === undefined) {
     merged.phenomena = patch.phenomenon === "none" ? [] : [patch.phenomenon];
@@ -947,6 +951,16 @@ export function applyManualWeatherState(previous: WeatherState, patch: Partial<W
     merged.seasonOverride = patch.season;
   }
   return normalizeWeatherState(merged, previous);
+}
+
+/** Apply a transport-safe manual patch while preserving untouched fields. */
+export function applyManualWeatherState(previous: WeatherState, patch: Partial<WeatherState>, now = Date.now()): WeatherState {
+  return applyWeatherStatePatch(previous, patch, "manual", now);
+}
+
+/** Apply a user-edited correction directly to the active story scene while staying in Story sync. */
+export function applyStoryWeatherState(previous: WeatherState, patch: Partial<WeatherState>, now = Date.now()): WeatherState {
+  return applyWeatherStatePatch(previous, patch, "story", now);
 }
 
 export function formatTemperatureForUnit(value: string, unit: TemperatureUnit): string {

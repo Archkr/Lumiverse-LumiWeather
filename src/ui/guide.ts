@@ -12,7 +12,7 @@ export const LUMIWEATHER_GUIDE: MultiPageGuideDefinition = {
     "LumiWeather tracks your story's **weather, date, time, astronomy, and location** per chat — driving a live WebGL2 atmosphere layer, an adaptive ambient soundscape, and cache-friendly prompt state.",
     "",
     "## Four Studio Tabs",
-    "- **Scene** — Inspect the live chat weather, step story time forward (`+15m`, `+1h`, `+6h`, `Next dawn`, `+1 day`), apply one-click presets, or lock a custom manual scene.",
+    "- **Scene** — Inspect the live chat weather, step story time forward (`+15m`, `+1h`, `+6h`, `Next dawn`, `+1 day`), apply one-click presets, edit the current story scene directly, or lock a custom manual scene.",
     "- **FX & Audio** — Tune visual layers, motion, parallax, and the multi-channel procedural + sampled soundscape mixer (including per-chat custom loops).",
     "- **Tracking** — Choose between **Background sidecar AI** (prompt-cache friendly, zero tags in prose) and **Legacy XML tags**, configure connection profiles/models, migrate old chats, and copy reference macros.",
     "- **World & Almanac** — Set hemisphere/latitude astronomy, custom calendars (Gregorian, Day Counter, Fantasy, Stardate), lunar cycles, climate rules, location memory, and browse the chat's Weather Chronicle.",

@@ -726,3 +726,130 @@ test("USER_LOGGED_OUT clears cached user session cleanly", async () => {
   expect(errors).toEqual([]);
   expect(sent.some((msg) => msg.type === "active_chat_state" && msg.chatId === "chat")).toBe(true);
 });
+
+test("update_story_state edits the active story scene without locking manual override", async () => {
+  prefs = { ...DEFAULT_PREFS, trackingMode: "sidecar" };
+  messages = [
+    { id: "u1", role: "user", is_user: true, index_in_chat: 0, content: "We sit inside the tavern." },
+    {
+      id: "a1",
+      role: "assistant",
+      is_user: false,
+      index_in_chat: 1,
+      swipe_id: 0,
+      send_date: 1_700_002_000,
+      content: "Lanterns flicker across the oak tables.",
+      metadata: {
+        sibling: "keep-me",
+        lumi_weather: {
+          schemaVersion: 1,
+          bySwipe: {
+            "0": normalizeWeatherTag({
+              location: "Hostess of Fertility, Orario",
+              date: "2024-04-11",
+              time: "12:30 PM",
+              condition: "storm",
+              summary: "Thunder rolls over West Main St",
+              temperature: "58F",
+              exposure: "indoor",
+              biome: "tavern",
+            }),
+          },
+        },
+      },
+    },
+  ];
+  await send({ type: "chat_changed", chatId: "chat" });
+  sent.length = 0;
+  updateMessageCalls.length = 0;
+
+  await send({
+    type: "update_story_state",
+    chatId: "chat",
+    state: {
+      condition: "rain",
+      summary: "Rain patters softly against the tavern shutters",
+      biome: "tavern",
+      phenomena: ["embers"],
+    },
+  });
+
+  // Stays in Story sync (no manual lock created).
+  expect(storage.has(WEATHER_MANUAL_STATE_VAR)).toBe(false);
+  expect(stored(WEATHER_STATE_VAR)).toMatchObject({
+    location: "Hostess of Fertility, Orario",
+    condition: "rain",
+    summary: "Rain patters softly against the tavern shutters",
+    phenomenon: "embers",
+    phenomena: ["embers"],
+    source: "story",
+    updatedAt: 1_700_002_000_000,
+  });
+
+  // Persists edited snapshot on the latest assistant message without clobbering sibling metadata.
+  expect(updateMessageCalls).toHaveLength(1);
+  expect(updateMessageCalls[0]).toMatchObject({
+    chatId: "chat",
+    messageId: "a1",
+    patch: { skipChunkRebuild: true },
+  });
+  expect(messages[1].metadata.sibling).toBe("keep-me");
+
+  // Reloading the chat keeps the edited story scene without revision churn.
+  const revAfterEdit = revision();
+  await send({ type: "chat_changed", chatId: "chat" });
+  expect(stored(WEATHER_STATE_VAR)).toMatchObject({
+    condition: "rain",
+    summary: "Rain patters softly against the tavern shutters",
+    source: "story",
+  });
+  expect(revision()).toBe(revAfterEdit);
+
+  // Next sidecar turn builds off the user-corrected scene as previousState.
+  messages.push({
+    id: "u2",
+    role: "user",
+    is_user: true,
+    index_in_chat: 2,
+    content: "We step outside as the clouds part.",
+  });
+  messages.push({
+    id: "a2",
+    role: "assistant",
+    is_user: false,
+    index_in_chat: 3,
+    swipe_id: 0,
+    send_date: 1_700_002_600,
+    content: "Sunlight breaks over the damp cobblestones of Orario.",
+  });
+  quietCalls.length = 0;
+  quietHandler = async () => ({ content: '{"unchanged": true}' });
+  await send({ type: "extract_now", chatId: "chat" });
+
+  expect(quietCalls).toHaveLength(1);
+  const promptText = JSON.stringify(quietCalls[0].messages);
+  expect(promptText).toContain("Rain patters softly against the tavern shutters");
+  expect(promptText).not.toContain("West Main St");
+  expect(stored(WEATHER_STATE_VAR)).toMatchObject({
+    condition: "rain",
+    summary: "Rain patters softly against the tavern shutters",
+    source: "story",
+  });
+});
+
+test("update_story_state works on an empty chat without errors", async () => {
+  messages = [];
+  await send({
+    type: "update_story_state",
+    chatId: "chat",
+    state: { location: "Harbor Pier", condition: "fog", temperature: "54F" },
+  });
+  expect(storage.has(WEATHER_MANUAL_STATE_VAR)).toBe(false);
+  expect(stored(WEATHER_STATE_VAR)).toMatchObject({
+    location: "Harbor Pier",
+    condition: "fog",
+    temperature: "54F",
+    source: "story",
+  });
+  expect(errors).toEqual([]);
+});

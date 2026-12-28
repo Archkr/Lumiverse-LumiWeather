@@ -1233,8 +1233,8 @@ function normalizeStoredWeatherState(input) {
   }
   return state;
 }
-function applyManualWeatherState(previous, patch, now = Date.now()) {
-  const merged = { ...previous, ...patch, updatedAt: now, source: "manual" };
+function applyWeatherStatePatch(previous, patch, source, now = Date.now()) {
+  const merged = { ...previous, ...patch, updatedAt: now, source };
   if (patch.phenomenon !== undefined && patch.phenomena === undefined) {
     merged.phenomena = patch.phenomenon === "none" ? [] : [patch.phenomenon];
   } else if (patch.phenomena !== undefined && patch.phenomenon === undefined) {
@@ -1246,6 +1246,12 @@ function applyManualWeatherState(previous, patch, now = Date.now()) {
     merged.seasonOverride = patch.season;
   }
   return normalizeWeatherState(merged, previous);
+}
+function applyManualWeatherState(previous, patch, now = Date.now()) {
+  return applyWeatherStatePatch(previous, patch, "manual", now);
+}
+function applyStoryWeatherState(previous, patch, now = Date.now()) {
+  return applyWeatherStatePatch(previous, patch, "story", now);
 }
 function formatTemperatureForUnit(value, unit) {
   const trimmed = value.trim();
@@ -1702,10 +1708,17 @@ function hasSameForecast(left, right) {
     return entry.date === other.date && entry.condition === other.condition && entry.summary === other.summary && entry.temperature === other.temperature;
   });
 }
+function hasSamePhenomena(left, right) {
+  const a = Array.isArray(left.phenomena) && left.phenomena.length > 0 ? left.phenomena : left.phenomenon && left.phenomenon !== "none" ? [left.phenomenon] : [];
+  const b = Array.isArray(right.phenomena) && right.phenomena.length > 0 ? right.phenomena : right.phenomenon && right.phenomenon !== "none" ? [right.phenomenon] : [];
+  if (a.length !== b.length)
+    return false;
+  return a.every((item, index) => item === b[index]);
+}
 function hasSameStoryScene(left, right) {
   if (!left || !right)
     return left === right;
-  return left.location === right.location && left.date === right.date && left.time === right.time && left.condition === right.condition && left.summary === right.summary && left.temperature === right.temperature && left.intensity === right.intensity && left.wind === right.wind && left.windDirection === right.windDirection && left.palette === right.palette && left.season === right.season && left.seasonOverride === right.seasonOverride && (left.exposure ?? "outdoor") === (right.exposure ?? "outdoor") && (left.phenomenon ?? "none") === (right.phenomenon ?? "none") && left.source === right.source && hasSameForecast(left.forecast, right.forecast);
+  return left.location === right.location && left.date === right.date && left.time === right.time && left.condition === right.condition && left.summary === right.summary && left.temperature === right.temperature && left.intensity === right.intensity && left.wind === right.wind && left.windDirection === right.windDirection && left.palette === right.palette && left.season === right.season && left.seasonOverride === right.seasonOverride && (left.exposure ?? "outdoor") === (right.exposure ?? "outdoor") && (left.phenomenon ?? "none") === (right.phenomenon ?? "none") && hasSamePhenomena(left, right) && (left.biome ?? "auto") === (right.biome ?? "auto") && left.source === right.source && hasSameForecast(left.forecast, right.forecast);
 }
 
 // src/world-config.ts
@@ -2985,7 +2998,7 @@ function applyForecastDayToState(state, entry, worldConfig = DEFAULT_WORLD_CONFI
 }
 
 // src/version.ts
-var EXTENSION_VERSION = "2.0.0";
+var EXTENSION_VERSION = "2.0.1";
 var LUMI_STATE_CAPABILITIES = [
   "scene_location",
   "calendar_time",
@@ -4410,6 +4423,77 @@ spindle.onFrontendMessage(async (raw, userId) => {
           const revision = await bumpWeatherRevision(chatId);
           await publishWeatherState(chatId, nextState, revision, userId);
           send(userId, { type: "weather_state", chatId, state: nextState });
+        });
+        break;
+      }
+      case "update_story_state": {
+        const chatId = await resolveWeatherEditChatId(userId, message.chatId);
+        if (!chatId) {
+          send(userId, { type: "error", message: "Story weather update could not resolve an active chat." });
+          spindle.toast.warning("Open a chat before editing its weather scene.", {
+            title: "LumiWeather",
+            userId
+          });
+          break;
+        }
+        cancelActiveExtraction(chatId);
+        await runSerialized(`chat:${chatId}`, async () => {
+          const previousStory = await loadStoryWeatherState(chatId);
+          const previousManual = await loadManualWeatherState(chatId);
+          const base = previousStory ?? previousManual ?? makeDefaultWeatherState();
+          let ordered = [];
+          try {
+            const rawMessages = await spindle.chat.getMessages(chatId);
+            ordered = rawMessages.map((entry, originalIndex) => ({ entry, originalIndex })).sort((left, right) => {
+              const leftIndex = Number.isFinite(left.entry.index_in_chat) ? left.entry.index_in_chat : left.originalIndex;
+              const rightIndex = Number.isFinite(right.entry.index_in_chat) ? right.entry.index_in_chat : right.originalIndex;
+              return leftIndex - rightIndex || left.originalIndex - right.originalIndex;
+            }).map(({ entry }) => entry);
+          } catch (error) {
+            spindle.log.warn(`LumiWeather could not read chat history for story scene edit: ${error instanceof Error ? error.message : String(error)}`);
+          }
+          let targetMessage = null;
+          for (let i = ordered.length - 1;i >= 0; i -= 1) {
+            const entry = ordered[i];
+            const role = entry.role ?? (entry.is_user ? "user" : "assistant");
+            if (role === "assistant") {
+              targetMessage = entry;
+              break;
+            }
+          }
+          const timestamp = (targetMessage ? resolveMessageTimestamp(targetMessage) : null) ?? Date.now();
+          const nextStory = applyStoryWeatherState(base, message.state, timestamp);
+          if (targetMessage?.id && typeof spindle.chat?.updateMessage === "function") {
+            try {
+              const nextMetadata = buildMessageWeatherMetadata(targetMessage.metadata, targetMessage.swipe_id, nextStory);
+              suppressedMetadataEdits.set(`${chatId}:${targetMessage.id}`, Date.now() + METADATA_EDIT_SUPPRESS_MS);
+              await spindle.chat.updateMessage(chatId, targetMessage.id, {
+                metadata: nextMetadata,
+                skipChunkRebuild: true
+              });
+              targetMessage.metadata = nextMetadata;
+            } catch (error) {
+              suppressedMetadataEdits.delete(`${chatId}:${targetMessage.id}`);
+              spindle.log.warn(`LumiWeather could not save edited story metadata: ${error instanceof Error ? error.message : String(error)}`);
+            }
+          }
+          if (previousStory)
+            previousStatesByChat.set(chatId, previousStory);
+          if (previousManual)
+            await clearManualWeatherState(chatId);
+          await saveStoryWeatherState(chatId, nextStory);
+          clearProcessedChatTags(chatId);
+          const worldConfig = await loadWorldConfig(chatId);
+          const nextLocationMemory = await recordLocationForChat(chatId, nextStory);
+          const almanac = buildWeatherAlmanac(ordered, worldConfig);
+          almanacMetaByChat.set(chatId, { firstDate: almanac.firstDate, daysElapsed: almanac.daysElapsed });
+          const revision = await bumpWeatherRevision(chatId);
+          await publishWeatherState(chatId, nextStory, revision, userId);
+          if (getSession(userId).activeChatId === chatId) {
+            send(userId, { type: "world_config", chatId, config: worldConfig, locationMemory: nextLocationMemory });
+            send(userId, { type: "almanac", chatId, almanac });
+          }
+          send(userId, { type: "weather_state", chatId, state: nextStory });
         });
         break;
       }
